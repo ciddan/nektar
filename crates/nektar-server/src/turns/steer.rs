@@ -150,7 +150,9 @@ async fn steer(
                     }
                     answer
                 };
-                let merge = |ended: &mut Message| jobs.jobs.merge_into(ended);
+                let merge = |ended: &mut Message| {
+                    jobs.jobs.merge_into(ended);
+                };
                 let taken = store.steer_reply(&turn, &ended, merge, answer)?;
                 Ok(taken.map(|taken| {
                     let attached = originals_in(store, &taken.messages);

@@ -155,7 +155,7 @@ impl Job {
         self.feed.emit(TurnEvent::Step {
             reply: &self.feed.first,
             at: self.at,
-            step: &Step::Image(now.step.clone()),
+            step: &json!(Step::Image(now.step.clone())),
             files: &now.files,
         });
     }
@@ -183,15 +183,18 @@ impl Job {
 }
 
 /// Step `at` of `reply`, and the files that came with it, put in place: what a job has of it
-/// is newer than what the reply's turn has.
-fn put_step(reply: &mut Message, at: usize, step: &ImageStep, files: &[Value]) {
+/// is newer than what the reply's turn has. Answers whether the step was another.
+fn put_step(reply: &mut Message, at: usize, step: &ImageStep, files: &[Value]) -> bool {
+    let mut changed = false;
     if let Some(steps) = reply.body.get_mut("steps").and_then(Value::as_array_mut)
         && let Some(slot) = steps.get_mut(at)
     {
-        *slot = json!(Step::Image(step.clone()));
+        let step = json!(Step::Image(step.clone()));
+        changed = *slot != step;
+        *slot = step;
     }
     if files.is_empty() {
-        return;
+        return changed;
     }
     let kept = reply.body.entry("files").or_insert_with(|| json!([]));
     if let Some(kept) = kept.as_array_mut() {
@@ -201,6 +204,7 @@ fn put_step(reply: &mut Message, at: usize, step: &ImageStep, files: &[Value]) {
             }
         }
     }
+    changed
 }
 
 /// The jobs running, and those over a moment ago, for the pages to catch up with.
@@ -234,13 +238,18 @@ impl Jobs {
             .count()
     }
 
-    /// The steps the jobs of `reply` have, newer than its own, and the files they added.
-    pub fn merge_into(&self, reply: &mut Message) {
+    /// Gives `reply` the steps its jobs have, newer than its own, and the files they added.
+    /// Answers which steps were others.
+    pub fn merge_into(&self, reply: &mut Message) -> Vec<usize> {
         let id = reply.id.clone();
+        let mut changed = Vec::new();
         for job in self.jobs.lock().iter().filter(|j| j.feed.first == id) {
             let now = job.now.lock();
-            put_step(reply, job.at, &now.step, &now.files);
+            if put_step(reply, job.at, &now.step, &now.files) {
+                changed.push(job.at);
+            }
         }
+        changed
     }
 
     /// The jobs whose notes wait for the runner, oldest first.

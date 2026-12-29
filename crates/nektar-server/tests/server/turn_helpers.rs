@@ -280,6 +280,34 @@ pub(super) async fn once_told(
     );
 }
 
+/// The steps of a turn's reply as the events told so far have them, as a page puts them together.
+#[derive(Default)]
+pub(super) struct StepsTold(Vec<Value>);
+
+impl StepsTold {
+    /// Takes an event in; answers whether it was one of a step.
+    pub(super) fn take(&mut self, event: &Value) -> bool {
+        if event["type"] == "start" {
+            self.0.clear();
+        }
+        if event["type"] != "step" {
+            return false;
+        }
+        let at = usize::try_from(event["at"].as_u64().unwrap()).unwrap();
+        assert!(at <= self.0.len(), "no step is left out: {event}");
+        if at == self.0.len() {
+            self.0.push(Value::Null);
+        }
+        self.0[at] = event["step"].clone();
+        true
+    }
+
+    /// The steps, on a reply.
+    pub(super) fn reply(&self) -> Value {
+        json!({"steps": self.0})
+    }
+}
+
 /// Starts a turn and waits for its last event; answers the events.
 pub(super) async fn whole_turn(nektar: &Nektar, start: Value) -> Vec<Value> {
     let started = call(nektar, "POST", "/turns", Some(start), &PAGE).await;

@@ -1,5 +1,7 @@
 //! Pages opened in one round: fetched side by side, so many of a host at a time.
 
+use std::cell::RefCell;
+
 use super::*;
 
 /// A server whose model may open the slow pages of `gated.test`, and those of `other.test`.
@@ -31,9 +33,10 @@ fn states_of(reply: &Value) -> Vec<String> {
 /// Waits until the pages the turn's reply opened are in these states.
 async fn once_opened(nektar: &Nektar, turn: &str, states: &[&str]) {
     let what = format!("the pages are {states:?}");
+    let told = RefCell::new(StepsTold::default());
     let is = |event: &Value| {
-        let reply = &event["fields"];
-        reply["steps"].is_array() && states_of(reply) == states
+        let mut told = told.borrow_mut();
+        told.take(event) && states_of(&told.reply()) == states
     };
     once_told(nektar, turn, &what, is).await;
 }
@@ -59,16 +62,26 @@ async fn pages_opened_together_are_fetched_side_by_side_and_told_in_the_order_of
     };
     let (events, ()) = tokio::join!(followed(&nektar, &turn), let_go);
     // each step was done as its page came
-    let seen: Vec<Vec<String>> = events
-        .iter()
-        .filter(|e| e["type"] == "reply" && e["fields"]["steps"].is_array())
-        .map(|e| states_of(&e["fields"]))
-        .collect();
+    let mut told = StepsTold::default();
+    let mut seen = Vec::new();
+    for event in &events {
+        if told.take(event) {
+            seen.push(states_of(&told.reply()));
+        }
+    }
     let last_first = ["run", "err", "run", "ok"];
     assert!(seen.iter().any(|s| *s == last_first), "{seen:?}");
 
     let reply = saved_message(&nektar, "chat", "r1").await;
     assert_eq!(states_of(&reply), ["ok", "err", "ok", "ok"]);
+    // a step's change tells of that step alone, and together they are the reply's
+    assert_eq!(told.reply()["steps"], reply["steps"]);
+    let whole = |e: &&Value| {
+        e["fields"]["steps"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+    };
+    assert_eq!(events.iter().find(whole), None);
     let urls: Vec<&str> = reply["sources"]
         .as_array()
         .unwrap()

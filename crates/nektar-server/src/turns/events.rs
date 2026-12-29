@@ -5,7 +5,6 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
-use super::steps::Step;
 use crate::store::Message;
 
 /// What a turn is doing, as the page shows it.
@@ -62,7 +61,7 @@ pub enum TurnEvent<'a> {
     Reasoning {
         text: &'a str,
     },
-    /// others of the reply's fields, each whole: its steps, sources, skills
+    /// others of the reply's fields, each whole: its files, sources, skills
     Reply {
         #[ts(type = "Partial<Msg>")]
         fields: Map<String, Value>,
@@ -85,11 +84,13 @@ pub enum TurnEvent<'a> {
         step: usize,
         src: &'a str,
     },
-    /// a job's: step `at` of `reply` as it is now, and the files the job added to the reply
+    /// step `at` of `reply` as it is now, one after its last if it is new; from a job, with the
+    /// files the job added to the reply
     Step {
         reply: &'a str,
         at: usize,
-        step: &'a Step,
+        #[ts(type = "Step")]
+        step: &'a Value,
         #[ts(type = "StoredFile[]")]
         files: &'a [Value],
     },
@@ -248,10 +249,10 @@ mod tests {
             sent(&TurnEvent::Reasoning { text: "Hm" }),
             json!({"type": "reasoning", "text": "Hm"})
         );
-        let fields = Map::from_iter([("steps".to_owned(), json!([]))]);
+        let fields = Map::from_iter([("sources".to_owned(), json!([]))]);
         assert_eq!(
             sent(&TurnEvent::Reply { fields }),
-            json!({"type": "reply", "fields": {"steps": []}})
+            json!({"type": "reply", "fields": {"sources": []}})
         );
         assert_eq!(
             sent(&TurnEvent::Phase {
@@ -306,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_job_tells_its_step_that_it_landed_and_its_note() {
-        use crate::turns::steps::{ImageStep, State};
+        use crate::turns::steps::{ImageStep, State, Step};
 
         let step = ImageStep {
             skill: "Portraits".into(),
@@ -328,7 +329,7 @@ mod tests {
             sent(&TurnEvent::Step {
                 reply: "r1",
                 at: 0,
-                step: &Step::Image(step.clone()),
+                step: &json!(Step::Image(step.clone())),
                 files: &files,
             }),
             json!({"type": "step", "reply": "r1", "at": 0, "files": [{"name": "fox.png", "hash": "abc"}],

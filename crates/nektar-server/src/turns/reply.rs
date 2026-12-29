@@ -132,16 +132,42 @@ impl Reply {
         self.turn.emit(TurnEvent::Reply { fields });
     }
 
-    /// Sets one of the reply's other fields: its web steps, sources, skills. The steps and files
-    /// of pictures being made in the background are as their jobs have them, which are newer.
-    pub(super) fn set(&mut self, field: &str, mut value: Value) {
-        self.message.body.insert(field.into(), value.clone());
-        if field == "steps" || field == "files" {
-            self.app.jobs.merge_into(&mut self.message);
-            value = self.message.body[field].clone();
+    /// Sets one of the reply's other fields: its sources, files, skills. (A step is set by
+    /// itself: [`Self::set_step`].) The files of pictures being made in the background are with
+    /// them, as their jobs have them.
+    pub(super) fn set(&mut self, field: &str, value: Value) {
+        self.message.body.insert(field.into(), value);
+        if field == "files" {
+            self.take_from_jobs();
         }
-        let fields = Map::from_iter([(field.to_owned(), value)]);
+        self.tell_field(field);
+    }
+
+    fn tell_field(&self, field: &str) {
+        let fields = Map::from_iter([(field.to_owned(), self.message.body[field].clone())]);
         self.turn.emit(TurnEvent::Reply { fields });
+    }
+
+    /// The steps of pictures being made in the background as their jobs have them, which are
+    /// newer: the pages following the turn are told of those that weren't so yet.
+    fn take_from_jobs(&mut self) {
+        for at in self.app.jobs.merge_into(&mut self.message) {
+            self.tell_step(at);
+        }
+    }
+
+    /// Step `at` as it is now, alone: the others stay as the pages have them.
+    fn tell_step(&self, at: usize) {
+        self.turn.emit(TurnEvent::Step {
+            reply: &self.message.id,
+            at,
+            step: &self.message.body["steps"][at],
+            files: &[],
+        });
+    }
+
+    fn steps_mut(&mut self) -> Option<&mut Vec<Value>> {
+        self.message.body.get_mut("steps")?.as_array_mut()
     }
 
     pub(super) fn field(&self, field: &str) -> Vec<Value> {
@@ -155,24 +181,43 @@ impl Reply {
 
     /// Adds a step to the reply, and answers where it is.
     pub(super) fn add_step(&mut self, step: Step) -> usize {
-        let mut steps = self.field("steps");
-        steps.push(json!(step));
-        self.set("steps", json!(steps));
-        steps.len() - 1
+        let step = json!(step);
+        let at = match self.steps_mut() {
+            Some(steps) => {
+                steps.push(step);
+                steps.len() - 1
+            }
+            None => {
+                self.message.body.insert("steps".into(), json!([step]));
+                0
+            }
+        };
+        self.step_changed(at);
+        at
     }
 
     /// Sets the reply's step `at`, as it is now.
     pub(super) fn set_step(&mut self, at: usize, step: Step) {
-        let mut steps = self.field("steps");
-        steps[at] = json!(step);
-        self.set("steps", json!(steps));
+        let Some(kept) = self.steps_mut().and_then(|steps| steps.get_mut(at)) else {
+            tracing::error!("reply {} has no step {at} to change", self.message.id);
+            return;
+        };
+        *kept = json!(step);
+        self.step_changed(at);
+    }
+
+    fn step_changed(&mut self, at: usize) {
+        self.tell_step(at);
+        self.take_from_jobs();
     }
 
     /// Marks the step a call was at, one of `its` kind, as stopped, when the user stopped the turn
     /// or steered it at once: it is saved as such rather than as still going.
     pub(super) fn stop_step(&mut self, its: fn(&Step) -> bool) {
-        let mut steps = self.field("steps");
-        let stopped = steps.iter_mut().rev().any(|kept| {
+        let Some(steps) = self.steps_mut() else {
+            return;
+        };
+        let stopped = steps.iter_mut().rposition(|kept| {
             Step::change(kept, |step| {
                 let going = step.state() == State::Run && its(step);
                 if going {
@@ -181,8 +226,8 @@ impl Reply {
                 going
             })
         });
-        if stopped {
-            self.set("steps", json!(steps));
+        if let Some(at) = stopped {
+            self.step_changed(at);
         }
     }
 
@@ -201,7 +246,7 @@ impl Reply {
 
     pub(super) async fn save(&mut self) {
         self.saved = Instant::now();
-        self.app.jobs.merge_into(&mut self.message);
+        self.take_from_jobs();
         let message = self.message.clone();
         let conversation = self.conversation.clone();
         let app = self.app.clone();

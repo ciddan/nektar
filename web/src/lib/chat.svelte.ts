@@ -204,7 +204,11 @@ function applyEvent(conv: Conv, into: Writing | null, event: TurnEvent) {
       break
     case 'reply':
       Object.assign(a, event.fields)
-      if (event.fields.steps?.some((s) => s.kind === 'image' && s.background)) chat.background++
+      break
+    case 'step':
+      a.steps ??= []
+      a.steps[event.at] = event.step
+      if (event.step.kind === 'image' && event.step.background) chat.background++
       break
     case 'preview':
       chat.preview = { reply: a.id, step: event.step, src: event.src }
