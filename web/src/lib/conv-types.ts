@@ -4,7 +4,7 @@ import type { Source } from './markdown'
 import type { Finish, Reasoning, Role, RoundEnd, Step } from './server-types'
 import type { UsedSkill } from './skills.svelte'
 
-export interface Stats {
+interface Stats {
   /** prompt tokens, from FLM's usage */
   prompt?: number
   /** the first round's prompt tokens: the conversation without the reply's own work. Null when

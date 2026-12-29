@@ -31,7 +31,7 @@ export const contextUse = (conversation: string, model: string, prompt: string |
 
 export const models = async () => (await getJson<{ data: Model[] }>('/v1/models')).data ?? []
 
-export interface SamplingListing {
+interface SamplingListing {
   /** by model id: only the models that have settings */
   models: Record<string, Sampling>
 }

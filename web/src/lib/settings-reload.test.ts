@@ -6,6 +6,8 @@ import type { Settings } from './settings.svelte'
 const server = vi.hoisted(() => ({
   stored: {} as Partial<Settings>,
   reads: 0,
+  /** what a read waits for before it is answered, with the settings as they were when it came */
+  held: undefined as Promise<void> | undefined,
   /** the writes on their way: each reaches the server, or fails, when told to */
   writes: [] as { arrive: () => void; fail: () => void }[],
 }))
@@ -13,7 +15,9 @@ const server = vi.hoisted(() => ({
 vi.mock('./store-api', () => ({
   async getSettings() {
     server.reads++
-    return { ...server.stored }
+    const read = { ...server.stored }
+    await server.held
+    return read
   },
   patchSettings: (changed: Partial<Settings>) =>
     new Promise<void>((resolve, reject) => {
@@ -82,4 +86,17 @@ test('it waits for a change made meanwhile too, and for one that failed to be sa
   await vi.waitFor(() => expect(settings.binDays).toBe(7))
   expect(server.reads).toBe(1)
   expect(settings).toMatchObject({ theme: 'light', mascot: false, memories: false })
+})
+
+test('of two reads, the later one’s settings stay, whichever is answered last', async () => {
+  let answer = () => {}
+  server.held = new Promise((resolve) => (answer = resolve))
+  const first = reloadSettings()
+  server.held = undefined
+  server.stored.binDays = 7
+  await reloadSettings()
+  expect(settings.binDays).toBe(7)
+  answer()
+  await first
+  expect(settings.binDays).toBe(7)
 })

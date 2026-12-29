@@ -18,7 +18,7 @@ export const trainings = (ask?: string) =>
 export const trainingPaces = () => getJson<TrainingPace[]>('/trainings/paces')
 
 /** The GPUs a pod may be rented with, at their prices now at most, and what it may cost. */
-export interface PodApproval {
+interface PodApproval {
   gpus: { id: string; price: number }[]
   cap_usd: number
 }
@@ -31,7 +31,7 @@ export const approveTrainings = (ask: string, how: { rent: PodApproval } | { cap
 export const rejectTrainings = (ask: string) =>
   postJson<Training[]>(`/trainings/asks/${encodeURIComponent(ask)}/reject`, {})
 
-export interface ArrivedNote {
+interface ArrivedNote {
   conversation: string
   note: Msg
   /** the model's answer to it, which turn `turn` writes */

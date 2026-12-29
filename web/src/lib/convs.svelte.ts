@@ -390,13 +390,12 @@ export function keepCur(firstText: string) {
   conv.title = firstText.length > 42 ? firstText.slice(0, 40) + '...' : firstText || 'New chat'
 }
 
-/** Saves what a turn wrote: the shown branch's messages from position `start` on, and the
- * conversation itself, whose shown branch now ends with them. A write that fails goes on from the
- * message it stopped at. */
-export function saveTurn(conv: Conv, start: number) {
+/** Saves `written` of the conversation's messages, and the conversation itself with the branch it
+ * shows. A write that fails goes on from the message it stopped at. */
+export function saveMessages(conv: Conv, written: Msg[]) {
   conv.updated = Date.now()
   const summary = withLeaf(conv)
-  const messages = $state.snapshot(conv.messages.slice(start))
+  const messages = $state.snapshot(written) as Msg[]
   let summarySaved = false
   let saved = 0
   save(conv, async () => {
@@ -415,7 +414,7 @@ export function addConversation(conv: Conv) {
   openings.next() // one being opened isn't wanted any more
   store.loading = false
   store.cur = conv
-  saveTurn(store.cur, 0)
+  saveMessages(store.cur, store.cur.messages)
 }
 
 /** Shows the branch through `m`: to the newest message after it, or to it when none follows. */

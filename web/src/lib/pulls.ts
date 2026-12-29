@@ -54,16 +54,16 @@ export function pullFollower<P extends Pull>(kind: Kind<P>) {
     while ((await followStream(kind.path(pull.id), shown, mine.signal)) === 'gone') {
       const current = await kind.current().catch(() => undefined)
       if (following !== mine) return
-      if (current === undefined) {
-        // the server is away again
-        await sleep(1000)
-      } else if (!current) {
+      if (current === null) {
         following = null
         return kind.gone()
-      } else if (current.id !== pull.id || !isPulling(current)) {
+      }
+      if (current && (current.id !== pull.id || !isPulling(current))) {
         void follow(current)
         return kind.over()
       }
+      // the server is away again, or has the download and not its stream: asked again in a moment
+      await sleep(1000)
     }
   }
 }

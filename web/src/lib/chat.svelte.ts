@@ -4,7 +4,7 @@
 // saves it all as it goes, whether or not a page follows. A message written while it answers is
 // queued (queue.svelte.ts): it steers the reply, which its turn takes up between tool calls and
 // goes on after in another reply, or the turn that ends says the server sent it next.
-import { keepCur, newConv, refreshConversations, saveTurn, store } from './convs.svelte'
+import { keepCur, newConv, refreshConversations, saveMessages, store } from './convs.svelte'
 import type { Conv, Msg, StoredConv } from './conv-types'
 import {
   known,
@@ -351,32 +351,39 @@ async function startReply(
           : { conversation, settings: now, kind, reply: a.id },
     )
   } catch (e) {
-    if (kind === 'send' && !ctl.signal.aborted && e instanceof RequestError && e.status === 409) {
-      // Nektar answers elsewhere, as another page asked: the question waits in the queue
-      if (await queueInstead(cur, at, chosen)) return null
-    }
+    const written = kind === 'send' ? cur.messages.slice(at) : [a]
+    // Nektar answers elsewhere, as another page asked: the question waits in the queue
+    const elsewhere =
+      kind === 'send' && !ctl.signal.aborted && e instanceof RequestError && e.status === 409
+    if (elsewhere && (await queueInstead(cur, at, chosen))) return null
     // not started: the page keeps what it showed, as it would a turn that failed
     if (ctl.signal.aborted) a.finish = 'aborted'
     else {
       a.finish = 'error'
       a.error = 'Error: ' + errorMessage(e)
     }
-    turnEnded(a)
-    saveTurn(cur, kind === 'send' ? at : cur.messages.length - 1)
+    // (the page's turn was over before the question was queued, and it may follow another by now)
+    if (!elsewhere) turnEnded(a)
+    else {
+      if (!chat.busy) chat.phase = 'error'
+      void loadQueue()
+    }
+    saveMessages(cur, written)
     return null
   }
   return turn
 }
 
 /** The question at `at`, sent while Nektar answered elsewhere, queued in place of its reply.
- * False when it couldn't be: the question and its reply are as they were. */
+ * False when it couldn't be: the question and its reply are back, beside what came meanwhile. */
 async function queueInstead(cur: Conv, at: number, skill: string | null): Promise<boolean> {
   const [question, reply] = cur.messages.splice(at)
   finish('idle')
   const { content, images, docs, files } = $state.snapshot(question!) as Msg
   const why = await enqueue(content, { images, docs, files }, skill)
   if (!why) return true
-  cur.messages.push(question!, reply!)
+  place(cur, question!)
+  place(cur, reply!)
   return false
 }
 

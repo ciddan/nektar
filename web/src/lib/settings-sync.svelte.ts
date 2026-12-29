@@ -8,6 +8,7 @@ import { fromStored, settings, type Settings } from './settings.svelte'
 import { SettingsSync } from './settings-sync'
 import { getSettings, patchSettings } from './store-api'
 import { queueWrite } from './store-writes.svelte'
+import { latest } from './util'
 
 /** every setting's writes go one after another, a later one in place of one still waiting */
 const QUEUE = 'settings'
@@ -16,6 +17,7 @@ const QUEUE = 'settings'
 let sync: SettingsSync<Settings> | undefined
 /** the settings were to be read again while a change made here was unsaved: once it is saved */
 let readOnceSaved = false
+const reads = latest()
 
 /** Saves each change to the settings as it is made, from now on, and shows the theme chosen. */
 export function watchSettings() {
@@ -62,9 +64,10 @@ export async function reloadSettings() {
   if (!watched) return
   readOnceSaved = watched.pending
   if (readOnceSaved) return
+  const newest = reads.next()
   const began = watched.mark
   const stored = await getSettings().catch(() => null)
-  if (!stored) return
+  if (!stored || !newest()) return
   // a change made just now is seen first, so that it isn't taken for the server's older value
   await tick()
   Object.assign(settings, watched.loaded(fromStored(stored), began))

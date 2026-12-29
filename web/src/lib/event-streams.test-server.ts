@@ -3,7 +3,7 @@
 import { vi } from 'vitest'
 
 /** A stream the page reads. */
-export interface OpenStream {
+interface OpenStream {
   path: string
   /** the number of the last event the page says it has; none sent: null */
   after: string | null

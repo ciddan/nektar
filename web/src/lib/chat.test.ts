@@ -50,10 +50,18 @@ const conversation = (messages: Msg[]): StoredConv => ({
   messages,
 })
 
-/** Time goes by, and what waited for it is done, each step of it after the one before. */
-async function pass(ms = 0) {
-  await vi.advanceTimersByTimeAsync(ms)
-  for (let step = 0; step < 20; step++) await vi.advanceTimersByTimeAsync(0)
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+/** The page comes to where `check` holds, however many steps it takes to; no time goes by. */
+async function until(check: () => void) {
+  for (let step = 0; ; step++) {
+    try {
+      return check()
+    } catch (why) {
+      if (step === 1000) throw why
+    }
+    await pass(0)
+  }
 }
 
 /** the turns the page followed, in order */
@@ -65,7 +73,10 @@ async function writes(reply: Msg, words: string) {
   last.send({ type: 'start', reply, model: 'm', web: false }, 1)
   last.send({ type: 'content', text: words }, 2)
   last.send({ type: 'end', reply: { ...reply, content: words, finish: 'stop' } }, 3)
-  await pass()
+  await until(() => {
+    const shown = store.cur?.messages.find((m) => m.id === reply.id)
+    expect(shown).toMatchObject({ content: words, finish: 'stop' })
+  })
 }
 
 /** The open chat, on the page and on the server. */
@@ -82,7 +93,7 @@ const contents = () => store.cur?.messages.map((m) => m.content)
 async function sends(text: string, turn: string) {
   server.answers['POST /turns'] = () => ({ turn })
   void submit(text)
-  await pass()
+  await until(() => expect(followed().at(-1)).toBe(turn))
 }
 
 beforeEach(() => {
@@ -99,7 +110,7 @@ afterEach(async () => {
   server.gone = true
   for (const stream of server.streams) stream.close()
   await pass(10_000)
-  expect(chat.busy).toBe(false)
+  await until(() => expect(chat.busy).toBe(false))
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -114,46 +125,72 @@ test('a note’s answer is followed once the page’s own reply has ended, howev
   // the note shows at once, and its answer is still to be written
   expect(contents()?.slice(-2)).toEqual(['q8', ''])
   await writes(reply, 'done')
-  expect(followed()).toEqual(['slow', 'picture'])
+  await until(() => expect(followed()).toEqual(['slow', 'picture']))
   await writes(begun('a9', 'q8'), 'a fine picture')
   expect(contents()).toEqual(['a slow one', 'done', 'q8', 'a fine picture'])
-  expect(chat.busy).toBe(false)
+  await until(() => expect(chat.busy).toBe(false))
 })
 
-test('a queued message’s reply is followed though the user sent another as it began', async () => {
+/** The user sends "third" just as the server has begun the message queued before it, "second", as
+ * turn `turn`, which the page hears of only then. The server takes its time to refuse the question
+ * (`refuse`), and `queues` answers it being queued instead. */
+async function sendsAsAnotherBegins(turn: string, queues: (asked: object) => unknown) {
   open([])
-  await sends('first', 'one')
+  await sends('first', 'before-' + turn)
   const first = store.cur?.messages.at(-1) as Msg
   const stream = server.last
   await writes(first, 'one')
-  // the server has begun the queued one, and the page hears of it only after the user has sent
-  // another, which the server takes its time to refuse
-  let refuse = () => {}
+  let refuse: (() => void) | undefined
   server.answers['POST /turns'] = () =>
     new Promise((resolve) => (refuse = () => resolve(refusal(409, 'Nektar is answering.'))))
+  server.answers['POST /queue'] = (sent) => queues((sent as { message: object }).message)
+  await until(() => expect(chat.busy).toBe(false))
+  void submit('third')
+  await until(() => expect(refuse).toBeDefined())
+  const question = message('q5', first.id, { content: 'second' })
+  stream.send({ type: 'next', conversation: 'c', question, reply: begun('a6', 'q5'), turn }, 4)
+  await pass(4000)
+  expect(followed()).toEqual(['before-' + turn])
+  refuse?.()
+  await until(() => expect(followed()).toEqual(['before-' + turn, turn]))
+}
+
+test('a queued message’s reply is followed though the user sent another as it began', async () => {
   const waiting: object[] = []
   server.answers['GET /queue'] = () => waiting
-  server.answers['POST /queue'] = (sent) => {
-    const { message: asked } = sent as { message: object }
+  await sendsAsAnotherBegins('two', (asked) => {
     const kept = { ...asked, conversation: 'c', created: 1, held: false, ahead: false }
     waiting.push(kept)
     return kept
-  }
-  void submit('third')
-  await pass()
-  const question = message('q5', first.id, { content: 'second' })
-  stream.send(
-    { type: 'next', conversation: 'c', question, reply: begun('a6', 'q5'), turn: 'two' },
-    4,
-  )
-  await pass(4000)
-  expect(followed()).toEqual(['one'])
-  refuse()
-  await pass()
-  expect(followed()).toEqual(['one', 'two'])
+  })
   await writes(begun('a6', 'q5'), 'two')
   expect(contents()).toEqual(['first', 'one', 'second', 'two'])
-  expect(queue.items.map((q) => q.content)).toEqual(['third'])
+  await until(() => expect(queue.items.map((q) => q.content)).toEqual(['third']))
+})
+
+test('a question that can’t be queued doesn’t end the turn followed by then', async () => {
+  let refuse: (() => void) | undefined
+  await sendsAsAnotherBegins(
+    'alone',
+    () => new Promise((resolve) => (refuse = () => resolve(refusal(500, 'The disk is full.')))),
+  )
+  refuse?.()
+  // the question and why it wasn't answered are beside the turn's, whose reply is written on
+  const beside = () => store.cur?.branches.map((m) => [m.content, m.error])
+  await until(() =>
+    expect(beside()).toEqual([
+      ['third', undefined],
+      ['', 'Error: Nektar is answering.'],
+    ]),
+  )
+  expect(chat.busy).toBe(true)
+  expect(contents()).toEqual(['first', 'one', 'second', ''])
+  await writes(begun('a6', 'q5'), 'two')
+  await until(() => expect(chat.busy).toBe(false))
+  // the page has saved its own two, and not the reply the server writes
+  const put = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')
+  const messages = put.map(([path]) => String(path).split('/messages/')[1]).filter(Boolean)
+  expect(messages).toEqual(store.cur?.branches.map((m) => m.id))
 })
 
 test('a turn the server lists before its question is saved is followed once it is', async () => {
@@ -163,13 +200,14 @@ test('a turn the server lists before its question is saved is followed once it i
     { turn: 'early', kind: 'send', conversation: 'c', reply: 'a4', first: 'a4', running: true },
   ]
   void joinTurn(store.cur as NonNullable<typeof store.cur>)
+  await until(() => expect(followed()).toEqual(['early']))
   await pass(20_000)
   expect(chat.busy).toBe(false)
   // saved at last, and the turn has its first event
   stored.messages = [...before, message('q3', 'a2'), begun('a4', 'q3')]
   server.last.send({ type: 'start', reply: begun('a4', 'q3'), model: 'm', web: false }, 1)
-  await pass()
-  expect(chat.busy).toBe(true)
+  await until(() => expect(chat.busy).toBe(true))
+  await until(() => expect(followed()).toEqual(['early', 'early']))
   await writes(begun('a4', 'q3'), 'here')
   expect(contents()).toEqual(['q1', 'a2', 'q3', 'here'])
 })
@@ -179,7 +217,7 @@ test('a turn the page learns of twice is followed once', async () => {
   const note = message('q3', 'a2', { event: 'picture' })
   void noteArrived('c', note, begun('a4', 'q3'), 'twice')
   void noteArrived('c', note, begun('a4', 'q3'), 'twice')
-  await pass()
+  await until(() => expect(followed()).toEqual(['twice']))
   await writes(begun('a4', 'q3'), 'look')
   // and the server still lists it
   server.answers['GET /turns'] = () => [
@@ -199,11 +237,10 @@ test('the pieces of a reply are joined as they come, each space and line kept', 
   server.last.send({ type: 'start', reply: begun(reply.id, 'q'), model: 'm', web: false }, 1)
   for (const [n, text] of pieces.entries()) server.last.send({ type: 'content', text }, n + 2)
   for (const text of [' so', ' then ']) server.last.send({ type: 'reasoning', text }, 20)
-  await pass()
   // before the end of the turn puts the server's copy in its place, which would hide a lost piece
+  await until(() => expect(reply.reasoning).toBe(' so then '))
   expect(chat.busy).toBe(true)
   expect(reply.content).toBe(pieces.join(''))
-  expect(reply.reasoning).toBe(' so then ')
   await writes(reply, 'as saved')
 })
 
@@ -218,8 +255,7 @@ test('a reply that starts over drops what the page had of it', async () => {
   last.send({ type: 'reply', fields: { sources: [], error: 'the connection broke' } }, 3)
   last.send({ type: 'start', reply: start, model: 'm', web: false }, 4)
   last.send({ type: 'content', text: 'whole' }, 5)
-  await pass()
-  expect(reply.content).toBe('whole')
+  await until(() => expect(reply.content).toBe('whole'))
   expect(reply).not.toHaveProperty('sources')
   expect(reply).not.toHaveProperty('error')
   await writes(reply, 'whole')
@@ -238,8 +274,7 @@ test('a steered reply ends as saved, and goes on after what the user wrote', asy
   queue.items = [queued('q8', reply.id), queued('later', reply.id)]
   last.send({ type: 'steer', ended, messages: [steers], reply: begun('a9', 'q8') }, 3)
   last.send({ type: 'content', text: 'short' }, 4)
-  await pass()
-  expect(contents()).toEqual(['a long task', 'so far', 'shorter', 'short'])
+  await until(() => expect(contents()).toEqual(['a long task', 'so far', 'shorter', 'short']))
   // what else waited follows the reply it goes on as
   expect(queue.items.map((q) => [q.id, q.after])).toEqual([['later', 'a9']])
   await writes(begun('a9', 'q8'), 'short')
@@ -251,11 +286,11 @@ test('a turn the server lost leaves its reply as it was saved, cut off', async (
   const reply = store.cur?.messages.at(-1) as Msg
   server.last.send({ type: 'start', reply: { ...reply }, model: 'm', web: false }, 1)
   server.last.send({ type: 'content', text: 'seen' }, 2)
-  await pass()
+  await until(() => expect(reply.content).toBe('seen'))
   stored.messages = [{ ...reply, content: 'seen and saved', finish: 'running' }]
   server.gone = true
   server.last.drop()
   await pass(1000)
+  await until(() => expect(chat.busy).toBe(false))
   expect(reply).toMatchObject({ content: 'seen and saved', finish: 'incomplete' })
-  expect(chat.busy).toBe(false)
 })

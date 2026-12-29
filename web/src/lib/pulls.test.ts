@@ -88,6 +88,22 @@ test('one the server has no more is gone, once the server can say so', async () 
   expect(told).toEqual(['p1 downloading 0', 'gone'])
 })
 
+test('one the server has, and has no stream of, is asked for with a pause between', async () => {
+  void follow(pull())
+  await pass()
+  server.gone = true
+  current = pull()
+  server.last.drop()
+  vi.mocked(fetch).mockClear()
+  await pass(5000)
+  expect(vi.mocked(fetch).mock.calls.length).toBeLessThanOrEqual(5)
+  server.gone = false
+  await pass(1000)
+  server.last.send(pull({ phase: 'done', bytes_done: 100 }))
+  await pass()
+  expect(told).toEqual(['p1 downloading 0', 'p1 done 100', 'over'])
+})
+
 test('another that took its place is followed instead', async () => {
   void follow(pull())
   await pass()
