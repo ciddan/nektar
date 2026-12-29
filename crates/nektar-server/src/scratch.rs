@@ -10,7 +10,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::chat_folders::{ChatFolders, ChatStore, remove};
-use crate::sandbox::link_tree;
+use crate::fs_util::link_tree;
 
 pub struct Scratch {
     folders: ChatFolders,

@@ -472,10 +472,7 @@ fn too_large(max_bytes: u64) -> WebError {
 }
 
 fn timed_out(time: Duration) -> WebError {
-    WebError::Failed(format!(
-        "it took longer than {}",
-        crate::sandbox::spoken(time)
-    ))
+    WebError::Failed(format!("it took longer than {}", crate::num::spoken(time)))
 }
 
 /// Why a request failed: it took too long, or the network's own reason.

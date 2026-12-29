@@ -17,9 +17,9 @@ use serde_json::Value;
 use crate::chat_folders::{ChatFolders, ChatStore, Staging, give, sweep};
 use crate::fetch::{Fetcher, Installer, Registries, Room, blocked_note};
 use crate::fetch_proxy::Blocked;
+use crate::fs_util::folder_size;
 use crate::manifests::{Language, Origins, Rebuilt};
 use crate::paths;
-use crate::sandbox::folder_size;
 
 /// The folders of installs being made, in a conversation's folder: `.installing-<set>`.
 const INSTALLING: &str = ".installing-";

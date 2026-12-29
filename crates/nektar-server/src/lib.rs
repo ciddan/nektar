@@ -28,6 +28,7 @@ pub(crate) mod fetch_cache;
 mod fetch_proxy;
 mod flm;
 mod flm_serve;
+mod fs_util;
 mod gguf;
 mod gpu;
 mod guards;

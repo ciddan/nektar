@@ -1,4 +1,4 @@
-//! Podman, as the sandbox (sandbox.rs) and the installs (fetch.rs) call it: whether an image is
+//! Podman, as the sandbox (sandbox/) and the installs (fetch.rs) call it: whether an image is
 //! there, building one, and removing containers. What a container may do is said by each.
 
 use std::path::PathBuf;

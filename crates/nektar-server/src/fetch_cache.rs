@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use parking_lot::Mutex;
 
-use crate::sandbox::folder_size;
+use crate::fs_util::folder_size;
 
 pub struct Cache {
     folder: PathBuf,

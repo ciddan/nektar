@@ -264,8 +264,32 @@ fn files_in(dir: &Path) -> Vec<(String, PathBuf)> {
 
 #[cfg(test)]
 mod tests {
+    use super::in_folder;
     use crate::sandbox::testing::Fake;
     use crate::sandbox::{Language, Limits};
+
+    #[test]
+    fn a_path_of_the_tar_stays_in_its_folder() {
+        assert_eq!(
+            in_folder("out", "out/charts/a.svg").as_deref(),
+            Some("charts/a.svg")
+        );
+        assert_eq!(
+            in_folder("scratch", "scratch/crops/1.png").as_deref(),
+            Some("crops/1.png")
+        );
+        for escaping in [
+            "out/../x",
+            "out//etc/passwd",
+            "stdout",
+            "out/",
+            "out/./a",
+            "outside/a",
+        ] {
+            assert_eq!(in_folder("out", escaping), None, "{escaping}");
+        }
+        assert_eq!(in_folder("scratch", "scratch-all"), None);
+    }
 
     #[tokio::test]
     async fn output_and_files_are_kept_within_limits() {

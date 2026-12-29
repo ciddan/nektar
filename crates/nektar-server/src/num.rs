@@ -19,6 +19,16 @@ pub fn millis(time: Duration) -> i64 {
     i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// A run's time, as the model and the user are told it: "5 minutes", "90 seconds".
+pub fn spoken(time: Duration) -> String {
+    match time.as_secs() {
+        1 => "1 second".to_owned(),
+        60 => "1 minute".to_owned(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
 /// A count as it is written for people and models, its thousands apart: 49,000.
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();

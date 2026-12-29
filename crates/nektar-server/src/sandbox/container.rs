@@ -11,7 +11,9 @@ use tokio::io::AsyncWriteExt;
 
 use super::folder::TurnFolder;
 use super::image::IMAGE;
-use super::{IDLE, IDLE_IN_CONTAINER, Language, Limits, Sandbox, read_at_most, spoken};
+use super::{IDLE, IDLE_IN_CONTAINER, Language, Limits, Sandbox};
+use crate::child::read_at_most;
+use crate::num::spoken;
 use crate::podman;
 
 /// marks the containers nektar starts, to find those left behind: the label's name, whose value

@@ -6,6 +6,7 @@ use std::io;
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Child;
 
 /// How many times as long as a look took the next one is waited for: looks take a fifth of the
@@ -22,6 +23,21 @@ pub fn signal_group(group: i32, signal: i32) {
     // SAFETY: killpg only sends a signal. A group that has already gone answers ESRCH.
     unsafe {
         libc::killpg(group, signal);
+    }
+}
+
+/// Reads a stream to its end, keeping at most `most` bytes of it.
+pub async fn read_at_most(mut stream: impl AsyncRead + Unpin, most: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        match stream.read(&mut buffer).await {
+            Ok(0) | Err(_) => return kept,
+            Ok(n) => {
+                let room = most.saturating_sub(kept.len());
+                kept.extend_from_slice(&buffer[..n.min(room)]);
+            }
+        }
     }
 }
 

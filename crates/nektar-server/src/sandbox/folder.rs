@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use super::container::Container;
 use super::label::label_like;
-use super::{Limits, Sandbox, link_tree, safe_name, unique_name};
+use super::{Limits, Sandbox};
+use crate::fs_util::{link_tree, safe_name, unique_name};
 use crate::packages::Mounts;
 
 /// A turn's folder: the originals of what was attached in `in`, the runs' files in `out`.

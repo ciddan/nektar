@@ -27,8 +27,8 @@ use url::{Host, Url};
 
 pub use self::error::CloneError;
 use crate::chat_folders::{ChatFolders, ChatStore, Staging, give, sweep};
-use crate::child::{Next, Watch, signal_group};
-use crate::sandbox::{folder_size, link_tree, read_at_most};
+use crate::child::{Next, Watch, read_at_most, signal_group};
+use crate::fs_util::{folder_size, link_tree};
 
 /// How long a clone may take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(120);

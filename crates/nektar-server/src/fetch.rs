@@ -578,7 +578,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::commands::testing::{script, stand_in_podman};
-    use crate::sandbox::folder_size;
+    use crate::fs_util::folder_size;
 
     /// Room for a set of `set` bytes, with a cache of 20 GB.
     fn room(set: u64) -> Room {
