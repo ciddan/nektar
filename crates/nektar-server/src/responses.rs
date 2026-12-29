@@ -1,28 +1,32 @@
 //! The Responses API (`POST /v1/responses`, the only one Codex speaks since it dropped
-//! `wire_api = "chat"`) over FLM's chat completions: the request translated into a chat request,
-//! the chat stream translated back into Responses events.
+//! `wire_api = "chat"`) over the models' chat completions: the request translated into a chat
+//! request, which goes the way of any other (chat.rs), and the chat stream translated back into
+//! Responses events.
 //!
 //! Text, reasoning and function calls. Codex's freeform tools (type "custom", apply_patch's
 //! grammar) go to the model as a function of one string argument, "input", and come back as
 //! custom_tool_call items; hosted tools (web search, image generation) are left out. Reasoning
 //! items Codex sends back are not part of a chat history and are dropped.
 //!
-//! As with the chat, when Codex goes away the server drops the reply, which drops FLM's, and FLM
-//! stops.
+//! As with the chat, when Codex goes away the server drops the reply, which drops the runner's,
+//! and it stops.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
+use futures_util::stream::BoxStream;
 use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 
+use crate::chat::forwarded;
 use crate::guards::session_auth;
 use crate::http::describe;
 use crate::json::{is_truthy, reply};
@@ -83,24 +87,6 @@ pub async fn responses(
             );
         }
     };
-    let admitted = match app.removal.admit(chat["model"].as_str()) {
-        Ok(admitted) => admitted,
-        Err(refusal) => return error(refusal.status, refusal.message),
-    };
-    let runner = app.runner_for(chat["model"].as_str()).await;
-    let mut chat = chat;
-    let model = chat["model"].as_str().unwrap_or_default().to_owned();
-    if let Value::Object(fields) = &mut chat {
-        app.sampling.of(&model).fill(fields, runner);
-    }
-    // the reply's share of the GPU goes with the admission, as long as the reply
-    let share = match app.prepare(runner, chat["model"].as_str()).await {
-        Ok((_, share)) => share,
-        Err(why) => return error(StatusCode::BAD_GATEWAY, why),
-    };
-    let admitted = (admitted, share);
-    let upstream = app.upstream_for(runner);
-
     // Only the request's own key, or the page's: none of Codex's other headers.
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -111,29 +97,18 @@ pub async fn responses(
         headers.insert(header::AUTHORIZATION, key.clone());
     }
     let auth = session_auth(&app, &parts.headers, peer);
-    let chat_body = Bytes::from(serde_json::to_vec(&chat).expect("JSON serializes"));
-    let upstream = match upstream
-        .send(
-            Method::POST,
-            "/v1/chat/completions",
-            &headers,
-            chat_body,
-            auth,
-        )
-        .await
-    {
-        Ok(upstream) => upstream,
-        Err(e) => {
-            return error(
-                StatusCode::BAD_GATEWAY,
-                app.upstream_for(runner).unreachable_message(e),
-            );
-        }
+    let answer = match forwarded(&app, chat, headers, auth).await {
+        Ok(answer) => answer,
+        Err(refusal) => return error(refusal.status, refusal.message),
     };
-    if upstream.status() != StatusCode::OK {
-        let status = upstream.status();
-        let text = upstream.text().await.unwrap_or_default();
-        return error(status, text.chars().take(2000).collect::<String>());
+    let mut pieces = answer.stream.boxed();
+    if answer.status != StatusCode::OK {
+        let mut told = Vec::new();
+        while let Some(Ok(piece)) = pieces.next().await {
+            told.extend_from_slice(&piece);
+        }
+        let told = String::from_utf8_lossy(&told);
+        return error(answer.status, told.chars().take(2000).collect::<String>());
     }
 
     let model = match body.get("model") {
@@ -142,8 +117,7 @@ pub async fn responses(
     };
     let translation = Translation::new(Events::new(model, custom));
     if is_truthy(body.get("stream").unwrap_or(&Value::Null)) {
-        // The admission lasts as long as the stream.
-        let stream = translate_stream(upstream.bytes_stream(), translation, admitted);
+        let stream = translate_stream(pieces, translation);
         let mut response = Response::new(Body::from_stream(stream));
         let headers = response.headers_mut();
         headers.insert(
@@ -154,12 +128,14 @@ pub async fn responses(
         response
     } else {
         let mut translation = translation;
-        let mut pieces = Box::pin(upstream.bytes_stream());
         let mut ignored = String::new();
         let outcome = loop {
             match pieces.next().await {
                 Some(Ok(piece)) => match translation.feed(&piece, &mut ignored) {
-                    Ok(()) if translation.done => break None,
+                    Ok(()) if translation.done => {
+                        read_out(pieces);
+                        break None;
+                    }
                     Ok(()) => {}
                     Err(e) => break Some(e),
                 },
@@ -185,16 +161,28 @@ fn error(status: StatusCode, message: impl Into<String>) -> Response {
     )
 }
 
-/// FLM's chat stream as Responses events, sent as they come.
-fn translate_stream<A: Send + 'static>(
-    upstream: impl Stream<Item = reqwest::Result<Bytes>> + Send + 'static,
+/// A runner's answer, piece by piece.
+type Pieces = BoxStream<'static, io::Result<Bytes>>;
+
+/// How long a runner may take to end an answer it has sent whole.
+const END_TIME: Duration = Duration::from_secs(10);
+
+/// Reads an answer that is whole (`[DONE]`) to its end, so that the Monitor has it as one that
+/// ended: dropped before that it counts as one its reader went away from. Who asked doesn't wait.
+fn read_out(mut pieces: Pieces) {
+    let end = async move { while pieces.next().await.is_some() {} };
+    tokio::spawn(tokio::time::timeout(END_TIME, end));
+}
+
+/// A chat stream as Responses events, sent as they come.
+fn translate_stream(
+    upstream: Pieces,
     mut translation: Translation,
-    admitted: A,
-) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let start = translation.events.start();
-    let state = Some((Box::pin(upstream), translation, admitted));
+    let state = Some((upstream, translation));
     let rest = futures_util::stream::unfold(state, |state| async move {
-        let (mut upstream, mut translation, admitted) = state?;
+        let (mut upstream, mut translation) = state?;
         let mut out = String::new();
         loop {
             let ended = match upstream.next().await {
@@ -207,14 +195,14 @@ fn translate_stream<A: Send + 'static>(
                 None => Some(None),
             };
             if let Some(failure) = ended {
+                if translation.done {
+                    read_out(upstream);
+                }
                 out += &translation.end(failure);
                 return Some((Ok(Bytes::from(out)), None));
             }
             if !out.is_empty() {
-                return Some((
-                    Ok(Bytes::from(out)),
-                    Some((upstream, translation, admitted)),
-                ));
+                return Some((Ok(Bytes::from(out)), Some((upstream, translation))));
             }
         }
     });
@@ -287,7 +275,7 @@ fn user_content(content: &Value) -> Value {
 }
 
 /// A Responses request as a chat request, and the names of its freeform tools.
-pub fn to_chat(body: &Value) -> Result<(Value, HashSet<String>), String> {
+pub fn to_chat(body: &Value) -> Result<(Map<String, Value>, HashSet<String>), String> {
     let body = body.as_object().ok_or("the body is not a JSON object")?;
     let field = |name: &str| body.get(name).unwrap_or(&Value::Null);
     let (tools, custom) = chat_tools(field("tools"));
@@ -346,6 +334,9 @@ pub fn to_chat(body: &Value) -> Result<(Value, HashSet<String>), String> {
             chat[to] = field(from).clone();
         }
     }
+    let Value::Object(chat) = chat else {
+        unreachable!("it is made as an object")
+    };
     Ok((chat, custom))
 }
 
@@ -519,7 +510,7 @@ fn with_one_system_message(messages: Vec<Value>) -> Vec<Value> {
 struct Translation {
     events: Events,
     lines: SseLines,
-    /// FLM sent `[DONE]`
+    /// the runner sent `[DONE]`
     done: bool,
     /// a choice ended with a finish reason
     finished: bool,
@@ -535,7 +526,7 @@ impl Translation {
         }
     }
 
-    /// Adds a piece of FLM's reply, and the events it makes to `out`. An error ends the response
+    /// Adds a piece of the reply, and the events it makes to `out`. An error ends the response
     /// as failed.
     fn feed(&mut self, piece: &[u8], out: &mut String) -> Result<(), String> {
         for data in self.lines.feed(piece) {

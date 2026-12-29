@@ -50,6 +50,28 @@ async fn responses_without_streaming_answer_one_response() {
 }
 
 #[tokio::test]
+async fn responses_are_on_the_monitor_as_chats_that_ended() {
+    let nektar = nektar().await;
+    for (n, stream) in [(1, true), (2, false)] {
+        let body = json!({"model": "qwen3:0.6b", "input": "hi", "stream": stream,
+                          "max_output_tokens": 50});
+        let reply = call(&nektar, "POST", "/v1/responses", Some(body), &[]).await;
+        assert_eq!(reply.status, 200, "{}", reply.text());
+        let scheduler = eventually(format!("{n} requests are over"), async || {
+            let health = call(&nektar, "GET", "/health", None, &[]).await.json();
+            let scheduler = health["scheduler"].clone();
+            let over = |how: &str| scheduler[how].as_u64().unwrap_or(0);
+            found_if(over("completed") + over("cancelled") == n, scheduler)
+        })
+        .await;
+        assert_eq!(scheduler["completed"], n, "{scheduler}");
+        // FLM's own name for the longest answer
+        assert_eq!(nektar.flm.last().unwrap()["max_tokens"], 50);
+    }
+    assert_eq!(recorded_turns(&nektar).await.len(), 2);
+}
+
+#[tokio::test]
 async fn responses_refuse_what_is_not_a_request() {
     let nektar = nektar().await;
     let empty = call_raw(&nektar, "POST", "/v1/responses", Some(b""), &[]).await;

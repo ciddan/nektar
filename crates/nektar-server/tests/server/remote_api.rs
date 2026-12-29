@@ -120,6 +120,19 @@ async fn a_field_a_remote_model_refuses_is_left_out_from_then_on() {
 }
 
 #[tokio::test]
+async fn a_response_of_a_remote_model_does_without_a_field_it_refuses_too() {
+    let (nektar, api) = nektar_with_remote().await;
+    let body = json!({"model": "reasoner-fake", "input": "hi", "temperature": 0.7,
+                      "max_output_tokens": 50});
+    let reply = call(&nektar, "POST", "/v1/responses", Some(body), &[]).await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let asked = api.requests();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].get("temperature"), None);
+    assert_eq!(asked[1]["max_tokens"], 50);
+}
+
+#[tokio::test]
 async fn a_remote_api_refusing_the_key_leaves_the_other_models_listed() {
     let api = FakeOpenAi::start(0).await.unwrap();
     let nektar = nektar_with(Options {

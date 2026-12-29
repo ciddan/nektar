@@ -2,9 +2,10 @@
 //! the reply passed back piece by piece, and the turn recorded for `/profile` from the usage
 //! (and, from llama.cpp, the timings) the reply ends with.
 //!
-//! Two callers ask. `/v1/chat/completions` ([`chat`]) answers other programs, over HTTP. A turn
-//! nektar runs itself ([`ask`]) takes the same way without the HTTP: it gets the reply as
-//! [`ChatEvent`]s, and says two things no outside caller can, in [`Own`].
+//! Three callers ask. `/v1/chat/completions` ([`chat`]) answers other programs, over HTTP, and so
+//! does `/v1/responses` (responses.rs), which has the runner's answer as it is ([`forwarded`]) and
+//! translates it. A turn nektar runs itself ([`ask`]) takes the same way without the HTTP: it gets
+//! the reply as [`ChatEvent`]s, and says two things no outside caller can, in [`Own`].
 //!
 //! A llama.cpp model the router hasn't loaded takes seconds to load. A streamed reply starts at
 //! once with word of it ([`Load`]), and again once the model is in memory, so its reader can
@@ -251,15 +252,7 @@ pub async fn chat(
             return event_stream(events(call, start), model);
         }
     }
-    let (runner, model) = (call.runner, call.model.clone());
-    let prepared = app
-        .prepare(runner, model.as_str())
-        .instrument(call.span.clone());
-    let (load_s, share) = match prepared.await {
-        Ok(prepared) => prepared,
-        Err(why) => return json::error(StatusCode::BAD_GATEWAY, why),
-    };
-    match call.forward(load_s, share).await {
+    match call.answer().await {
         Ok(reply) => relay(
             reply.status,
             &reply.headers,
@@ -267,6 +260,25 @@ pub async fn chat(
         ),
         Err(why) => json::error(StatusCode::BAD_GATEWAY, why),
     }
+}
+
+/// The runner's answer to a chat request of another program's, whatever its status, for a caller
+/// that translates it. Nothing is said of a wait: the answer comes once the model is ready.
+pub(crate) async fn forwarded(
+    app: &Arc<App>,
+    request: Map<String, Value>,
+    headers: HeaderMap,
+    auth: Option<String>,
+) -> Result<Forwarded<impl Stream<Item = io::Result<Bytes>> + Send + 'static>, ModelError> {
+    let ask = Ask {
+        request,
+        path: CHAT_PATH.to_owned(),
+        headers,
+        auth,
+        own: Own::default(),
+    };
+    let answer = Call::new(app, ask).await?.answer().await;
+    answer.map_err(|why| ModelError::new(StatusCode::BAD_GATEWAY, why))
 }
 
 /// A chat request on its way to its model's runner.
@@ -301,10 +313,10 @@ struct Call {
 }
 
 /// The runner's answer, read for usage as it streams.
-struct Forwarded<S> {
-    status: StatusCode,
+pub(crate) struct Forwarded<S> {
+    pub(crate) status: StatusCode,
     headers: HeaderMap,
-    stream: S,
+    pub(crate) stream: S,
 }
 
 /// How a streamed reply starts.
@@ -395,6 +407,18 @@ impl Call {
         } else {
             Start::Ready
         }
+    }
+
+    /// The runner's answer, once its model is ready.
+    async fn answer(
+        self,
+    ) -> Result<Forwarded<impl Stream<Item = io::Result<Bytes>> + Send + 'static>, String> {
+        let prepared = self
+            .app
+            .prepare(self.runner, self.model.as_str())
+            .instrument(self.span.clone());
+        let (load_s, share) = prepared.await?;
+        self.forward(load_s, share).await
     }
 
     /// Sends the request on, its model ready (`load_s`: the load nektar waited for), with its
