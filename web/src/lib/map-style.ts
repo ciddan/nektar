@@ -6,7 +6,7 @@ import type { LngLatBoundsLike, StyleSpecification } from 'maplibre-gl'
 import type { MapPlace } from './server-types'
 
 /** The style the map starts from, which the page fetches from OpenFreeMap with its tiles. */
-export const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron'
+const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron'
 
 /** The map library and its stylesheet, loaded only when a reply has a map. */
 export async function loadMapLibre() {

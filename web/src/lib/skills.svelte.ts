@@ -31,7 +31,7 @@ export interface SkillFile extends StoredFile {
   description: string
 }
 
-/** What a skill may carry (store.rs, `SKILL_FILES` and the rest). */
+/** What a skill may carry (the server's `SKILL_FILES` and the rest). */
 export const MAX_SKILL_FILES = 10
 const MAX_SKILL_FILE = 16 << 20
 const MAX_SKILL_BYTES = 32 << 20
@@ -121,7 +121,7 @@ export function editSkill(s: Skill, field: 'name' | 'description' | 'text', valu
 }
 
 /** The skill, of the others, that describes documents of `type`: a type has one. */
-export const describing = (type: string, other: Skill) =>
+const describing = (type: string, other: Skill) =>
   skills.items.find((s) => s.id !== other.id && s.document_type === type)
 
 /** Sets the type of document a skill describes, or none: why it can't, when it can't. */
@@ -151,7 +151,7 @@ function isControl(c: string): boolean {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f)
 }
 
-/** A name the store takes for a skill's file (store.rs, `valid_file_name`). */
+/** A name the store takes for a skill's file (the server's `valid_file_name`). */
 function validFileName(name: string): boolean {
   const chars = [...name]
   return (
@@ -163,7 +163,6 @@ function validFileName(name: string): boolean {
   )
 }
 
-/** Why a skill can't carry these files as well, or null when it can. */
 /** The skill's file named `name`, its case aside: the one a file of that name replaces. */
 const fileNamed = (s: Skill, name: string) =>
   s.files.find((f) => f.name.toLowerCase() === name.toLowerCase())

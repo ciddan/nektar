@@ -3,7 +3,7 @@
 import type { Reasoning, ReasoningCaps } from './server-types'
 
 /** Every level, lowest first: `default` sends none, so the model's own; `none` turns it off. */
-export const REASONING: readonly Reasoning[] = [
+const REASONING: readonly Reasoning[] = [
   'default',
   'none',
   'minimal',
@@ -19,7 +19,7 @@ export const reasoningFrom = (value: unknown): Reasoning | undefined =>
   REASONING.find((level) => level === value)
 
 /** What the page calls each level. */
-export const LEVEL_NAMES: Record<Reasoning, string> = {
+const LEVEL_NAMES: Record<Reasoning, string> = {
   default: 'Default',
   none: 'Off',
   minimal: 'Minimal',
@@ -60,7 +60,7 @@ export interface LevelChoice {
 }
 
 /** What `Default` says: the level the model's default turns out to be, when that is known. */
-export const defaultLabel = (caps: ReasoningCaps) =>
+const defaultLabel = (caps: ReasoningCaps) =>
   caps.default ? `Default (${LEVEL_NAMES[caps.default]})` : 'Default'
 
 /** The picker's buttons for a model with `caps`, lowest first: Off where thinking turns off, the

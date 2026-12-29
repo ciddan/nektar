@@ -57,7 +57,7 @@ export interface Runs {
 }
 
 /** The text of what `root` holds, as the reader sees it. */
-export function textRuns(root: Node): Runs {
+function textRuns(root: Node): Runs {
   const runs: Runs = { text: '', nodes: [], starts: [] }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
@@ -98,7 +98,7 @@ export function rangeOf(runs: Runs, start: number, end: number): Range {
 const rendered = new WeakMap<Msg, { from: string; texts: string[] }>()
 
 /** The text of each of a message's `shownTexts`, rendered as Markdown.svelte renders them. */
-export function plainTexts(msg: Msg): string[] {
+function plainTexts(msg: Msg): string[] {
   const shown = shownTexts(msg)
   const from = shown.join('\u0000') + '\u0000' + (msg.sources?.length ?? 0)
   const last = rendered.get(msg)

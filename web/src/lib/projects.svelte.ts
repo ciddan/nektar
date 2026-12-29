@@ -74,9 +74,6 @@ export async function loadProjects() {
     settings.openProjects = settings.openProjects.filter((id) => known.has(id))
 }
 
-export const projectOf = (conv: ConvSummary | null | undefined): Project | undefined =>
-  conv?.projectId ? projects.list.find((p) => p.id === conv.projectId) : undefined
-
 /** The projects from the top down to the one a chat is in; empty for a loose chat. */
 export const pathOfChat = (conv: ConvSummary | null | undefined): Project[] =>
   pathOf(projects.list, conv?.projectId ?? null)
@@ -107,10 +104,8 @@ export function chatsUnder(id: string): ConvSummary[] {
 export const isUnder = (conv: ConvSummary | null | undefined, id: string) =>
   ancestry(projects.list, conv?.projectId ?? null).some((p) => p.id === id)
 
-export const depthOfProject = (id: string) => depthOf(projects.list, id)
-
 /** Whether a project can have another made inside it: it isn't at the deepest level. */
-export const roomInside = (id: string) => depthOfProject(id) < DEPTH_MAX
+export const roomInside = (id: string) => depthOf(projects.list, id) < DEPTH_MAX
 
 /** Whether project `id` may go inside `parentId`, or to the top for null. */
 export const canMove = (id: string, parentId: string | null) =>

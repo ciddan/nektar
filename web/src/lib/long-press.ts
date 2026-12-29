@@ -1,5 +1,5 @@
 /** How long a finger rests on an element before it is a long press, in milliseconds. */
-export const LONG_PRESS_MS = 500
+const LONG_PRESS_MS = 500
 /** How far the finger may move meanwhile, in pixels: further is a scroll. */
 const SLOP = 10
 

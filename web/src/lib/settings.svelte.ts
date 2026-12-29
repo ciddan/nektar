@@ -80,12 +80,12 @@ export interface Settings extends Limits {
 
 /** what an image search lets through: SearXNG's safe search */
 export type SafeSearch = 'off' | 'moderate' | 'strict'
-export const SAFE_SEARCH: SafeSearch[] = ['off', 'moderate', 'strict']
+const SAFE_SEARCH: SafeSearch[] = ['off', 'moderate', 'strict']
 
 /** when what the model saves waits for the user: once something from outside was read in the
  * chat, always, or never */
 export type MemoryApproval = 'outside' | 'always' | 'never'
-export const MEMORY_APPROVALS: MemoryApproval[] = ['outside', 'always', 'never']
+const MEMORY_APPROVALS: MemoryApproval[] = ['outside', 'always', 'never']
 
 /** A run's time as it's said: "5 minutes", "90 seconds" (sandbox::spoken on the server). */
 export function spokenTime(seconds: number) {

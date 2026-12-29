@@ -35,7 +35,7 @@ export interface Choice {
 }
 
 /** Each shortcut, by the skill or item it chooses. */
-export const aliases = $state<{ byTarget: Record<string, string> }>({ byTarget: {} })
+const aliases = $state<{ byTarget: Record<string, string> }>({ byTarget: {} })
 
 export async function loadAliases() {
   aliases.byTarget = await getAliases()

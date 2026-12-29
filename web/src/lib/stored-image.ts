@@ -1,15 +1,11 @@
-import { attachmentPath, previewPath, thumbnailPath } from './store-api'
+import { previewPath, thumbnailPath } from './store-api'
 
-/** Shows a stored picture in an img element, as it is, from its address on the server: for a
- * picture shown large. */
-export const storedImage = (node: HTMLImageElement, hash: string | undefined) =>
-  showStored(node, hash, attachmentPath)
-
-/** As `storedImage`, the picture's preview: for a picture in the chat. */
+/** Shows a stored picture's preview in an img element, from its address on the server: for a
+ * picture in the chat. */
 export const storedPreview = (node: HTMLImageElement, hash: string | undefined) =>
   showStored(node, hash, previewPath)
 
-/** As `storedImage`, the picture's thumbnail: for a tile or a row of the Files page. */
+/** As `storedPreview`, the picture's thumbnail: for a tile or a row of the Files page. */
 export const storedThumbnail = (node: HTMLImageElement, hash: string | undefined) =>
   showStored(node, hash, thumbnailPath)
 

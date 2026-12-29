@@ -28,7 +28,7 @@ export const livePod = (rental: RunPodRental): RunPodPod | undefined =>
   rental.pods.find((pod) => pod.state !== 'gone')
 
 /** `12 of 26 GB, 240 MB/s` */
-export function downloadText({ done_bytes, total_bytes, bytes_per_second }: RunPodDownload) {
+function downloadText({ done_bytes, total_bytes, bytes_per_second }: RunPodDownload) {
   const gb = (bytes: number) => Math.round(bytes / 1e9)
   const speed =
     bytes_per_second === null
