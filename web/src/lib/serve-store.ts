@@ -28,11 +28,11 @@ interface How<S extends { settings: object }> {
   changed?: () => void
 }
 
-/** A change to the settings the user made, and the error there was then, which it clears once it is
- * saved, and no newer one. */
+/** A change to the settings the user made, and how many had failed by then: once it is saved it
+ * clears the error of those, and no newer one. */
 interface Change<S> {
   change: Partial<S>
-  seen: string
+  seen: number
 }
 
 /** Loads, saves and restarts `server`, the state of a store. */
@@ -47,6 +47,8 @@ export function serveStore<S extends { state?: ServeState; settings: object }>(
   /** what was sent, and isn't in the status yet */
   let onItsWay: Partial<S['settings']> = {}
   const answers = latest()
+  /** how many changes have failed: the error is the last one's */
+  let failures = 0
 
   /** Reads where the server stands. */
   async function load() {
@@ -71,22 +73,23 @@ export function serveStore<S extends { state?: ServeState; settings: object }>(
   }
 
   /** Shows what a change answers, or why it was refused; answers whether it went through. `seen`:
-   * the error there was when the user made it, which it clears, and no newer one. */
-  async function take(change: () => Promise<S>, seen: string): Promise<boolean> {
+   * how many had failed when the user made it. */
+  async function take(change: () => Promise<S>, seen: number): Promise<boolean> {
     try {
       const status = await change()
       answers.next()
       server.status = status
-      if (server.error === seen) server.error = ''
+      if (failures === seen) server.error = ''
       return true
     } catch (e) {
+      failures++
       server.error = errorMessage(e)
       return false
     }
   }
 
   /** Makes a change that starts the server again, and follows it. */
-  async function apply(change: () => Promise<S>, seen = server.error) {
+  async function apply(change: () => Promise<S>, seen = failures) {
     busy(true)
     if (!(await take(change, seen))) await load()
     busy(false)
@@ -96,12 +99,14 @@ export function serveStore<S extends { state?: ServeState; settings: object }>(
 
   /** Sends a change to the settings, which are sent whole, and shows what comes of it. */
   async function sendChange({ change, seen }: Change<S['settings']>) {
-    const status = server.status
-    if (!status) return
-    onItsWay = { ...onItsWay, ...change }
-    const settings = { ...status.settings, ...onItsWay }
-    if (savesApply) await apply(() => send(settings), seen)
-    else await take(() => send(settings), seen)
+    const sent = async () => {
+      // (there is none when the change before it failed, and Nektar didn't answer after that)
+      const { settings } = server.status ?? (await read())
+      onItsWay = { ...onItsWay, ...change }
+      return send({ ...settings, ...onItsWay })
+    }
+    if (savesApply) await apply(sent, seen)
+    else await take(sent, seen)
     onItsWay = {}
   }
 
@@ -109,7 +114,7 @@ export function serveStore<S extends { state?: ServeState; settings: object }>(
    * left. One that still waits, and that this one overwrites, isn't sent. */
   function save(change: Partial<S['settings']>): Promise<void> {
     waiting = waiting.filter((old) => Object.keys(old.change).some((key) => !(key in change)))
-    waiting.push({ change, seen: server.error })
+    waiting.push({ change, seen: failures })
     saving = saving.then(async () => {
       const next = waiting.shift()
       if (next) await sendChange(next)

@@ -108,6 +108,46 @@ test('a save after one that was refused doesn’t hide why, until the user makes
   expect(server.error).toBe('')
 })
 
+test.each([true, false])(
+  'a save after one that failed as Nektar was away is sent, or said to have failed too (%s)',
+  async (applies) => {
+    const { server, read, send, save, load } = store(applies)
+    // Nektar is away: it can't be asked where the server stands either
+    send.mockRejectedValueOnce(new Error('Failed to fetch'))
+    read.mockRejectedValue(new Error('Still away'))
+    const saves = [save({ threads: 8 }), save({ voice: 'emma' })]
+    await load()
+    await Promise.all(saves)
+    expect(server.status).toBeNull()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(server.error).toBe('Still away')
+    // and it is back by the time the next one goes
+    read.mockResolvedValue(status(4, 'nicole'))
+    await save({ voice: 'bella' })
+    expect(send.mock.lastCall).toEqual([{ threads: 4, voice: 'bella' }])
+    expect(server.status?.settings).toEqual({ threads: 4, voice: 'bella' })
+    expect(server.error).toBe('')
+  },
+)
+
+test('a save leaves the error of a newer failure, though it says the same as the one before', async () => {
+  const { server, send, save, apply } = store()
+  const refused = async () => {
+    throw new Error('No room.')
+  }
+  await apply(refused)
+  const slow = asked<Status>()
+  send.mockReturnValueOnce(slow.promise)
+  const saving = save({ threads: 8 })
+  await settle()
+  await apply(refused)
+  slow.answer(status(8, 'nicole'))
+  await saving
+  expect(server.error).toBe('No room.')
+  await save({ threads: 6 })
+  expect(server.error).toBe('')
+})
+
 test('a server that starts is asked after until it is up', async () => {
   const { server, read, changed, load } = store()
   read.mockResolvedValue(status(4, 'nicole', 'starting'))
