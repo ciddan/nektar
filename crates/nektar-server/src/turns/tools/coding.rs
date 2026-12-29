@@ -10,6 +10,7 @@ use super::install::{self, INSTALL_TOOL, install_tool};
 use super::outcome::Outcome;
 use super::repo::{self, CLONE_TOOL, clone_tool};
 use super::shared::{Calling, Given, Shared};
+use crate::num::spoken;
 use crate::page_limits::{AnswerLimits, CodeLimits};
 use crate::store::Message;
 use crate::turns::Phase;
@@ -120,7 +121,7 @@ pub(super) fn run_tool(inventory: &str, limits: CodeLimits) -> Value {
         scratch_mb,
         ..
     } = limits;
-    let limit = crate::sandbox::spoken(limits.sandbox().time);
+    let limit = spoken(limits.sandbox().time);
     let swap = if swap == 0 {
         String::new()
     } else {

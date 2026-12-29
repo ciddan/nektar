@@ -15,6 +15,8 @@ use super::shared::Calling;
 use super::{CLONE_TOOL, DOWNLOAD_TOOL, INSTALL_TOOL};
 use crate::App;
 use crate::fetch;
+use crate::fs_util::{mime_for, unique_name};
+use crate::num::spoken;
 use crate::page_limits::{AnswerLimits, CodeLimits};
 use crate::sandbox::{self, GivenDocument, Language, TurnFolder};
 use crate::turns::reply::Reply;
@@ -409,7 +411,7 @@ async fn keep_written(
     let mut names = Vec::new();
     for file in files.iter().filter(|f| f.changed) {
         let path = out.join(&file.name);
-        let mime = sandbox::mime_for(&file.name);
+        let mime = mime_for(&file.name);
         let stored = app
             .store
             .run(move |store| {
@@ -475,7 +477,7 @@ fn reply_name(kept: &[Value], name: &str, outs: &[&str], given: &[String]) -> St
         .map(str::to_owned)
         .chain(given.iter().cloned())
         .collect();
-    sandbox::unique_name(name, &taken)
+    unique_name(name, &taken)
 }
 
 /// What languages and tools print when code tries the network and can't: Python's, Node's,
@@ -521,7 +523,7 @@ fn run_answer(
     let mut parts = vec![match run.exit {
         _ if run.timed_out => format!(
             "Stopped: it ran out of time ({}).",
-            sandbox::spoken(limits.sandbox().time)
+            spoken(limits.sandbox().time)
         ),
         Some(code) => format!("Exit code {code}."),
         None => "It ended without an exit code.".to_owned(),

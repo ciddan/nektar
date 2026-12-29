@@ -114,7 +114,7 @@ impl DocumentLimits {
 const MOST_TYPE: usize = 40;
 const MOST_TOPIC: usize = 100;
 /// The longest topic or file name in bytes: a longer one is cut as the sandbox's folder or
-/// file name (`sandbox::safe_name`), which the model wouldn't find by the name it was told.
+/// file name (`fs_util::safe_name`), which the model wouldn't find by the name it was told.
 const MOST_NAME_BYTES: usize = 200;
 
 /// Whether a document type is one: a short identifier, `character_bible`, lower case.

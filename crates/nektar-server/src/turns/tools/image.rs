@@ -19,6 +19,7 @@ use super::outcome::{CanFail, Failure, Outcome, failed};
 use super::shared::Calling;
 use super::skills::{file_bytes, loaded_file};
 use crate::comfy::{self, JobState, Workflow};
+use crate::fs_util::mime_for;
 use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::paths::only_names;
 use crate::turns::answer::{Stop, Stopped, stopped};
@@ -29,7 +30,7 @@ use crate::turns::request::{
 };
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
-use crate::{App, preview, sandbox};
+use crate::{App, preview};
 
 impl ImageLimits {
     /// How long one workflow run may take.
@@ -370,7 +371,7 @@ pub(super) async fn keep_pictures(app: &Arc<App>, made: Vec<comfy::Made>) -> Kep
         lines: Vec::new(),
     };
     for picture in made {
-        let mime = sandbox::mime_for(&picture.filename);
+        let mime = mime_for(&picture.filename);
         let size = picture.bytes.len();
         let dimensions = preview::size(std::io::Cursor::new(&picture.bytes));
         let bytes = picture.bytes;

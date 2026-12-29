@@ -46,6 +46,7 @@ use tracing::field::Empty;
 
 use crate::App;
 use crate::comfy::{self, JobState, Kind, Workflow};
+use crate::fs_util::mime_for;
 use crate::guards::CallerApp;
 use crate::json::{error, reply};
 use crate::page_limits::{AppPictureLimits, ImageLimits};
@@ -631,7 +632,7 @@ async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued, traced
             {
                 let mut pictures = run.pictures.lock();
                 for (n, picture) in made.into_iter().enumerate() {
-                    let mime = crate::sandbox::mime_for(&picture.filename);
+                    let mime = mime_for(&picture.filename);
                     listed.push(json!({
                         "name": picture.filename, "mime": mime, "size": picture.bytes.len(),
                         "url": format!("/apps/runs/{id}/pictures/{n}"),

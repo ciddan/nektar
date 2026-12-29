@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use super::replay::{calls_text, replayed};
 use super::steps::{Step, steps_of};
 use super::tools::{SKILL_FILE_TOOL, SKILL_TOOL};
+use crate::fs_util::safe_name;
 use crate::store::{Message, Role, Skill};
 
 /// How a skill's file reads to the model when it is a workflow that runs: then its slots.
@@ -391,7 +392,7 @@ fn files_text(skill: &UsedSkill) -> String {
     let mut text = format!(
         "\n\nThis skill carries these files. Read a text file with {SKILL_FILE_TOOL}; with the \
          run tool, they are in {SANDBOX_SKILLS}/{}/.",
-        crate::sandbox::safe_name(&skill.name)
+        safe_name(&skill.name)
     );
     for file in &skill.files {
         text.push_str(&format!(

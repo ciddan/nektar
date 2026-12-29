@@ -17,8 +17,8 @@ use super::image::{find_picture, scratch_file};
 use super::outcome::{Failure, Outcome, failed};
 use super::shared::Calling;
 use crate::App;
+use crate::fs_util::mime_for;
 use crate::page_limits::DocumentLimits;
-use crate::sandbox::mime_for;
 use crate::store::{
     Document, DocumentFile, Message, NewProposal, Proposal, ProposalState, Role, Skill,
     changed_paths,

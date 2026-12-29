@@ -18,10 +18,11 @@ use super::family::no_tool;
 use super::outcome::{Outcome, failed};
 use super::shared::Calling;
 use crate::App;
+use crate::fs_util::{mime_for, safe_name, unique_name};
 use crate::num::counted;
+use crate::num::spoken;
 use crate::page_limits::DownloadLimits;
 use crate::repos;
-use crate::sandbox::{mime_for, safe_name, unique_name};
 use crate::store::plain_mime;
 use crate::turns::reply::Reply;
 use crate::turns::request::size_text;
@@ -64,7 +65,7 @@ pub fn download_tool(limits: DownloadLimits, offered: Offered) -> Value {
          in one answer. Fetch what you need in one file, rather than many tiles or pages from \
          one site: many sites, such as OpenStreetMap's tile servers, don't allow that.",
         crate::fetch::limit_text(limits.bytes()),
-        crate::sandbox::spoken(limits.duration()),
+        spoken(limits.duration()),
         counted(limits.count, "download"),
     );
     json!({

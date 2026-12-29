@@ -56,7 +56,6 @@ pub(crate) use self::image::CONTEXT;
 #[cfg(test)]
 pub use self::image::{IMAGE, Status};
 pub use self::result::{OutFile, Run};
-pub use crate::fs_util::{mime_for, safe_name, unique_name};
 pub use crate::num::spoken;
 
 /// How long a run may take before it is stopped, how much memory the answer's sandbox may use,
