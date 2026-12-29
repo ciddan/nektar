@@ -277,7 +277,12 @@ impl<S: Clone + Default + Send + 'static, P: Send + 'static> Managed<S, P> {
             Place::Fixed(target) => started.is_none() && answers(&target.addresses).await,
             Place::Picked { .. } => false,
         };
-        let state = ServeState::of(started, error.is_some(), answers);
+        let state = match ServeState::of(started, error.is_some(), answers) {
+            // one that is to be started says so from before the start has begun: a page that
+            // reads "stopped" as nektar starts would not look again
+            ServeState::Stopped if self.is_starting() => ServeState::Starting,
+            state => state,
+        };
         Standing {
             reason: None,
             state: Some(state),
@@ -565,6 +570,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_to_be_started_at_launch_is_starting_from_before_the_start_has_begun() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        fs::write(&config, "at launch").unwrap();
+        let due = sleeper(&config);
+        assert!(due.supervisor.state().is_none(), "nothing is started yet");
+        let standing = due.standing(|_| true).await;
+        assert_eq!(standing.state, Some(ServeState::Starting));
+        fs::write(&config, "not at launch").unwrap();
+        let left = sleeper(&config);
+        let standing = left.standing(|_| true).await;
+        assert_eq!(standing.state, Some(ServeState::Stopped));
+    }
+
+    #[tokio::test]
     async fn nobody_waits_when_none_is_to_be_started_at_launch() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
@@ -617,8 +637,8 @@ mod tests {
         let standing = sleeper.standing(|_| true).await;
         assert_eq!(
             standing.state,
-            Some(ServeState::Stopped),
-            "it isn't the server"
+            Some(ServeState::Starting),
+            "it isn't the server, which nektar is yet to start"
         );
         sleeper.save("at launch".into()).unwrap();
         sleeper.launch(start(&sleeper)).await;
