@@ -596,10 +596,7 @@ async fn restart_flm_serve(State(app): State<Arc<App>>) -> Response {
     // what only the config file may set is applied here (config_only.rs)
     app.flm_serve.read_again();
     if let Err(error) = app.flm_serve.restart(&app.library).await {
-        let (status, why) = error.explain(
-            "flm serve was started outside Nektar, so Nektar leaves it alone. Stop it there, \
-             and Nektar can start it with these settings.",
-        );
+        let (status, why) = error.explain();
         return reply(status, json!({"error": why}));
     }
     reply(StatusCode::OK, json!(app.flm_serve.status().await))

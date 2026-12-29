@@ -18,7 +18,6 @@ use tokio::time::{sleep, timeout};
 use ts_rs::TS;
 
 use crate::App;
-use crate::llama_models::LlamaModels;
 use crate::llama_options::Options;
 use crate::managed::{Managed, Mode, Table};
 use crate::serve_settings::{self, LlamaSettings};
@@ -216,14 +215,14 @@ impl LlamaServe {
     }
 
     /// Starts llama-server as nektar starts: if the settings say to.
-    pub async fn start_at_launch(&self, models: &LlamaModels) {
-        self.managed.launch(self.start(models)).await;
+    pub async fn start_at_launch(&self, app: &App) {
+        self.managed.launch(self.start(app)).await;
     }
 
     /// Starts llama-server again with the saved settings and presets; starts it, if it doesn't
     /// run. [`reload`] waits for the replies in flight first.
-    pub async fn restart(&self, models: &LlamaModels) -> Result<(), StartError> {
-        self.managed.restart(self.start(models)).await
+    async fn restart(&self, app: &App) -> Result<(), StartError> {
+        self.managed.restart(self.start(app)).await
     }
 
     /// Waits for a router nektar is starting, or starting again, to answer
@@ -274,10 +273,15 @@ impl LlamaServe {
         Ok(options)
     }
 
-    async fn start(&self, models: &LlamaModels) -> Result<(), StartError> {
+    async fn start(&self, app: &App) -> Result<(), StartError> {
         let Some(target) = self.managed.to_start().await? else {
             return Ok(());
         };
+        // the requests for its models go where it is started, which may be another port now
+        if let Some(router) = app.runners.llama() {
+            router.move_to(target.port);
+        }
+        let models = &app.llama_models;
         let settings = self.settings();
         let failed = |why: String| self.managed.failed(why);
         let program = crate::commands::find(settings.command()).map_err(failed)?;
@@ -298,7 +302,7 @@ impl LlamaServe {
         {
             command.arg("--slot-save-path").arg(&self.slot_dir);
         }
-        let ready = Ready::Port(target.addresses.clone());
+        let ready = Ready::Port(target.addresses);
         self.managed.run(command, ready, settings)
     }
 }
@@ -322,7 +326,7 @@ pub async fn reload(app: &App, even_stopped: bool) -> Result<(), StartError> {
             if app.removal.in_flight() == 0 || waited_enough {
                 // its settings may have changed what a kept prompt cache fits
                 app.runners.forget_slot(None);
-                return serve.restart(&app.llama_models).await;
+                return serve.restart(app).await;
             }
         }
         sleep(POLL).await;

@@ -79,23 +79,19 @@ impl Ready {
 /// Why a server wasn't started.
 #[derive(Debug)]
 pub enum StartError {
-    /// nektar can't start it here
+    /// it isn't nektar's to start, as when one started elsewhere has its address
     Unavailable(String),
-    /// something nektar didn't start answers on its port
-    Running,
-    /// its command couldn't be started
+    /// it couldn't be started
     Failed(String),
 }
 
 impl StartError {
     /// The HTTP status and the words for it: a server that can't be started as things stand is
-    /// a conflict, one that didn't start a failure. `running` is said when something else has
-    /// its port.
-    pub fn explain(self, running: &str) -> (axum::http::StatusCode, String) {
+    /// a conflict, one that didn't start a failure.
+    pub fn explain(self) -> (axum::http::StatusCode, String) {
         use axum::http::StatusCode;
         match self {
             Self::Unavailable(why) => (StatusCode::CONFLICT, why),
-            Self::Running => (StatusCode::CONFLICT, running.to_owned()),
             Self::Failed(why) => (StatusCode::INTERNAL_SERVER_ERROR, why),
         }
     }

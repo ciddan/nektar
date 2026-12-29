@@ -7,6 +7,7 @@
 //! once, as nektar starts ([`Mode`]). One start, restart or stop goes on at a time.
 
 use std::future::Future;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,10 +18,38 @@ use tokio::time::timeout;
 
 use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers, free_port};
 
+/// Where a server nektar starts answers.
+pub enum Place {
+    /// at an address it has to have: whatever answers there is one started elsewhere
+    Fixed(Target),
+    /// on a free loopback port nektar picked, and picks anew when something else has taken it
+    /// before the server starts
+    Picked {
+        port: Mutex<u16>,
+        pick: fn() -> io::Result<u16>,
+    },
+}
+
+impl Place {
+    /// On a port `pick` gives.
+    pub fn picked(pick: fn() -> io::Result<u16>) -> io::Result<Self> {
+        let port = Mutex::new(pick()?);
+        Ok(Self::Picked { port, pick })
+    }
+
+    /// Where it is now.
+    fn target(&self) -> Target {
+        match self {
+            Self::Fixed(target) => target.clone(),
+            Self::Picked { port, .. } => Target::loopback(*port.lock()),
+        }
+    }
+}
+
 /// How nektar reaches a server.
 pub enum Mode {
-    /// nektar starts it, on this port
-    Managed(Target),
+    /// nektar starts it, there
+    Managed(Place),
     /// it was started elsewhere, at this address
     External(String),
     /// nektar has none: why
@@ -33,8 +62,8 @@ impl Mode {
     pub fn of(name: &str, flag: &str, enabled: bool, external: Option<String>) -> Self {
         match external {
             Some(url) => Self::External(url),
-            None if enabled => match free_port() {
-                Ok(port) => Self::Managed(Target::loopback(port)),
+            None if enabled => match Place::picked(free_port) {
+                Ok(place) => Self::Managed(place),
                 Err(e) => Self::Off(format!("Nektar found no free port for {name}: {e}")),
             },
             None => Self::not_enabled(name, flag),
@@ -152,7 +181,7 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
     /// Where nektar reaches it, when it has one; one nektar starts, on loopback.
     pub fn url(&self) -> Option<String> {
         match &self.mode {
-            Mode::Managed(target) => Some(format!("http://127.0.0.1:{}", target.port)),
+            Mode::Managed(place) => Some(format!("http://127.0.0.1:{}", place.target().port)),
             Mode::External(url) => Some(url.clone()),
             Mode::Off(_) => None,
         }
@@ -203,8 +232,8 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
 
     /// Where it stands. `applies`: whether what it was started with is what the settings say now.
     pub async fn standing(&self, applies: impl FnOnce(&P) -> bool) -> Standing {
-        let target = match &self.mode {
-            Mode::Managed(target) => target,
+        let place = match &self.mode {
+            Mode::Managed(place) => place,
             Mode::External(_) => {
                 return Standing {
                     state: Some(ServeState::External),
@@ -221,7 +250,11 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
         let applied = self.supervisor.with_started(|started| applies(started));
         let error = self.supervisor.failure();
         let started = self.supervisor.state();
-        let answers = started.is_none() && answers(&target.addresses).await;
+        // (what answers on a port nektar picked isn't the server)
+        let answers = match place {
+            Place::Fixed(target) => started.is_none() && answers(&target.addresses).await,
+            Place::Picked { .. } => false,
+        };
         let state = ServeState::of(started, error.is_some(), answers);
         Standing {
             reason: None,
@@ -314,10 +347,11 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
     }
 
     /// Where to start it, if it is to be: none when the one nektar started still runs. Why it
-    /// can't be, when it isn't nektar's to start or something else has its port.
-    pub async fn to_start(&self) -> Result<Option<&Target>, StartError> {
-        let target = match &self.mode {
-            Mode::Managed(target) => target,
+    /// can't be, when it isn't nektar's to start or something else has its port. When that is a
+    /// port nektar picked, it picks one other.
+    pub async fn to_start(&self) -> Result<Option<Target>, StartError> {
+        let place = match &self.mode {
+            Mode::Managed(place) => place,
             Mode::External(url) => {
                 return Err(StartError::Unavailable(format!(
                     "{} at {url} was started outside Nektar, so Nektar leaves it alone.",
@@ -329,9 +363,33 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
         if self.supervisor.state().is_some() {
             return Ok(None);
         }
-        if answers(&target.addresses).await {
-            return Err(StartError::Running);
+        let target = place.target();
+        if !answers(&target.addresses).await {
+            return Ok(Some(target));
         }
+        let name = self.name;
+        let Place::Picked { port, pick } = place else {
+            return Err(StartError::Unavailable(format!(
+                "{name} was started outside Nektar, so Nektar leaves it alone. Stop it there, \
+                 and Nektar can start it with these settings."
+            )));
+        };
+        let taken = target.port;
+        let taken =
+            format!("Something else answers on port {taken}, which Nektar chose for {name}");
+        let other = pick().map_err(|e| {
+            self.failed(format!(
+                "{taken}, and Nektar found no other that is free: {e}"
+            ))
+        })?;
+        *port.lock() = other;
+        let target = Target::loopback(other);
+        if answers(&target.addresses).await {
+            return Err(self.failed(format!(
+                "{taken}, and on {other}, which it tried next. Start it again to try another."
+            )));
+        }
+        tracing::warn!("{taken}, so it starts on {other}.");
         Ok(Some(target))
     }
 
@@ -352,6 +410,7 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::net::TcpListener;
 
     use futures_util::poll;
 
@@ -370,13 +429,27 @@ mod tests {
     };
 
     fn sleeper(config: &Path) -> Managed<String> {
+        sleeper_at(config, Place::picked(free_port).unwrap())
+    }
+
+    fn sleeper_at(config: &Path, place: Place) -> Managed<String> {
         Managed::new(
             "sleeper",
             TEXT,
             Some(config.to_owned()),
             config.with_extension("log"),
-            |_| Mode::of("sleeper", "--sleep", true, None),
+            |_| Mode::Managed(place),
         )
+    }
+
+    fn port_of(sleeper: &Managed<String>) -> u16 {
+        let url = sleeper.url().unwrap();
+        url.rsplit(':').next().unwrap().parse().unwrap()
+    }
+
+    /// Something else, which answers on `port`.
+    fn other_on(port: u16) -> TcpListener {
+        TcpListener::bind(("127.0.0.1", port)).unwrap()
     }
 
     /// Starts `sleep`, as the text the settings are now.
@@ -462,14 +535,7 @@ mod tests {
         assert!(poll!(&mut wait).is_pending());
         sleeper.launch(start(&sleeper)).await;
         assert!(poll!(&mut wait).is_pending(), "nothing answers yet");
-        let port = sleeper
-            .url()
-            .unwrap()
-            .rsplit(':')
-            .next()
-            .unwrap()
-            .to_owned();
-        let _answers = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        let _answers = other_on(port_of(&sleeper));
         wait.await;
         assert_eq!(sleeper.supervisor.state(), Some(State::Running));
         sleeper.stop().await;
@@ -497,21 +563,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn why_a_start_failed_is_shown_until_something_else_answers_on_its_port() {
+    async fn why_a_start_failed_is_shown_until_one_started_elsewhere_has_its_address() {
         let dir = tempfile::tempdir().unwrap();
-        let sleeper = sleeper(&dir.path().join("config"));
+        let place = Place::Fixed(Target::loopback(free_port().unwrap()));
+        let sleeper = sleeper_at(&dir.path().join("config"), place);
         assert!(
             matches!(sleeper.failed("no bed".into()), StartError::Failed(why) if why == "no bed")
         );
         let standing = sleeper.standing(|_| true).await;
         assert_eq!(standing.error, Some(Some("no bed".to_owned())));
-        let Mode::Managed(target) = sleeper.mode() else {
-            panic!("nektar's to start");
-        };
-        let _other = std::net::TcpListener::bind(("127.0.0.1", target.port)).unwrap();
-        assert_eq!(sleeper.standing(|_| true).await.error, Some(None));
+        let _other = other_on(port_of(&sleeper));
+        let standing = sleeper.standing(|_| true).await;
+        assert_eq!(standing.state, Some(ServeState::External));
+        assert_eq!(standing.error, Some(None));
         let refused = start(&sleeper).await;
-        assert!(matches!(refused, Err(StartError::Running)), "{refused:?}");
+        let left_alone = "sleeper was started outside Nektar, so Nektar leaves it alone. Stop it \
+                          there, and Nektar can start it with these settings.";
+        assert!(
+            matches!(&refused, Err(StartError::Unavailable(why)) if why == left_alone),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_whose_port_was_taken_since_it_was_picked_starts_on_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let sleeper = sleeper(&dir.path().join("config"));
+        let picked = port_of(&sleeper);
+        let _other = other_on(picked);
+        let standing = sleeper.standing(|_| true).await;
+        assert_eq!(
+            standing.state,
+            Some(ServeState::Stopped),
+            "it isn't the server"
+        );
+        sleeper.save("at launch".into()).unwrap();
+        sleeper.launch(start(&sleeper)).await;
+        assert_ne!(port_of(&sleeper), picked);
+        // it is waited for there: what answers on the first port says nothing of it
+        assert_eq!(sleeper.supervisor.state(), Some(State::Starting));
+        let _answers = other_on(port_of(&sleeper));
+        sleeper.wait_ready(Duration::from_secs(20)).await;
+        assert_eq!(sleeper.supervisor.state(), Some(State::Running));
+        sleeper.stop().await;
+    }
+
+    #[tokio::test]
+    async fn one_whose_next_port_is_taken_too_says_why_it_didn_t_start() {
+        let dir = tempfile::tempdir().unwrap();
+        // each port picked has been taken by the time the server is to start
+        let place = Place::picked(|| {
+            let other = TcpListener::bind(("127.0.0.1", 0))?;
+            let port = other.local_addr()?.port();
+            std::mem::forget(other);
+            Ok(port)
+        });
+        let sleeper = sleeper_at(&dir.path().join("config"), place.unwrap());
+        let picked = port_of(&sleeper);
+        let failed = start(&sleeper).await;
+        let next = port_of(&sleeper);
+        let expected = format!(
+            "Something else answers on port {picked}, which Nektar chose for sleeper, and on \
+             {next}, which it tried next. Start it again to try another."
+        );
+        assert!(
+            matches!(&failed, Err(StartError::Failed(why)) if *why == expected),
+            "{failed:?}"
+        );
+        assert!(sleeper.supervisor.state().is_none());
+        let standing = sleeper.standing(|_| true).await;
+        assert_eq!(standing.state, Some(ServeState::Failed));
+        assert_eq!(standing.error, Some(Some(expected)));
     }
 
     #[tokio::test]

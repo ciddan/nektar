@@ -218,15 +218,17 @@ impl KokoroServe {
     /// Where to ask Kokoro, once it answers: one started elsewhere at once, one nektar started
     /// once its voice list answers (up to two minutes after its start). Why not, when it won't.
     pub async fn ready(&self) -> Result<String, String> {
-        let url = match self.managed.mode() {
+        match self.managed.mode() {
             Mode::External(url) => return Ok(url.clone()),
             Mode::Off(why) => {
                 return Err(format!("Speech is off: {why}"));
             }
-            Mode::Managed(_) => self.url().unwrap_or_default(),
-        };
+            Mode::Managed(_) => {}
+        }
+        // asked for only once it runs: a start may take another port
+        let url = || self.url().unwrap_or_default();
         if self.managed.supervisor.state() == Some(State::Running) {
-            return Ok(url);
+            return Ok(url());
         }
         let since = Instant::now();
         // the start at launch, or a restart, under way; and a stop, after which there is none
@@ -235,7 +237,7 @@ impl KokoroServe {
         loop {
             match self.managed.supervisor.state() {
                 None => return Err(self.trouble()),
-                Some(State::Running) => return Ok(url),
+                Some(State::Running) => return Ok(url()),
                 Some(State::Starting) => {}
             }
             let left = START_TIMEOUT.saturating_sub(since.elapsed());

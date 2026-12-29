@@ -12,7 +12,7 @@ use ts_rs::TS;
 use url::Url;
 
 use crate::library::ModelLibrary;
-use crate::managed::{Managed, Mode, Table};
+use crate::managed::{Managed, Mode, Place, Table};
 use crate::serve_settings::{self, ServeSettings};
 use crate::supervisor::{Ready, ServeState, StartError, Target};
 
@@ -72,7 +72,7 @@ impl FlmServe {
         log_file: PathBuf,
     ) -> Self {
         let mode = if enabled {
-            target(flm_url).map_or_else(Mode::Off, Mode::Managed)
+            target(flm_url).map_or_else(Mode::Off, |at| Mode::Managed(Place::Fixed(at)))
         } else {
             Mode::not_enabled("flm serve", "--start-flm")
         };
@@ -207,7 +207,7 @@ impl FlmServe {
             emptied,
             used: false,
         };
-        let ready = Ready::Port(target.addresses.clone());
+        let ready = Ready::Port(target.addresses);
         self.managed.run(library.command(&args), ready, started)
     }
 }

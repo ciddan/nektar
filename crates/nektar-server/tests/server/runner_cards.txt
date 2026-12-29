@@ -53,16 +53,10 @@
 200 "llama-server isn't running. Start it in Settings → llama.cpp."
 
 ## llama-server: something else on its port
-200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":5,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"external","applied":false,"error":null}
-
-## llama-server: something else on its port, started
-409 {"error":{"message":"Something else answers on llama-server's port, so Nektar can't start it there. Restart Nektar to pick another."}}
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":5,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"stopped","applied":false,"error":null}
 
 ## Kokoro: something else on its port
-200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"KOKORO --port {port}","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"external","applied":false,"error":null}
-
-## Kokoro: something else on its port, started
-409 {"error":{"message":"Something else answers on Kokoro's port, so Nektar can't start it there. Restart Nektar to pick another."}}
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"KOKORO --port {port}","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"stopped","applied":false,"error":null}
 
 ## llama-server: running
 200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"running","applied":true,"error":null}

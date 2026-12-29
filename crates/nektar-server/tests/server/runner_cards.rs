@@ -187,7 +187,7 @@ async fn elsewhere(seen: &mut Seen) {
     }
 }
 
-/// Nektar's to start, and not started; then with something else on its port.
+/// Nektar's to start, and not started; then with something else on its port, which isn't it.
 async fn stopped(seen: &mut Seen) {
     let config = format!(
         "[llama_server]\nstart = false\ncommand = \"{}\"\nidle_minutes = 5\n\
@@ -206,8 +206,6 @@ async fn stopped(seen: &mut Seen) {
         let other = std::net::TcpListener::bind(("127.0.0.1", port_of(&nektar, runner).await));
         let _other = other.unwrap();
         seen.card(&nektar, runner, "something else on its port")
-            .await;
-        seen.restart(&nektar, runner, "something else on its port")
             .await;
     }
 }
@@ -310,6 +308,30 @@ async fn unread(seen: &mut Seen) {
         fs::write(&file, "").unwrap();
         seen.save(&nektar, runner, "saved once it's mended", settings)
             .await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_whose_port_something_else_took_is_started_and_asked_on_another() {
+    let config = format!(
+        "[llama_server]\nstart = false\ncommand = \"{}\"\n\
+         [kokoro_server]\nstart = false\ncommand = \"{} --port {{port}}\"\n",
+        fake_llama_server().display(),
+        fake_kokoro().display()
+    );
+    let nektar = managing(config, None).await;
+    for (runner, asked) in [(LLAMA, "/llama/models"), (KOKORO, "/v1/audio/voices")] {
+        let picked = port_of(&nektar, runner).await;
+        let _other = std::net::TcpListener::bind(("127.0.0.1", picked)).unwrap();
+        let path = format!("{}/restart", runner.serve);
+        let started = call(&nektar, "POST", &path, Some(json!({})), &PAGE).await;
+        assert_eq!(started.status, 200, "{}", started.text());
+        until(&nektar, runner, "running").await;
+        assert_ne!(port_of(&nektar, runner).await, picked);
+        let answer = call(&nektar, "GET", asked, None, &PAGE).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let router_error = &answer.json()["router_error"];
+        assert_eq!(*router_error, Value::Null, "of llama.cpp's alone");
     }
 }
 

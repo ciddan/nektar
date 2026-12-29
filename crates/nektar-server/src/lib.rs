@@ -863,12 +863,7 @@ fn start_at_launch(app: &Arc<App>) {
         }
     });
     let starting = app.clone();
-    tokio::spawn(async move {
-        starting
-            .llama_serve
-            .start_at_launch(&starting.llama_models)
-            .await;
-    });
+    tokio::spawn(async move { starting.llama_serve.start_at_launch(&starting).await });
     let starting = app.clone();
     tokio::spawn(async move { starting.kokoro_serve.start_at_launch().await });
 }

@@ -16,6 +16,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
+use parking_lot::Mutex;
 use reqwest::Url;
 use serde_json::Value;
 
@@ -44,12 +45,12 @@ pub struct Upstream {
     /// the runner's server, for messages: `flm serve`, `llama-server`
     name: String,
     client: reqwest::Client,
-    /// `scheme://host:port`, the paths are appended to
-    origin: String,
+    scheme: String,
+    host: String,
+    /// none: the scheme's own. A server nektar starts may move to another ([`Self::move_to`])
+    port: Mutex<Option<u16>>,
     /// for an API elsewhere, the path its routes are under, in place of their `/v1`
     api: String,
-    /// `host:port`, for messages
-    authority: String,
     is_loopback: bool,
     /// an outside service, and its key: requests carry only that
     outside: Option<Option<String>>,
@@ -64,10 +65,6 @@ impl Upstream {
         let host = url
             .host_str()
             .ok_or_else(|| format!("{address:?} names no host"))?;
-        let authority = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        };
         let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
         let client = reqwest::Client::builder()
             .build()
@@ -79,9 +76,10 @@ impl Upstream {
         Ok(Self {
             name: name.into(),
             client,
-            origin: format!("{}://{authority}", url.scheme()),
+            scheme: url.scheme().to_owned(),
+            host: host.to_owned(),
+            port: Mutex::new(url.port()),
             api,
-            authority,
             is_loopback,
             outside: None,
         })
@@ -100,11 +98,25 @@ impl Upstream {
         })
     }
 
+    /// Has the requests after this go to `port`, where the server is started now.
+    pub fn move_to(&self, port: u16) {
+        *self.port.lock() = Some(port);
+    }
+
+    /// `host:port`, for messages.
+    fn authority(&self) -> String {
+        match *self.port.lock() {
+            Some(port) => format!("{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
     /// The address of a route, `/v1/...`.
     fn url(&self, path: &str) -> String {
+        let origin = format!("{}://{}", self.scheme, self.authority());
         match (&self.outside, path.strip_prefix("/v1")) {
-            (Some(_), Some(route)) => format!("{}{}{route}", self.origin, self.api),
-            _ => format!("{}{path}", self.origin),
+            (Some(_), Some(route)) => format!("{origin}{}{route}", self.api),
+            _ => format!("{origin}{path}"),
         }
     }
 
@@ -127,7 +139,11 @@ impl Upstream {
     }
 
     pub fn unreachable_message(&self, error: impl Display) -> String {
-        format!("{} not reachable on {}: {error}", self.name, self.authority)
+        format!(
+            "{} not reachable on {}: {error}",
+            self.name,
+            self.authority()
+        )
     }
 
     /// Passes a request on: its own headers, less those of the connection, the page's Origin
@@ -263,6 +279,8 @@ mod address_tests {
         // a runner on this machine is asked as it always was
         let local = Upstream::new("http://127.0.0.1:52625", "flm serve").unwrap();
         assert_eq!(local.url("/v1/models"), "http://127.0.0.1:52625/v1/models");
+        local.move_to(9);
+        assert_eq!(local.url("/v1/models"), "http://127.0.0.1:9/v1/models");
     }
 
     #[test]

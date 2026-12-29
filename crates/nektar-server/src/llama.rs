@@ -431,10 +431,7 @@ pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
     app.llama_serve.read_again();
     follow_models_dir(&app);
     if let Err(failed) = llama_serve::reload(&app, true).await {
-        let (status, why) = failed.explain(
-            "Something else answers on llama-server's port, so Nektar can't start it there. \
-             Restart Nektar to pick another.",
-        );
+        let (status, why) = failed.explain();
         return error(status, why);
     }
     reply(StatusCode::OK, json!(app.llama_serve.status().await))

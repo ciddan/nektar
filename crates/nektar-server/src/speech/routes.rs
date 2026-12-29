@@ -340,10 +340,7 @@ pub async fn restart_serve(State(app): State<Arc<App>>) -> Response {
     }
     serve.read_again();
     if let Err(failed) = serve.restart().await {
-        let (status, why) = failed.explain(
-            "Something else answers on Kokoro's port, so Nektar can't start it there. Restart \
-             Nektar to pick another.",
-        );
+        let (status, why) = failed.explain();
         return error(status, why);
     }
     reply(StatusCode::OK, json!(serve.status().await))
