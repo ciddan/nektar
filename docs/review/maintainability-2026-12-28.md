@@ -631,6 +631,15 @@ What has to come out first:
 The six modules under `tests/server/` all begin `use super::*`, so they moved no dependencies.
 `#[path]` modules of one test binary, as they are, is the right mechanism.
 
+**Done on `tests-off-the-clock`**, on the owner's word of 29 December. `tests/server.rs` is the
+root and no more, 227 lines: 47 files under `tests/server/` hold its tests by subject, and 12 more
+hold what several of them share, the harness, the HTTP client, the stand-ins and the helpers for
+turns. It was a pure move, checked twice over by script: the same 423 tests, with the same bodies,
+and only visibility, imports, headers, eleven signatures the formatter wrapped again and one
+relative path changed. No file is over 950 lines. The five tests of telemetry run themselves again
+by name in a process of their own, so they ask by `telemetry::` and their name now, as the one in
+`starts.rs` did.
+
 ## E. Runners, the sandbox and outside services
 
 ### E1. External answers are read by key, and an unknown shape degrades silently
@@ -2199,6 +2208,41 @@ seen; the third was read in the code and not run:
   comes to the front. `settings-sync.spec.ts` failed now and then for it, most likely; it comes back
   until the page reads.
 
+## Decided on 29 December
+
+What the phases left for the owner to say, and what was said. Each was taken as recommended
+unless marked. None is built yet: they belong to the long tail.
+
+What a user sees:
+
+1. **A yes-or-no setting is a switch**, on every card.
+2. **A delete button has two looks**: filled red where nothing comes back, red text elsewhere. The
+   one that is grey until pointed at goes.
+3. **A refused number goes back to the saved one**, everywhere, and the error says what was
+   refused.
+4. **The server sends the bounds of the config file's numbers**, as it does for the page's limits,
+   and the page keeps no copy.
+5. **The serve cards are alike** in the three ways they differed: whether "Start with Nektar" can
+   be pressed while a save is under way, when the log is named, and whether a key can be forgotten
+   without a config file.
+6. **Settings builds the installer's image** beside the sandbox's, with the same progress. A change
+   of its own: it changes what the server sends and the page.
+7. **Removing a skill's file asks through the shared dialog.**
+
+What the server does:
+
+8. **A number written as text is taken** by every numeric field of a tool.
+9. **`generate_image` that isn't offered is "no such tool"**, as the others.
+10. **A port taken before a server uses it**: the card says why and the log too, and Nektar tries
+    one other port. The port isn't held until someone has looked at how the real llama-server
+    binds.
+11. **A reply stopped right after it asked for a training** is told how to connect after all.
+12. **No new settings for now** (not as recommended). The constants listed under "Found while
+    fixing" stay constants: they haven't been missed. One exception, not yet named.
+13. **Left as they are**: a removal of FLM's and a download from Hugging Face don't wait for each
+    other; an install that finds the cache full of running installs is stopped; ComfyUI is given
+    up on after five misses; the rounds keep their fields in Settings.
+
 ## The 12 December actions
 
 Where each open action of [README.md](README.md) stands. The security actions (S1 to S6) were
@@ -2216,7 +2260,7 @@ not looked at.
 | X3 | Partly done | The search limit and the `"limit"` finish are tested (`tests/server.rs:8413-8457, 15129`). No test names a tool that doesn't exist, and none covers a turn's task that panics. |
 | X4 | Open | `supervisor.rs` has four tests; `llama_serve.rs`, `flm_serve.rs` and `kokoro_serve.rs` one each; `pulls.rs` two. None covers a start that times out, or a restart during a start. |
 | X5 | Open | Now 8 ignored tests (`src/sandbox.rs:2927, 3021, 3093`, `src/packages.rs:805, 881`, `src/fetch.rs:1119, 1179, 1235`). CI runs `cargo test --workspace`. |
-| X6 | Worse | `tests/server.rs` went from 7,703 to 20,448 lines. Six modules exist under `tests/server/` (1,462 lines). The seams are [above](#splitting-testsserverrs-x6-where-it-would-come-apart). |
+| X6 | Worse, then done | `tests/server.rs` went from 7,703 to 20,448 lines, and is split since: 227 lines at the root, 59 files by subject under `tests/server/`. See [above](#splitting-testsserverrs-x6-where-it-would-come-apart). |
 | X7 | Open | No unit tests in `turns/jobs.rs`, `turns/mod.rs`, `queue.rs`, `reply.rs`, `steer.rs`, `answer.rs`, `summary.rs`, `tools/mod.rs`, `tools/skills.rs`, `store/trainings.rs`, `store/training_asks.rs`, `store/training_files.rs`, `apps.rs`, `chat_bin.rs`, `routes.rs` or `store_routes.rs`. On the page, none for `lib/documents.ts`; `math.js` is covered only through `markdown.test.ts`. `src-tauri/src/exports.rs` was not checked. |
 | X8 | Unchanged | CI runs Chromium only, and coverage is a job run by hand (`.github/workflows/ci.yml:128-130, 142-183`). The `webkit` project is defined and not run. |
 | R1 | Partly done | `stop_a_loop` is gone from `run.rs`; finding loops is `src/turns/circles.rs`, with unit tests. `turns/jobs.rs` and the background path in `src/turns/tools/image.rs:418-478` (`run_job`) were read: the design is sound, they are untested, `IN_FLIGHT` is a constant and the follower is written twice (C11, C14). `sampling.rs` was not reviewed past its header. |
