@@ -90,6 +90,7 @@ mod zip;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -242,6 +243,8 @@ impl Config {
     /// - `NEKTAR_REMOTE_URL` and `NEKTAR_REMOTE_KEY`, an OpenAI-compatible API elsewhere and its
     ///   key, in place of those the config file and Settings name
     /// - `NEKTAR_RUNPOD_URL`, RunPod's API (`https://api.runpod.io/v2`), for the tests
+    /// - `NEKTAR_RUNPOD_EVERY_MS`, how often a rented pod is looked at (every 10 seconds), for
+    ///   the tests
     /// - `NEKTAR_PODMAN`, the podman command the sandbox runs in (`podman` on PATH; empty: none)
     /// - `NEKTAR_GIT_CA`, a CA certificate the clones from the user's own git hosts trust (none);
     ///   Settings' "Repository a clone may be" sets how large a clone may be, and "Packages a chat
@@ -340,7 +343,7 @@ impl Config {
             remote_url: var("NEKTAR_REMOTE_URL"),
             remote_key: var("NEKTAR_REMOTE_KEY"),
             runpod_url: var("NEKTAR_RUNPOD_URL").unwrap_or_else(|| runpod::RUNPOD.to_owned()),
-            runpod_every: runpod::EVERY,
+            runpod_every: runpod_every(var("NEKTAR_RUNPOD_EVERY_MS"))?,
             data_dir,
             // empty: none
             podman: match std::env::var("NEKTAR_PODMAN") {
@@ -429,6 +432,16 @@ fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&folders)
         .map(|folder| folder.join(name))
         .find(|path| path.is_file())
+}
+
+/// How often a rented pod is looked at, from the milliseconds the environment gives: never 0,
+/// which would ask RunPod without a pause.
+fn runpod_every(ms: Option<String>) -> Result<Duration, String> {
+    if ms.is_none() {
+        return Ok(runpod::EVERY);
+    }
+    let refusal = "NEKTAR_RUNPOD_EVERY_MS is not a number of milliseconds";
+    parsed(ms, NonZeroU64::MIN, refusal).map(|ms| Duration::from_millis(ms.get()))
 }
 
 /// An environment variable's value read as a `T`, or `default` when it's unset; `refusal` says
@@ -876,6 +889,15 @@ pub(crate) fn random_hex(digits: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_often_a_pod_is_looked_at_is_read_or_refused() {
+        let every = |value: &str| runpod_every(Some(value.to_owned()));
+        assert_eq!(runpod_every(None), Ok(runpod::EVERY));
+        assert_eq!(every(" 250 "), Ok(Duration::from_millis(250)));
+        assert!(every("0").unwrap_err().contains("NEKTAR_RUNPOD_EVERY_MS"));
+        assert!(every("soon").is_err());
+    }
 
     #[test]
     fn a_listen_address_is_read_or_refused() {

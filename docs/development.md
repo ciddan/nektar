@@ -79,8 +79,8 @@ cargo run -p fake-flm --bin fake-openai -- --port 18090
 And a stand-in RunPod, `fake-runpod`, at `http://127.0.0.1:PORT/v2` with the key `rpa_fake_key` and
 the template `fake1template`: a balance, the template, a few GPUs, and pods that cost and run
 nothing. AI Toolkit on them takes sets and jobs, and each job goes a tenth of its steps on every
-time Nektar looks. Point Nektar at it with
-`NEKTAR_RUNPOD_URL`. No test may reach the real one, where a pod costs money.
+time Nektar looks: every ten seconds, or as often as `NEKTAR_RUNPOD_EVERY_MS` says. Point Nektar
+at it with `NEKTAR_RUNPOD_URL`. No test may reach the real one, where a pod costs money.
 
 ```bash
 cargo run -p fake-flm --bin fake-runpod -- --port 18100
