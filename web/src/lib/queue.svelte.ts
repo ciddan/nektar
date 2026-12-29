@@ -15,7 +15,8 @@ import {
 import { keepCur, newConv, refreshConversations, store } from './convs.svelte'
 import { summaryOf } from './conv-tree'
 import type { Conv, Msg } from './conv-types'
-import { attachmentId, composer } from './drafts.svelte'
+import { attachmentId, composer, say } from './drafts.svelte'
+import { RequestError } from './http'
 import { settings } from './settings.svelte'
 import {
   changeQueue,
@@ -101,17 +102,34 @@ export function followSteered(ended: string, reply: string) {
  * whatever it says of them meanwhile. */
 const asking = new Set<{ of: Set<string>; as: Partial<QueuedMsg> }>()
 const reads = latest()
+/** How long the server has to hear of it, as long as a look at the queue has (queue-watch). */
+const HEARD_WITHIN = 30_000
 
 /** Has queued messages `of` be as the user asked, on the page at once and by `tell` on the
  * server. If it can't be, the next look at the queue shows them as they are there. */
-async function tellServer(of: QueuedMsg[], as: Partial<QueuedMsg>, tell: () => Promise<void>) {
+async function tellServer(
+  of: QueuedMsg[],
+  as: Partial<QueuedMsg>,
+  tell: (signal: AbortSignal) => Promise<void>,
+) {
   for (const q of of) Object.assign(q, as)
   const asked = { of: new Set(of.map((q) => q.id)), as }
   asking.add(asked)
   // the queue as it was read before this no longer counts
   reads.next()
-  await tell().catch(() => {})
+  const given = new AbortController()
+  const late = setTimeout(() => given.abort(), HEARD_WITHIN)
+  const failed: unknown = await tell(given.signal).then(
+    () => null,
+    (why) => why,
+  )
+  clearTimeout(late)
   asking.delete(asked)
+  // (one the server refuses, as a message sent meanwhile, shows in the queue)
+  if (!failed || failed instanceof RequestError) return
+  say("Couldn't change the queue: Nektar didn't answer.")
+  // (its watch reads it, and sees what was sent after all, but not while the page follows a turn)
+  if (chat.busy) await loadQueue()
 }
 
 /** Reads the queued messages of the open chat, or of `id`, again. */
@@ -255,7 +273,7 @@ export async function unqueue(q: QueuedMsg, edit: boolean) {
 /** Sends a queued message now: the reply being written takes it up at once, leaving what it is
  * doing; one it can't take stops the reply, whose queue then waits. */
 export async function sendNow(q: QueuedMsg) {
-  await tellServer([q], { ahead: true }, () => sendQueued(q.id))
+  await tellServer([q], { ahead: true }, (signal) => sendQueued(q.id, signal))
 }
 
 /** A held queue, the one after `after`, goes on; or is emptied. */
@@ -264,7 +282,7 @@ export async function resumeQueue(after: string | null, how: 'resume' | 'clear')
   if (!conv) return
   const these = queue.items.filter((q) => q.after === after)
   if (how === 'clear') queue.items = queue.items.filter((q) => q.after !== after)
-  await tellServer(these, { held: false }, () => changeQueue(how, conv, after))
+  await tellServer(these, { held: false }, (signal) => changeQueue(how, conv, after, signal))
   void refreshConversations()
   // (a queue that goes on is read again by its watch, queue-watch.svelte.ts)
   if (how === 'clear') await loadQueue()

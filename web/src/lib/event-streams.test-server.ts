@@ -68,7 +68,11 @@ export function eventServer() {
       const answer = server.answers[`${init?.method ?? 'GET'} ${path.split('?')[0]}`]
       if (answer) {
         const sent = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
-        const said = await answer(sent)
+        const given = init?.signal
+        const letGo = new Promise<never>((_, reject) => {
+          given?.addEventListener('abort', () => reject(given.reason))
+        })
+        const said = await Promise.race([answer(sent), letGo])
         return said instanceof Response ? said : new Response(JSON.stringify(said ?? null))
       }
       if (!isStream(path)) return new Response('null')

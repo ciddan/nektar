@@ -8,6 +8,7 @@ let server = eventServer()
 
 const { fromStored } = await import('./conv-tree')
 const { store } = await import('./convs.svelte')
+const { composer } = await import('./drafts.svelte')
 const { loadQueue, queue, resumeQueue, sendNow } = await import('./queue.svelte')
 const { watchQueue } = await import('./queue-watch.svelte')
 const { chat, turnSettings } = await import('./turn-state.svelte')
@@ -120,6 +121,21 @@ test('a queue read before it was resumed doesn’t show it held again', async ()
   answer()
   await reading
   expect(queue.items).toMatchObject([{ held: false }])
+})
+
+test.each(['Resume', 'Send'])('%s that the server never answers is given up on', async (how) => {
+  const held = { ...waiting, held: true }
+  queue.items = [held]
+  server.answers['GET /queue'] = () => [{ ...held }]
+  server.answers['POST /queue/resume'] = () => new Promise(() => {})
+  server.answers['POST /queue/q3/send'] = () => new Promise(() => {})
+  void (how === 'Resume' ? resumeQueue('q1', 'resume') : sendNow(queue.items[0]!))
+  await pass(29_000)
+  expect(queue.items).not.toMatchObject([{ held: true, ahead: false }])
+  expect(composer.said).toBe('')
+  await pass(2000)
+  expect(queue.items).toMatchObject([{ held: true, ahead: false }])
+  expect(composer.said).toBe("Couldn't change the queue: Nektar didn't answer.")
 })
 
 test('one the server refuses to resume is held again', async () => {

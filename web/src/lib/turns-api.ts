@@ -159,8 +159,8 @@ export async function removeQueued(id: string): Promise<QueuedMsg> {
 
 /** Sends a queued message now: the reply being written takes it up at once, or, when it can't,
  * stops, and this one goes next. */
-export async function sendQueued(id: string) {
-  await request(queuedPath(id) + '/send', { method: 'POST' })
+export async function sendQueued(id: string, signal?: AbortSignal) {
+  await request(queuedPath(id) + '/send', { method: 'POST', signal })
 }
 
 /** Has a queued message steer the reply being written, or wait for it to end; answers it. */
@@ -172,9 +172,11 @@ export async function changeQueue(
   how: 'resume' | 'clear',
   conversation: string,
   after: string | null,
+  signal?: AbortSignal,
 ) {
   await request('/queue/' + how, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ conversation, after }),
   })
