@@ -6,12 +6,12 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator } from '@playwright/test'
 import { podmanState } from './backend'
+import { answerOf, lastReply, repliesIn, stepTitle } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   VISION_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   png,
   seedConversations,
@@ -33,7 +33,7 @@ function parts(reply: Locator) {
     work,
     head: work.locator('summary.work__head'),
     rounds: work.locator('.round'),
-    answer: reply.locator(':scope > .md'),
+    answer: answerOf(reply),
   }
 }
 
@@ -50,7 +50,7 @@ async function expectRounds(reply: Locator) {
   await expect(first.locator('.why-line')).toHaveText('the crop went wrong')
   const second = rounds.nth(1)
   await expect(second.locator('.said')).toHaveText('Now let me look at it.')
-  await expect(second.locator('.wstep.view span').first()).toHaveText('Looked at crop.png')
+  await expect(stepTitle(second.locator('.wstep.view'))).toHaveText('Looked at crop.png')
   // the thinking before the answer, a round of its own
   const last = rounds.nth(2)
   await expect(last.locator('.thought summary')).toContainText('Thought')
@@ -117,7 +117,7 @@ test('the work shows in order in a panel while written, and closes above the ans
   // an edited reply's text is its answer alone: its rounds were where the old text was
   await lastReply(page).hover()
   await page.getByTitle('Edit the reply').click()
-  await page.locator('.msg-asst textarea').fill('Cropped, and it looks right.')
+  await repliesIn(page).locator('textarea').fill('Cropped, and it looks right.')
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(saved.answer).toHaveText('Cropped, and it looks right.')
   await expect
@@ -166,7 +166,7 @@ test('Continue goes on with a stopped reply’s work, in the same reply', async 
   await expect(answer).toHaveText('Hello there!')
   await expect(reply).not.toContainText('Stopped.')
   await expect(reply.getByRole('button', { name: 'Continue' })).toHaveCount(0)
-  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(repliesIn(page)).toHaveCount(1)
   await expect(head).toContainText('1 step')
   // the model had its work so far, ending with what the call gave, and the tools it had
   const turn = flm.requests.find((r) => r.tools)!
@@ -252,7 +252,7 @@ test('a reply without steps keeps its reasoning block, and no panel', async ({ p
   await page.goto(app)
   await send(page, 'Hello')
   const reply = lastReply(page)
-  await expect(reply.locator(':scope > .md')).toHaveText('Hello there!')
+  await expect(answerOf(reply)).toHaveText('Hello there!')
   await expect(reply.locator('details.thinking')).toHaveCount(1)
   await expect(reply.locator('details.work')).toHaveCount(0)
 })
@@ -261,7 +261,8 @@ test('a reply without steps keeps its reasoning block, and no panel', async ({ p
  * head says, a text as itself. */
 function layout(reply: Locator) {
   return reply
-    .locator(':scope > details.work, :scope > .md')
+    .locator(':scope > details.work')
+    .or(answerOf(reply))
     .evaluateAll((parts) =>
       parts.map((part) =>
         part.matches('details.work')
@@ -288,7 +289,7 @@ test('chosen in the top bar, the work shows between the text, which stays where 
   flm.sayBeforeTools = { run: 'Let me crop it.', view_image: 'Now let me look at it.' }
   await page.goto(app)
   await send(page, 'Hello')
-  await expect(lastReply(page).locator(':scope > .md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await page.getByTitle('How replies show their work').click()
   await page.getByRole('menuitemradio', { name: /Between the text/ }).click()
   // the menu closes on a choice, which it keeps
@@ -300,7 +301,7 @@ test('chosen in the top bar, the work shows between the text, which stays where 
   // the model does now
   const reply = lastReply(page)
   const stretches = reply.locator(':scope > details.work.stretch')
-  await expect(reply.locator(':scope > .md').first()).toHaveText('Let me crop it.')
+  await expect(answerOf(reply).first()).toHaveText('Let me crop it.')
   await expect(stretches.last()).toHaveAttribute('open', '')
   await expect(stretches.last().locator('.work__head')).toContainText('Working')
   await expect(reply.locator('.work__now')).toHaveCount(1)
@@ -308,7 +309,7 @@ test('chosen in the top bar, the work shows between the text, which stays where 
 
   // written: each text where it was, a closed stretch of work between each two, and the turn's
   // counts under the answer
-  await expect(reply.locator(':scope > .md').last()).toHaveText('Hello there!')
+  await expect(answerOf(reply).last()).toHaveText('Hello there!')
   await expect(stretches).toHaveCount(3)
   for (const stretch of await stretches.all()) await expect(stretch).not.toHaveAttribute('open')
   const expectLayout = async () => {

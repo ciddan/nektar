@@ -5,12 +5,12 @@
 // opens the chat's settings in a sheet from the bottom.
 import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
+import { answerOf, chatNamed, lastReply } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   VISION_MODEL,
   chooseModel,
-  lastReply,
   seedConversations,
   send,
   storeRequest,
@@ -77,7 +77,7 @@ test.describe('at a phone width', () => {
     // over the page, which keeps its width
     expect((await main.boundingBox())!.width).toBe(pageWidth)
 
-    await page.locator('.navsession', { hasText: 'An older chat' }).click()
+    await chatNamed(page, 'An older chat').click()
     await expect(list).toBeHidden()
     await expect(page.getByText('Earlier reply')).toBeVisible()
     expect((await main.boundingBox())!.width).toBe(pageWidth)
@@ -160,7 +160,7 @@ test.describe('at a phone width', () => {
     ])
     await page.goto(app)
     await page.getByTitle('Conversations').click()
-    await page.locator('.navsession', { hasText: 'A table' }).click()
+    await chatNamed(page, 'A table').click()
     const frame = page.locator('.md .tablewrap')
     await expect(frame).toBeVisible()
     const sizes = await frame.evaluate((wrap) => {
@@ -215,7 +215,7 @@ test.describe('on a touchscreen', () => {
     await expect(page.getByText('Enter to send')).toHaveCount(0)
 
     await page.getByRole('button', { name: 'Send' }).click()
-    await expect(lastReply(page).locator('.md')).not.toBeEmpty()
+    await expect(answerOf(lastReply(page))).not.toBeEmpty()
   })
 
   test('a chat tapped in the list takes its time away with the list', async ({ page, app }) => {
@@ -234,7 +234,7 @@ test.describe('on a touchscreen', () => {
     await page.getByTitle('Conversations').tap()
     const list = page.getByRole('complementary', { name: 'Conversations' })
     // not inside the list's role: a hidden list has none, and the row would be found nowhere
-    const chosen = page.locator('.navsession', { hasText: 'An older chat' })
+    const chosen = chatNamed(page, 'An older chat')
     await expect(chosen.locator('small')).toBeVisible()
     await chosen.tap()
     await expect(list).toBeHidden()
@@ -284,7 +284,7 @@ async function openLongChat(page: Page, app: string) {
   ])
   await page.goto(app)
   await page.getByTitle('Conversations').click()
-  await page.locator('.navsession', { hasText: LONG_TITLE }).click()
+  await chatNamed(page, LONG_TITLE).click()
 }
 
 type Box = { x: number; y: number; width: number; height: number } | null
@@ -458,8 +458,8 @@ for (const viewport of [PHONE, SMALL_PHONE]) {
     const parts = {
       'New chat': list.getByRole('button', { name: 'New chat', exact: true }),
       'the search': list.getByPlaceholder('Search conversations'),
-      'the title': list.locator('.navsession', { hasText: 'Planning' }),
-      'its time': list.locator('.navsession', { hasText: 'Planning' }).locator('small'),
+      'the title': chatNamed(list, 'Planning'),
+      'its time': chatNamed(list, 'Planning').locator('small'),
       'Import a chat': list.getByRole('button', { name: 'Import a chat' }),
     }
     for (const [name, part] of Object.entries(parts)) {
@@ -467,7 +467,7 @@ for (const viewport of [PHONE, SMALL_PHONE]) {
       expect(box.x + box.width, name).toBeLessThanOrEqual(edge)
     }
     // the title gives way to its time
-    const title = list.locator('.navsession', { hasText: 'Planning' }).locator('span').first()
+    const title = chatNamed(list, 'Planning').locator('span').first()
     expect(await title.evaluate((t) => t.scrollWidth > t.clientWidth)).toBe(true)
   })
 }

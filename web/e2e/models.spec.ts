@@ -1,5 +1,6 @@
+import { lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
-import { lastReply, send, TEXT_MODEL } from './helpers'
+import { send, TEXT_MODEL } from './helpers'
 
 test('browse and filter models, then use an installed model in chat', async ({
   page,
@@ -40,7 +41,7 @@ test('browse and filter models, then use an installed model in chat', async ({
   await qwen.getByRole('button', { name: 'Use Qwen3:0.6b' }).click()
   await expect(page).toHaveURL(/#chat$/)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   expect(flm.last.model).toBe(TEXT_MODEL)
 
   await page.getByRole('button', { name: 'Model: Qwen3:0.6b' }).click()

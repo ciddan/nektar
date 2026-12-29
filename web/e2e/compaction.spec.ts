@@ -1,12 +1,12 @@
 // A conversation that would fill too much of the model's context is compacted: the model
 // summarizes its older messages, which stay on screen, and is sent the summary in their place.
+import { answerOf, lastReply, questionsIn, repliesIn, statsOf } from './chat'
 import { SUMMARY } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
   chooseModelAlone,
-  lastReply,
   openConversation,
   savedMessages,
   seedConversations,
@@ -44,7 +44,7 @@ test('a turn that would overfill the context summarizes the older messages first
   await page.goto(app)
   await openConversation(page, 'Garden plans')
   await send(page, 'What now?')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
 
   // first the summary, without thinking, of what won't be kept
   expect(flm.requests).toHaveLength(2)
@@ -62,7 +62,7 @@ test('a turn that would overfill the context summarizes the older messages first
   expect(userTexts(turn!.messages)).toEqual(['Question 4', 'What now?'])
 
   // everything stays on screen, with the cut marked; it opens to show the summary
-  await expect(page.locator('.msg-user')).toHaveCount(5)
+  await expect(questionsIn(page)).toHaveCount(5)
   const cut = page.locator('details.cut')
   await expect(cut).toHaveCount(1)
   await cut.locator('summary').click()
@@ -75,7 +75,7 @@ test('a turn that would overfill the context summarizes the older messages first
   await page.reload()
   await openConversation(page, 'Garden plans')
   await send(page, 'And then?')
-  await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(2)
+  await expect(statsOf(repliesIn(page))).toHaveCount(2)
   expect(flm.requests).toHaveLength(3)
   expect(flm.last.messages[0]!.content).toContain(SUMMARY)
   expect(userTexts(flm.last.messages)).toEqual(['Question 4', 'What now?', 'And then?'])
@@ -105,7 +105,7 @@ test('the context meter summarizes all but the last exchange when clicked', asyn
   await expect(meter).toHaveAttribute('aria-disabled', 'true')
 
   await send(page, 'Third question')
-  await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(1)
+  await expect(statsOf(repliesIn(page))).toHaveCount(1)
   expect(userTexts(flm.last.messages)).toEqual(['Second que', 'Third ques'])
 })
 
@@ -115,9 +115,9 @@ test('a reply that was cut off goes on with Continue', async ({ page, app, flm }
   await send(page, 'a long one, please')
   await expect(lastReply(page).locator('.trunc')).toHaveText('Cut off')
   await lastReply(page).getByRole('button', { name: 'Continue' }).click()
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!Hello there!')
   await expect(lastReply(page).locator('.trunc')).toHaveCount(0)
-  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(repliesIn(page)).toHaveCount(1)
 
   // the reply so far, then the request to go on
   const [question, reply, more] = flm.last.messages

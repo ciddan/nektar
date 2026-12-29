@@ -1,11 +1,11 @@
 // Memories: what the model keeps between chats. The user writes, edits, removes and restores them
 // in Settings; what the model saves is a step with Undo, or a card when it waits for the user.
 import type { Page } from '@playwright/test'
+import { answerOf, lastReply, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openWork,
   savedConversations,
   seedConversations,
@@ -121,7 +121,7 @@ test('what the model remembers is a step with Undo, and other chats have it', as
   await page.goto(app)
   await send(page, 'My cat is Smilla')
   const reply = lastReply(page)
-  await expect(reply.locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(reply)).toHaveText('Hello there!')
   await openWork(reply)
   const step = reply.locator('.wstep', { hasText: 'Remembered' })
   await expect(step).toContainText('Remembered: Has a cat named Smilla')
@@ -132,13 +132,13 @@ test('what the model remembers is a step with Undo, and other chats have it', as
   await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
   await page.keyboard.press('Control+Shift+O')
   await send(page, 'Who is Smilla?')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(JSON.stringify(flm.last.messages[0])).toContain('Has a cat named Smilla')
 
   // the link leads back to the chat it came from, where it is undone
   await page.goto(app + '/#settings/memories')
   await rows(page).getByRole('link', { name: /^From/ }).click()
-  await expect(page.locator('.msg-user')).toContainText('My cat is Smilla')
+  await expect(questionsIn(page)).toContainText('My cat is Smilla')
   await openWork(lastReply(page))
   await step.getByRole('button', { name: /^Undo/ }).click()
   await expect(step).toContainText('undone')
@@ -212,7 +212,7 @@ test('a chat has its memories turned off in the + menu, and Settings turns them 
   await expect(menu.getByRole('button', { name: 'Memories' })).toContainText('On')
   await menu.getByRole('button', { name: 'Memories' }).click()
   await send(page, 'Hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(JSON.stringify(flm.last)).not.toContain('Likes tea')
   await expect.poll(async () => (await savedConversations(app)).length).toBe(1)
   await repliesSaved(app, 'Hello')
@@ -221,8 +221,8 @@ test('a chat has its memories turned off in the + menu, and Settings turns them 
   await expect(menu.getByRole('button', { name: 'Memories' })).toContainText('Off')
   await menu.getByRole('button', { name: 'Memories' }).click()
   await send(page, 'Again')
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(repliesIn(page)).toHaveCount(2)
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(JSON.stringify(flm.last)).toContain('Likes tea')
 
   await page.goto(app + '/#settings/memories')

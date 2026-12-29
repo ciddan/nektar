@@ -5,6 +5,7 @@
 // These tests are about the growing itself, so their replies are written at a pace (`flm.delay`).
 // They are held as well, wherever a test needs the reply no further than a line, or still going.
 import type { Locator, Page } from '@playwright/test'
+import { lastReply, questionTurns, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, send } from './helpers'
 
@@ -34,13 +35,13 @@ test('a question goes to the top, and its reply is written under it with the thr
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'First question')
-  await expect(page.locator('.msg-asst')).toContainText('Hello there!')
+  await expect(repliesIn(page)).toContainText('Hello there!')
 
   flm.replyPieces = LINES
   flm.delay = 5
   flm.hold(6)
   await send(page, 'A question with a long answer')
-  const reply = page.locator('.msg-asst').last()
+  const reply = lastReply(page)
   await expect(reply).toContainText('Line 5 of')
   await expect.poll(() => questionFromTop(page)).toBeLessThan(30)
   const pinned = (await position(page)).top
@@ -71,7 +72,7 @@ test('a wheel turned up lets go of a fast reply at once, and the reply no longer
   flm.replyPieces = LINES
   flm.hold(41)
   await send(page, 'A question with a long answer')
-  const reply = page.locator('.msg-asst').last()
+  const reply = lastReply(page)
   await expect(reply).toContainText('Line 40 of')
   await page.locator('.jumpdown').click()
   await expect.poll(async () => (await position(page)).fromEnd).toBeLessThan(4)
@@ -139,7 +140,7 @@ test.describe('on a phone', () => {
     flm.hold(251)
     await ask(page, 'A question with a long answer')
     const stage = page.locator('.stage')
-    const reply = page.locator('.msg-asst').last()
+    const reply = lastReply(page)
     await expect(reply).toContainText('word250 ')
     await page.locator('.jumpdown').tap()
     await expect.poll(async () => (await place(stage)).fromEnd).toBeLessThan(4)
@@ -205,19 +206,19 @@ test.describe('on a phone', () => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
     await ask(page, 'First question')
-    await expect(page.locator('.msg-asst')).toContainText('Hello there!')
+    await expect(repliesIn(page)).toContainText('Hello there!')
     flm.replyPieces = WORDS
     flm.delay = 4
     flm.hold(6)
     await page.setViewportSize({ width: 375, height: 512 })
     await ask(page, 'A question with a long answer')
-    const reply = page.locator('.msg-asst').last()
+    const reply = lastReply(page)
     await expect(reply).toContainText('word5 ')
     await page.setViewportSize({ width: 375, height: 812 })
     flm.release()
     await expect(reply).toContainText('word400 ')
     expect((await place(page.locator('.stage'))).fromEnd).toBeGreaterThan(300)
-    await expect(page.locator('.turn-user').last()).toBeInViewport()
+    await expect(questionTurns(page).last()).toBeInViewport()
   })
 })
 
@@ -276,7 +277,7 @@ test.describe('a box opened while the reply is written', () => {
 
     // the thread follows the reply from the moment it is longer than the page
     const stage = page.locator('.stage')
-    const reply = page.locator('.msg-asst').last()
+    const reply = lastReply(page)
     while ((await stage.evaluate((el) => el.scrollHeight - el.clientHeight)) <= 10) {
       flm.more(10)
       words += 10

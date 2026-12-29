@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
+import { answerOf, lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, send, storeRequest } from './helpers'
+import { TEXT_MODEL, chooseModel, send, storeRequest } from './helpers'
 
 test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
@@ -23,7 +24,7 @@ test('settings reach FLM and survive a reload', async ({ page, app, flm }) => {
 
   await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.thinking')).toHaveCount(0)
   expect(flm.last.think).toBe(false) // FLM's name for it
 })
@@ -99,7 +100,7 @@ test("a model's own sampling settings go with its replies", async ({ page, app, 
   const replyRequest = () => flm.requests.filter((r) => r.max_tokens !== 24).at(-1)
   await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(replyRequest()).toMatchObject({ temperature: 1, top_k: 64, top_p: 0.95 })
   expect(replyRequest()).not.toHaveProperty('min_p')
   expect(replyRequest()).not.toHaveProperty('repetition_penalty')
@@ -112,7 +113,7 @@ test("a model's own sampling settings go with its replies", async ({ page, app, 
   await expect(form).toContainText('Saved.')
   await page.locator('.rail').getByRole('button', { name: 'Chat' }).click()
   await send(page, 'again')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(replyRequest()).toMatchObject({ temperature: 0.7, top_k: 64, top_p: 0.95 })
 })
 

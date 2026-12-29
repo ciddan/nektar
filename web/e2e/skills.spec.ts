@@ -2,13 +2,13 @@
 // and descriptions, and loads the one that fits with use_skill; or the user picks one for a
 // message. A loaded skill goes with the conversation's later turns, and survives a summary.
 import { readFile } from 'node:fs/promises'
+import { answerOf, lastReply } from './chat'
 import { SUMMARY, type ChatBody, type ChatMessage } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
   chooseModelAlone,
-  lastReply,
   openConversation,
   savedMessages,
   seedConversations,
@@ -71,7 +71,7 @@ test('a skill is written in the library and offered to the model', async ({ page
 
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   const request = flm.last
   expect(skillTool(request)?.function.parameters?.properties?.name?.enum).toEqual(['Image prompts'])
   // the model sees the name and when to use it, not the instructions
@@ -87,7 +87,7 @@ test('the model loads the skill that fits, and later turns keep it', async ({ pa
   flm.skillCall = 'Image prompts'
   await page.goto(app)
   await send(page, 'a cat in the rain')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.used-skill')).toHaveText(
     /Uses the skill Image prompts\s*chosen by the model/,
   )
@@ -101,7 +101,7 @@ test('the model loads the skill that fits, and later turns keep it', async ({ pa
   // the next turn is sent the load again, before the reply that followed it
   flm.skillCall = null
   await send(page, 'now a dog')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   const later = flm.last
   const [call, result] = loads(later)
   expect(call!.tool_calls![0]!.function.arguments).toBe('{"name":"Image prompts"}')
@@ -112,7 +112,7 @@ test('the model loads the skill that fits, and later turns keep it', async ({ pa
   // asked to load it again, the model is told it has it
   flm.skillCall = 'Image prompts'
   await send(page, 'and a bird')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(text(flm.last.messages.at(-1))).toContain('already loaded')
   await expect(lastReply(page).locator('.used-skill')).toHaveCount(0)
 
@@ -137,7 +137,7 @@ test('a skill picked for a message is loaded before the model answers', async ({
   await expect(chip).toBeVisible()
 
   await send(page, 'How do I install it?')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.used-skill')).toHaveText(
     /Uses the skill Technical writing\s*chosen by you/,
   )
@@ -174,7 +174,7 @@ test('a skill loaded before a summary goes on in the system prompt', async ({ pa
   await page.goto(app)
   await openConversation(page, 'Posters')
   await send(page, 'One more?')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
 
   const [summary, turn] = flm.requests
   // the summary is asked for with the load where it happened
@@ -193,7 +193,7 @@ test('without skills, the model is offered no tools', async ({ page, app, flm })
   await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(flm.last.tools).toBeUndefined()
   await page.getByRole('button', { name: 'Options' }).click()
   await expect(page.locator('.pop.open')).not.toContainText('Skill for this message')
@@ -446,7 +446,7 @@ test('the model reads a file its skill carries, and the reply shows it', async (
   flm.readCall = { skill: 'Image prompts', file: 'negatives.txt' }
   await page.goto(app)
   await send(page, 'a portrait please')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.wstep').filter({ hasText: 'Reads' })).toContainText(
     'Reads negatives.txt from Image prompts',
   )
@@ -485,7 +485,7 @@ test("a skill that comes with Nektar is read-only, turned off in the library, an
   // offered to the model while it's on
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(skillTool(flm.last)?.function.parameters?.properties?.name?.enum).toEqual([
     'Skill authoring',
   ])
@@ -502,7 +502,7 @@ test("a skill that comes with Nektar is read-only, turned off in the library, an
   )
   await page.goto(app)
   await send(page, 'hello again')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(flm.last.tools).toBeUndefined()
 
   // a duplicate is the user's own: editable, with the files, and deletable

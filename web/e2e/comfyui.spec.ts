@@ -3,8 +3,9 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { Page } from '@playwright/test'
+import { answerOf, lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { chooseModel, lastReply, send, storeRequest } from './helpers'
+import { chooseModel, send, storeRequest } from './helpers'
 
 /** A stand-in ComfyUI: a workflow running until `busy` is false, and the frees it was asked for. */
 async function fakeComfy() {
@@ -175,7 +176,7 @@ test('handing over, a chat waits while ComfyUI has work, and says so', async ({
     expect(comfy.frees).toBe(0)
 
     comfy.busy = false
-    await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
+    await expect(answerOf(lastReply(page))).toHaveText('Hello from llama')
     // ComfyUI's models left the card before the chat's loaded
     expect(comfy.frees).toBe(1)
   } finally {

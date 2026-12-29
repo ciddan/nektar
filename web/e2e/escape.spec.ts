@@ -2,9 +2,10 @@
 // question asked in place, the first Escape closes that and the reply goes on, and the next one
 // stops the reply.
 import type { Locator, Page } from '@playwright/test'
+import { lastReply } from './chat'
 import type { FakeFlm } from './fake-flm'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, openConversation, seedLine, send } from './helpers'
+import { TEXT_MODEL, chooseModel, openConversation, seedLine, send } from './helpers'
 
 /** Asks for a reply that is held after its first words, for a test to open and close something
  * under it, and waits for those. */

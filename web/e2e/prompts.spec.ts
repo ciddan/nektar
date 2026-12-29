@@ -1,11 +1,11 @@
 import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
+import { lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
   chooseModelAlone,
-  lastReply,
   openConversation,
   savedConversations,
   savedMessages,
@@ -30,7 +30,7 @@ async function pick(page: Page, name: string) {
 
 async function chat(page: Page, text: string) {
   await send(page, text)
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
 }
 
 test('the new-chat selectors have room side by side and when stacked', async ({ page, app }) => {
@@ -221,7 +221,7 @@ test('a prompt that asks for them has suggested replies shown under the latest r
   // only the latest reply has them
   flm.suggestions = ['Thanks']
   await page.keyboard.press('Enter')
-  await expect(lastReply(page).locator('.msg-stats')).toHaveCount(1)
+  await expect(statsOf(lastReply(page))).toHaveCount(1)
   await expect(suggested.getByRole('button')).toHaveText(['Thanks'])
   await expect(page.locator('.suggestions')).toHaveCount(1)
 })

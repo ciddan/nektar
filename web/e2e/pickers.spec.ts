@@ -1,6 +1,7 @@
 // The message box's pickers: `:` and a shortcode lists emoji to put in its place; `/` and a
 // shortcut lists the skills and + menu items to choose, as the + menu chooses them. Up, Down,
 // Enter, Tab, Escape and a click work both lists.
+import { questionsIn } from './chat'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, storeRequest } from './helpers'
 
@@ -42,7 +43,7 @@ test('typing : and a shortcode puts the emoji chosen in its place', async ({ pag
   await box.press('Enter')
   await expect(box).toHaveValue('so good 😄')
   await expect(picker).toBeHidden()
-  await expect(page.locator('.msg-user')).toHaveCount(0)
+  await expect(questionsIn(page)).toHaveCount(0)
 
   // Tab chooses too
   await box.pressSequentially(' :tad')
@@ -79,7 +80,7 @@ test('the emoji list opens only at a word of its own, and Escape closes it', asy
   await box.pressSequentially('t')
   await expect(picker).toBeHidden()
   await box.press('Enter')
-  await expect(page.locator('.msg-user').last()).toContainText(':heart')
+  await expect(questionsIn(page).last()).toContainText(':heart')
 
   // a new word opens it again
   await box.pressSequentially(':hear')

@@ -1,4 +1,5 @@
 import { strToU8, zipSync } from 'fflate'
+import { answerOf, lastReply, questionsIn, statsOf } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
@@ -6,7 +7,6 @@ import {
   chooseModel,
   comfyPng,
   docx,
-  lastReply,
   openConversation,
   pdf,
   png,
@@ -134,7 +134,7 @@ test('a picture reaches the model and survives a reload', async ({ page, app, fl
   })
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
   await send(page, 'what colour?')
-  await expect(page.locator('.msg-user .msgimg img')).toHaveCount(1)
+  await expect(questionsIn(page).locator('.msgimg img')).toHaveCount(1)
 
   await expect.poll(() => flm.requests.length).toBe(1)
   const parts = flm.last.messages.at(-1)?.content
@@ -145,11 +145,11 @@ test('a picture reaches the model and survives a reload', async ({ page, app, fl
     },
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await expect.poll(async () => (await savedMessages(app, 'what colour?')).length).toBe(2)
   await page.reload()
   await openConversation(page, 'what colour?')
-  const picture = page.locator('.msg-user .msgimg img')
+  const picture = questionsIn(page).locator('.msgimg img')
   await expect(picture).toBeVisible()
   await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(4)
 })
@@ -199,7 +199,7 @@ test("a message's pictures open large, one at a time", async ({ page, app }) => 
   ])
   await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
   await send(page, 'compare them')
-  const pictures = page.locator('.msg-user .msgimg')
+  const pictures = questionsIn(page).locator('.msgimg')
   await expect(pictures).toHaveCount(2)
   const hashes = await pictures
     .locator('img')
@@ -238,7 +238,7 @@ test('on a phone, a swipe goes through the pictures shown large', async ({ page,
   ])
   await expect(page.locator('.cchip img.thumb')).toHaveCount(3)
   await send(page, 'compare them')
-  const pictures = page.locator('.msg-user .msgimg')
+  const pictures = questionsIn(page).locator('.msgimg')
   await expect(pictures).toHaveCount(3)
   const hashes = await pictures
     .locator('img')
@@ -285,10 +285,10 @@ test('Escape that closes something leaves the reply going', async ({ page, app, 
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
 
   const lightbox = page.locator('dialog.lightbox')
-  await page.locator('.msg-user .msgimg').click()
+  await questionsIn(page).locator('.msgimg').click()
   await expect(lightbox).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(lightbox).toHaveCount(0)

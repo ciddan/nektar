@@ -2,6 +2,7 @@
 import { crc32, deflateSync } from 'node:zlib'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { strToU8, zipSync } from 'fflate'
+import { chatNamed } from './chat'
 
 export const TEXT_MODEL = 'qwen3:0.6b'
 export const VISION_MODEL = 'qwen3.6-hauhau:35b-a3b'
@@ -125,8 +126,6 @@ export async function send(page: Page, text: string) {
   await box.press('Enter')
 }
 
-export const lastReply = (page: Page) => page.locator('.msg-asst').last()
-
 /** Opens a written reply's work (WorkPanel.svelte), which closes once the reply is written: its
  * steps can be clicked then. */
 export async function openWork(reply: Locator) {
@@ -140,7 +139,7 @@ export async function openWork(reply: Locator) {
 /** Opens a saved conversation from the sidebar, and closes the sidebar again. */
 export async function openConversation(page: Page, title: string) {
   await page.getByTitle('Conversations').click()
-  await page.locator('.navsession', { hasText: title }).click()
+  await chatNamed(page, title).click()
   await page.getByTitle('Conversations').click()
 }
 

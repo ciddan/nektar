@@ -2,6 +2,7 @@
 // bin, at the foot of the list, a chat is restored or deleted for good, and the bin emptied after
 // it asks once.
 import type { Page } from '@playwright/test'
+import { chatNamed } from './chat'
 import { expect, test } from './fixtures'
 import {
   savedBin,
@@ -12,7 +13,7 @@ import {
 } from './helpers'
 
 const list = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
-const chatRow = (page: Page, title: string) => list(page).locator('.navsession', { hasText: title })
+const chatRow = (page: Page, title: string) => chatNamed(list(page), title)
 const binButton = (page: Page) => list(page).getByRole('button', { name: /^Bin/ })
 const binDialog = (page: Page) => page.getByRole('dialog', { name: 'Bin' })
 const inBin = (page: Page) => binDialog(page).getByRole('listitem')

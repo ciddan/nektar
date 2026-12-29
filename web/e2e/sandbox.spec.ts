@@ -5,12 +5,12 @@ import { execFileSync } from 'node:child_process'
 import { writeFileSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { lastReply, questionsIn, stepCode, stepOutput, stepResults, stepTitle } from './chat'
 import { expect, test } from './fixtures'
 import { podmanState } from './backend'
 import {
   TEXT_MODEL,
   VISION_MODEL,
-  lastReply,
   openConversation,
   openWork,
   png,
@@ -94,16 +94,16 @@ test('code the model runs shows with what it printed, and the files it wrote can
   const reply = lastReply(page)
   const step = reply.locator('details.run')
   await expect(step.locator('summary')).toContainText('Ran Python')
-  await expect(step.locator('summary small')).toHaveText(['exit 0', '2 files'])
+  await expect(stepResults(step)).toHaveText(['exit 0', '2 files'])
   await expect(step).not.toHaveClass(/is-err/)
   await expect(reply).toContainText('Hello there!')
   await openWork(reply)
   // closed, then open: the code and what it printed
   await expect(step.locator('.codeblock')).toHaveCount(2)
-  await expect(step.locator('.codeblock').first()).toBeHidden()
+  await expect(stepCode(step)).toBeHidden()
   await step.locator('summary').click()
-  await expect(step.locator('.codeblock').first()).toContainText("open('out/sums.csv', 'w')")
-  await expect(step.locator('.codeblock').nth(1)).toContainText('Wrote 2 files.')
+  await expect(stepCode(step)).toContainText("open('out/sums.csv', 'w')")
+  await expect(stepOutput(step)).toContainText('Wrote 2 files.')
 
   // the picture shown, and each file saved as it was written
   await expect(reply.locator('.outpic img')).toHaveJSProperty('naturalWidth', 6)
@@ -141,7 +141,7 @@ test('code the model runs shows with what it printed, and the files it wrote can
   await repliesSaved(app, 'Draw a dot.')
   await page.reload()
   await openConversation(page, 'Draw a dot.')
-  await expect(lastReply(page).locator('details.run summary small')).toHaveText([
+  await expect(stepResults(lastReply(page).locator('details.run'))).toHaveText([
     'exit 0',
     '2 files',
   ])
@@ -168,7 +168,7 @@ test('a picture the model looks at is a step of the reply, not one of its pictur
   const reply = lastReply(page)
   await expect(reply).toContainText('Hello there!')
   const step = reply.locator('.wstep.view')
-  await expect(step.locator('span').first()).toHaveText('Looked at crop.png')
+  await expect(stepTitle(step)).toHaveText('Looked at crop.png')
   await expect(step.locator('small')).toHaveText('1600×10, seen at 1280×8')
   await expect(step).toHaveAttribute('title', '/work/out/crop.png: shown to the model alone')
   // the reply's pictures are what the code wrote, once: the look added none
@@ -205,7 +205,7 @@ test("a picture the model couldn't look at says why, in red", async ({ page, app
 
   const step = lastReply(page).locator('.wstep.view')
   await expect(step).toHaveClass(/is-err/)
-  await expect(step.locator('span').first()).toHaveText("Couldn't look at notes.txt")
+  await expect(stepTitle(step)).toHaveText("Couldn't look at notes.txt")
   await expect(step.locator('small')).toContainText("It isn't a picture view_image can read")
   await expect(step.getByRole('button')).toHaveCount(0)
 })
@@ -219,7 +219,7 @@ test('code that fails shows red, with its errors', async ({ page, app, flm }) =>
   const step = lastReply(page).locator('details.run')
   await expect(step).toHaveClass(/is-err/)
   await expect(step.locator('summary')).toContainText('Ran a shell script')
-  await expect(step.locator('summary small')).toHaveText('exit 3')
+  await expect(stepResults(step)).toHaveText('exit 3')
   await openWork(lastReply(page))
   await step.locator('summary').click()
   const errors = step.locator('.errors .codeblock')
@@ -248,13 +248,13 @@ test('a file the page cannot read is attached for code: the model is sent its na
   const step = lastReply(page).locator('details.run')
   await openWork(lastReply(page))
   await step.locator('summary').click()
-  await expect(step.locator('.codeblock').nth(1)).toContainText('30')
+  await expect(stepOutput(step)).toContainText('30')
 
   // the model is told where it is, and given no document for it
   const question = flm.requests[0].messages.at(-1)?.content
   expect(question).toBe('Unpack it.\n\n(In /work/in: data.zip.)')
   // the message offers it to save again
-  await expect(page.locator('.msg-user .msgdoc--save')).toHaveText(['data.zip'])
+  await expect(questionsIn(page).locator('.msgdoc--save')).toHaveText(['data.zip'])
 })
 
 test('a repository the server could not clone says why, in red', async ({ page, app, flm }) => {
@@ -311,7 +311,7 @@ test('a repository cloned shows where it is, at what commit and how large', asyn
   await openConversation(page, 'Cloned')
   const step = lastReply(page).locator('.wstep', { hasText: 'Cloned' })
   await expect(step).toHaveClass(/is-ok/)
-  await expect(step.locator('span').first()).toHaveText('Cloned me/tools (v1)')
+  await expect(stepTitle(step)).toHaveText('Cloned me/tools (v1)')
   await expect(step.locator('small')).toHaveText('at abc1234, 4.2 MB')
   await expect(step).toHaveAttribute('title', '/work/in/repos/tools, at abc1234def5678')
 })
@@ -354,11 +354,11 @@ test('a clone or a run the user stopped, and an empty repository, say so', async
   await expect(empty.locator('small')).toHaveText('empty, no commits')
   await expect(empty).toHaveAttribute('title', '/work/in/repos/void')
   const clone = reply.locator('.wstep', { hasText: 'me/big' })
-  await expect(clone.locator('span').first()).toHaveText('Stopped cloning me/big')
+  await expect(stepTitle(clone)).toHaveText('Stopped cloning me/big')
   await expect(clone.locator('small')).toHaveText('stopped by you')
   await expect(clone.locator('.dots')).toHaveCount(0)
   const run = reply.locator('details.run')
-  await expect(run.locator('summary small')).toHaveText('stopped')
+  await expect(stepResults(run)).toHaveText('stopped')
   await expect(run.locator('.dots')).toHaveCount(0)
 })
 
@@ -705,7 +705,7 @@ test('packages the model installs show how many, for what, and what was left out
   const ok = steps.nth(0)
   await expect(ok).toHaveClass(/is-ok/)
   await expect(ok.locator('summary')).toContainText('Installed 42 npm packages for tools')
-  await expect(ok.locator('summary small').first()).toHaveText('18.0 MB')
+  await expect(stepResults(ok).first()).toHaveText('18.0 MB')
   await expect(ok.locator('.left-out')).toHaveText('1 left out')
   await ok.locator('summary').click()
   await expect(ok.locator('.installed li')).toHaveText(['vitest 4.1.0', 'vitest 4.1.0'])
@@ -722,7 +722,7 @@ test('packages the model installs show how many, for what, and what was left out
 
   const stopped = steps.nth(2)
   await expect(stopped.locator('summary')).toContainText('Stopped installing jsr:@std/path')
-  await expect(stopped.locator('summary small')).toHaveText('stopped by you')
+  await expect(stepResults(stopped)).toHaveText('stopped by you')
 })
 
 test('packages installed while the model answers come from the registry, and it is told where', async ({
@@ -783,9 +783,7 @@ test('a file the server could not download says why, in red', async ({ page, app
 
   const step = lastReply(page).locator('.wstep.download')
   await expect(step).toHaveClass(/is-err/)
-  await expect(step.locator('span').first()).toHaveText(
-    "Couldn't download kalmar.png from 127.0.0.1",
-  )
+  await expect(stepTitle(step)).toHaveText("Couldn't download kalmar.png from 127.0.0.1")
   await expect(step.locator('small')).toHaveText('not a public address: 127.0.0.1')
   await expect(lastReply(page)).toContainText('Hello there!')
   // and the model was told why
@@ -844,7 +842,7 @@ test('a file downloaded shows where it came from, saves, and is listed as downlo
   // the step: the file, which saves, and the site it came from, past a redirect
   const step = lastReply(page).locator('.wstep.download')
   await expect(step).toHaveClass(/is-ok/)
-  await expect(step.locator('span').first()).toHaveText('Downloaded towns.csv from cdn.example.com')
+  await expect(stepTitle(step)).toHaveText('Downloaded towns.csv from cdn.example.com')
   await expect(step.locator('small')).toHaveText('text/csv, 25 B')
   await openWork(lastReply(page))
   const site = step.getByRole('link', { name: 'cdn.example.com' })
@@ -882,7 +880,7 @@ test('a file downloaded shows where it came from, saves, and is listed as downlo
   await page.locator('dialog.files-delete').getByRole('button', { name: 'Delete file' }).click()
   await expect(row).toHaveCount(0)
   await openConversation(page, 'Towns')
-  await expect(step.locator('span').first()).toHaveText('Downloaded towns.csv from cdn.example.com')
+  await expect(stepTitle(step)).toHaveText('Downloaded towns.csv from cdn.example.com')
   await expect(step.getByRole('button', { name: 'towns.csv' })).toHaveCount(0)
   await expect(step.locator('b')).toHaveAttribute('title', 'Deleted since')
 })

@@ -1,7 +1,8 @@
 // What the cards that wait for the user have in common (ApprovalCard.svelte): a frame of their own
 // while they wait, a reason when an answer didn't get through, and no buttons once it did.
+import { lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, send, storeRequest } from './helpers'
+import { TEXT_MODEL, chooseModel, send, storeRequest } from './helpers'
 
 test('a card waits until its answer gets through, says why it did not, and then is settled', async ({
   page,

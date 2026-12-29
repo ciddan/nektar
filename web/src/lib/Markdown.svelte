@@ -9,12 +9,19 @@
     text,
     sources = null,
     streaming = false,
-  }: { text: string; sources?: Source[] | null; streaming?: boolean } = $props()
+    label,
+  }: {
+    text: string
+    sources?: Source[] | null
+    streaming?: boolean
+    /** what it is, for a screen reader, where that isn't plain from what holds it */
+    label?: string
+  } = $props()
 
   const parts = $derived(segments(text, sources))
 </script>
 
-<div class="md">
+<div class="md" role={label ? 'group' : undefined} aria-label={label}>
   {#each parts as segment, i (i)}
     {#if segment.kind === 'code'}
       <CodeBlock code={segment.text} lang={segment.lang} />

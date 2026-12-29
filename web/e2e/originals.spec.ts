@@ -1,6 +1,7 @@
 // "Running code" keeps the original of each file attached, beside what the model reads,
 // and the message offers it to save again.
 import { readFile } from 'node:fs/promises'
+import { questionsIn } from './chat'
 import { expect, test } from './fixtures'
 import { VISION_MODEL, png, savedMessages, send, storeRequest } from './helpers'
 
@@ -62,7 +63,7 @@ test('the originals are kept through a reload, never sent, and saved from the me
     { type: 'image_url', image_url: { url: expect.stringMatching(/^data:image\/jpeg;base64,/) } },
   ])
 
-  const saving = page.locator('.msg-user .msgdoc--save')
+  const saving = questionsIn(page).locator('.msgdoc--save')
   await expect(saving).toHaveText(['notes.md', 'photo.png'])
   for (const [name, bytes] of [
     ['photo.png', photo],
@@ -103,7 +104,7 @@ test('with Running code off, no original is kept', async ({ page, app }) => {
   await expect.poll(async () => (await savedMessages(app, 'Look.')).length).toBe(2)
   const [question] = (await savedMessages(app, 'Look.')) as { files?: object[] }[]
   expect(question.files).toBeUndefined()
-  await expect(page.locator('.msg-user .msgdoc--save')).toHaveCount(0)
+  await expect(questionsIn(page).locator('.msgdoc--save')).toHaveCount(0)
   expect(uploads).not.toContain('/store/files')
 })
 

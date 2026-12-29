@@ -2,6 +2,7 @@
 // math, as chat needs it (line breaks kept, no pictures, links open outside), and code blocks
 // highlighted by their language, in replies, questions and reasoning alike.
 import type { Page } from '@playwright/test'
+import { answerOf, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, openConversation, seedConversations, send } from './helpers'
 
@@ -20,7 +21,7 @@ async function showReply(page: Page, app: string, reply: string, extra: object =
   ])
   await page.goto(app)
   await openConversation(page, 'Markdown')
-  return page.locator('.msg-asst .md').last()
+  return answerOf(repliesIn(page)).last()
 }
 
 test('headings, quotes, rules, nested lists and emphasis follow CommonMark', async ({
@@ -225,7 +226,7 @@ test('code in a question and in reasoning is highlighted as in a reply', async (
   ])
   await page.goto(app)
   await openConversation(page, 'Both')
-  await expect(page.locator('.msg-user .codeblock .hljs-keyword')).toHaveText('fn')
+  await expect(questionsIn(page).locator('.codeblock .hljs-keyword')).toHaveText('fn')
   await expect(page.locator('.thinking__body .codeblock .hljs-keyword')).toHaveText('let')
 })
 
@@ -256,10 +257,10 @@ test('a web page in a reply can be opened only once its code block is closed', a
   ])
   await page.goto(app)
   await openConversation(page, 'Open fence')
-  await expect(page.locator('.msg-asst .codeblock')).toHaveCount(1)
+  await expect(repliesIn(page).locator('.codeblock')).toHaveCount(1)
   await expect(page.locator('.artifact-card')).toHaveCount(0)
   await openConversation(page, 'Closed fence')
-  await expect(page.locator('.msg-asst')).toContainText('There.')
+  await expect(repliesIn(page)).toContainText('There.')
   await expect(page.locator('.artifact-card')).toHaveCount(1)
 })
 
@@ -294,12 +295,12 @@ test('a code block being written is highlighted as it grows, and whole at the en
   flm.hold(30)
   await page.goto(app)
   await send(page, 'Write some code')
-  const block = page.locator('.msg-asst .codeblock')
+  const block = repliesIn(page).locator('.codeblock')
   // highlighted while still growing, with the newest lines after the highlighted part
   await expect(block.locator('.hljs-keyword').first()).toHaveText('const')
-  expect(await page.locator('.msg-asst').textContent()).not.toContain('Done.')
+  expect(await repliesIn(page).textContent()).not.toContain('Done.')
   flm.release()
-  await expect(page.locator('.msg-asst')).toContainText('Done.')
+  await expect(repliesIn(page)).toContainText('Done.')
   await expect(block.locator('.hljs-keyword')).toHaveCount(60)
   await expect(block.locator('.hljs-string')).toHaveCount(60)
   await expect(block.locator('code')).toHaveText(lines.join(''))

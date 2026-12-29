@@ -1,20 +1,13 @@
 import { readFile } from 'node:fs/promises'
+import { lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
-import {
-  TEXT_MODEL,
-  chooseModel,
-  chooseModelAlone,
-  lastReply,
-  png,
-  send,
-  storeRequest,
-} from './helpers'
+import { TEXT_MODEL, chooseModel, chooseModelAlone, png, send, storeRequest } from './helpers'
 
 test('the Monitor shows the finished turn', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
 
   const turns = page.locator('.card', { hasText: 'Recent turns' }).locator('tbody tr')
@@ -46,7 +39,7 @@ test('the context card says what filled the context, and auto-compaction can be 
   await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
 
   const card = page.locator('.ctxcard')
@@ -85,7 +78,7 @@ test('a llama.cpp turn names its runner and how many drafted tokens it kept', as
   await chooseModelAlone(appWithLlama, 'gemma-4-26b-a4b')
   await page.goto(appWithLlama)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
 
   await expect(page.locator('.model-in-use')).toContainText('llama.cpp')
@@ -130,7 +123,7 @@ test('a llama.cpp turn tells its pictures from the chat template', async ({
   })
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
   await send(page, 'Describe')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await page.locator('.rail').getByRole('button', { name: 'Monitor' }).click()
 
   // of the stand-in's 42: the question is a word, and the picture's label and size 4 more;
@@ -154,7 +147,7 @@ test('an export the server cannot make says so', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
 
   // binned from another page meanwhile
   const [conversation] = await (await storeRequest(app, '/conversations')).json()
@@ -168,7 +161,7 @@ test('a conversation exports as Markdown and JSON', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
 
   const files: Record<string, string> = {}
   for (const format of ['Markdown (.md)', 'JSON (.json)']) {

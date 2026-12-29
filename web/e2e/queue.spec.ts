@@ -6,12 +6,20 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { podmanState } from './backend'
+import {
+  answerOf,
+  chatNamed,
+  lastReply,
+  questionTurns,
+  questionsIn,
+  repliesIn,
+  statsOf,
+} from './chat'
 import type { FakeFlm } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   savedConversations,
   savedMessages,
@@ -32,7 +40,7 @@ async function getQueue(app: string) {
 }
 
 const queued = (page: Page) => page.locator('.queued__turn')
-const userTexts = (page: Page) => page.locator('.msg-user')
+const userTexts = (page: Page) => questionsIn(page)
 
 test('a message written while Nektar answers waits under the reply, then is sent after it', async ({
   page,
@@ -43,7 +51,7 @@ test('a message written while Nektar answers waits under the reply, then is sent
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await expect(page.locator('.dock .hint')).toContainText(
     'Enter to steer Â· Ctrl+Enter to send after Â· Esc to stop',
   )
@@ -61,8 +69,8 @@ test('a message written while Nektar answers waits under the reply, then is sent
   await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('and then?')
   await expect(queued(page)).toHaveCount(0)
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(repliesIn(page)).toHaveCount(2)
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await expect.poll(() => savedMessages(app, 'a slow one')).toHaveLength(4)
   expect(flm.disconnects).toBe(0)
 })
@@ -76,7 +84,7 @@ test('Escape holds the queue: Send sends one alone, Resume the rest', async ({
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await send(page, 'first')
   await send(page, 'second')
   await expect(queued(page)).toHaveCount(2)
@@ -91,8 +99,8 @@ test('Escape holds the queue: Send sends one alone, Resume the rest', async ({
   await queued(page).filter({ hasText: 'second' }).getByTitle('Send it now').click()
   await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('second')
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(repliesIn(page)).toHaveCount(2)
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await expect(queued(page)).toHaveCount(1)
   await expect(queued(page)).toContainText('first')
   await expect(queued(page)).toContainText('Waiting')
@@ -125,17 +133,17 @@ test('a message queued in another chat is sent there, and one can be edited or r
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
 
   await page.getByTitle('Conversations').click()
-  await page.locator('.navsession', { hasText: 'An older chat' }).click()
+  await chatNamed(page, 'An older chat').click()
   await expect(page.locator('.dock .hint')).toContainText('answering in another chat')
   await expect(page.locator('.send')).toHaveAttribute('title', 'Queue the message')
   await send(page, 'meanwhile')
   await send(page, 'never mind')
   await expect(queued(page)).toHaveCount(2)
   await page.getByTitle('Conversations').click()
-  await expect(page.locator('.navsession', { hasText: 'An older chat' })).toContainText('Queued 2')
+  await expect(chatNamed(page, 'An older chat')).toContainText('Queued 2')
   await page.getByTitle('Conversations').click()
 
   // removed, and edited: back in the box, out of the queue, and queued again
@@ -156,7 +164,7 @@ test('a message queued in another chat is sent there, and one can be edited or r
   // the reply in the other chat ends, then this one is sent here, as the page shows it
   await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('meanwhile, edited')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(queued(page)).toHaveCount(0)
   await expect.poll(() => savedMessages(app, 'a slow one')).toHaveLength(2)
 })
@@ -170,7 +178,7 @@ test('a reply joined before the server has saved it never takes another messageâ
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await send(page, 'next one')
   await expect(queued(page)).toHaveCount(1)
   await expect.poll(async () => (await getQueue(app)).length).toBe(1)
@@ -194,10 +202,10 @@ test('a reply joined before the server has saved it never takes another messageâ
   await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('next one')
   expect(served).toBe(2)
-  await expect(page.locator('.msg-asst').first()).toContainText('Stopped.')
+  await expect(repliesIn(page).first()).toContainText('Stopped.')
   flm.release()
-  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200))
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
+  await expect(answerOf(lastReply(page))).toHaveText('x'.repeat(200))
+  await expect(repliesIn(page)).toHaveCount(2)
 })
 
 test('a message queued as the reply ends stays, and is answered, when it reaches the server late', async ({
@@ -231,8 +239,8 @@ test('a message queued as the reply ends stays, and is answered, when it reaches
 
   await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('Second question')
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(repliesIn(page)).toHaveCount(2)
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await expect(queued(page)).toHaveCount(0)
 })
 
@@ -241,7 +249,7 @@ test('a queue outlasts a reload', async ({ page, app, flm }) => {
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await send(page, 'after the reload')
   await expect(queued(page)).toHaveCount(1)
   await expect.poll(() => savedMessages(app, 'a slow one')).toHaveLength(2)
@@ -266,7 +274,7 @@ test.describe('on a touchscreen', () => {
     flm.hold()
     await box.fill('a slow one')
     await page.getByRole('button', { name: 'Send' }).click()
-    await expect(lastReply(page).locator('.md')).toContainText('xxx')
+    await expect(answerOf(lastReply(page))).toContainText('xxx')
     await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Queue the message' })).toHaveCount(0)
 
@@ -289,9 +297,9 @@ test('an edit written while Nektar answers waits in the queue, then is sent as a
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
 
-  const question = page.locator('.turn-user').first()
+  const question = questionTurns(page).first()
   await question.getByTitle('Edit the message').click()
   const box = page.getByRole('textbox', { name: 'Edit the message' })
   await box.fill('a quick one')
@@ -317,7 +325,7 @@ test('an edit written while Nektar answers waits in the queue, then is sent as a
   await expect(userTexts(page).first()).toHaveText('a quick one, please')
   await expect(queued(page)).toHaveCount(0)
   await expect(userTexts(page)).toHaveCount(1)
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   const sent = flm.last.messages.filter((m) => m.role === 'user').map((m) => m.content)
   expect(sent).toEqual(['a quick one, please'])
   const versions = page.locator('.msg-user__actions .branch-switch')
@@ -355,9 +363,11 @@ test.describe('a reply that runs code', () => {
 
   /** The roles of the shown messages, in order. */
   const shown = (page: Page) =>
-    page
-      .locator('.thread .msg-user, .thread .msg-asst')
-      .evaluateAll((all) => all.map((el) => (el.classList.contains('msg-user') ? 'user' : 'reply')))
+    questionsIn(page)
+      .or(repliesIn(page))
+      .evaluateAll((all) =>
+        all.map((el) => (el.getAttribute('aria-label') === 'Question' ? 'user' : 'reply')),
+      )
 
   test('Enter steers it: the message shows between what it did before and after', async ({
     page,
@@ -373,10 +383,10 @@ test.describe('a reply that runs code', () => {
     await expect(userTexts(page)).toHaveCount(2)
     await expect(userTexts(page).last()).toHaveText('Make it blue')
     await expect(queued(page)).toHaveCount(0)
-    await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
-    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+    await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+    await expect(statsOf(lastReply(page))).toBeVisible()
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
-    const first = page.locator('.msg-asst').first()
+    const first = repliesIn(page).first()
     await expect(first).toContainText('Python')
     await expect(first).not.toContainText('Stopped')
     // the model read it after its tool's result, in the same turn
@@ -389,7 +399,7 @@ test.describe('a reply that runs code', () => {
     await openConversation(page, 'Work on it')
     await expect(userTexts(page)).toHaveCount(2)
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
-    await expect(page.locator('.msg-asst').first()).not.toContainText('Stopped')
+    await expect(repliesIn(page).first()).not.toContainText('Stopped')
   })
 
   test('Ctrl+Enter has a message wait for the reply, and a click changes its mind', async ({
@@ -416,7 +426,7 @@ test.describe('a reply that runs code', () => {
 
     await expect(userTexts(page)).toHaveText(['Work on it', 'Or at once', 'Afterwards', 'Or not'])
     await expect(queued(page)).toHaveCount(0)
-    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+    await expect(statsOf(lastReply(page))).toBeVisible()
     // the steered turn's last request had only the one that steered it
     const asked = flm.requests.map((r) => r.messages.at(-1)!.content)
     expect(asked).toEqual(['Work on it', 'Or at once', 'Afterwards', 'Or not'])
@@ -444,8 +454,8 @@ test.describe('a reply that runs code', () => {
     await expect(userTexts(page)).toHaveText(['Work on it', 'Never mind that', 'Afterwards'])
     await expect(queued(page)).toHaveCount(0)
     await expect(page.locator('.queued__held')).toHaveCount(0)
-    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
-    const steered = page.locator('.msg-asst').first()
+    await expect(statsOf(lastReply(page))).toBeVisible()
+    const steered = repliesIn(page).first()
     await expect(steered).toContainText('1 step')
     await expect(steered).not.toContainText('Stopped.')
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply', 'user', 'reply'])
@@ -462,18 +472,18 @@ test.describe('a reply that runs code', () => {
     await expect.poll(async () => (await getQueue(app)).length).toBe(1)
     go()
     await expect(userTexts(page)).toHaveCount(2)
-    await expect(lastReply(page).locator('.md')).toContainText('xxx')
+    await expect(answerOf(lastReply(page))).toContainText('xxx')
     await expect.poll(() => savedMessages(app, 'Work on it')).toHaveLength(4)
 
     await page.reload()
     await openConversation(page, 'Work on it')
     await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-    await expect(lastReply(page).locator('.md')).toContainText('xxx')
+    await expect(answerOf(lastReply(page))).toContainText('xxx')
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
     flm.release()
-    await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200))
-    await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
-    await expect(page.locator('.msg-asst').first()).toContainText('Python')
+    await expect(answerOf(lastReply(page))).toHaveText('x'.repeat(200))
+    await expect(statsOf(lastReply(page))).toBeVisible()
+    await expect(repliesIn(page).first()).toContainText('Python')
   })
 
   test('a queued message shows right under a short reply, and the thread stays still', async ({
@@ -525,7 +535,7 @@ test.describe('a reply that runs code', () => {
       await expect.poll(async () => (await getQueue(app)).length).toBe(1)
       go()
       await expect(userTexts(page)).toHaveText(['Work on it', 'Make it blue'])
-      await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+      await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
     })
   })
 })

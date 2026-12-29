@@ -1,10 +1,10 @@
 // A conversation's branches: replies written again and questions sent again, beside each other.
+import { lastReply, questionTurns, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
   chooseModelAlone,
-  lastReply,
   openConversation,
   savedLine,
   seedLine,
@@ -72,8 +72,8 @@ test('the switcher shows each branch, keeps the one chosen, and the model is sen
   const questionSwitch = page.locator('.msg-user__actions .branch-switch')
   await expect(questionSwitch).toHaveText('2/2')
   await questionSwitch.getByTitle('Previous version').click()
-  await expect(page.locator('.msg-user')).toHaveCount(1)
-  await expect(page.locator('.msg-user')).toContainText('Name a bird')
+  await expect(questionsIn(page)).toHaveCount(1)
+  await expect(questionsIn(page)).toContainText('Name a bird')
   await expect(lastReply(page)).toContainText('A robin.')
   await expect(lastReply(page).locator('.branch-switch')).toHaveCount(0)
 
@@ -97,19 +97,19 @@ test('a deleted message goes alone: the ones after it stay, with its summary', a
   await seedLine(app)
   await page.goto(app)
   await openConversation(page, 'Line')
-  const first = page.locator('.msg-asst').first()
+  const first = repliesIn(page).first()
   await expect(first).toContainText('A robin.')
 
   // asked first; Cancel keeps it
   await first.getByTitle('Delete this message').click()
   await expect(first.getByRole('group', { name: 'Delete this message?' })).toBeVisible()
   await first.getByRole('button', { name: 'Cancel' }).click()
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
+  await expect(repliesIn(page)).toHaveCount(2)
 
   await first.getByTitle('Delete this message').click()
   await first.getByRole('button', { name: 'Delete', exact: true }).click()
-  await expect(page.locator('.msg-asst')).toHaveCount(1)
-  await expect(page.locator('.msg-user')).toHaveCount(2)
+  await expect(repliesIn(page)).toHaveCount(1)
+  await expect(questionsIn(page)).toHaveCount(2)
   await expect
     .poll(async () => (await savedLine(app)).messages.map((m) => [m.id, m.parent, m.summary]))
     .toEqual([
@@ -121,11 +121,11 @@ test('a deleted message goes alone: the ones after it stay, with its summary', a
   // the last reply: the shown branch ends at its question, after a reload too
   await lastReply(page).getByTitle('Delete this message').click()
   await lastReply(page).getByRole('button', { name: 'Delete', exact: true }).click()
-  await expect(page.locator('.msg-asst')).toHaveCount(0)
+  await expect(repliesIn(page)).toHaveCount(0)
   await expect.poll(async () => (await savedLine(app)).leaf).toBe('q2')
   await page.reload()
   await openConversation(page, 'Line')
-  await expect(page.locator('.msg-user')).toHaveCount(2)
+  await expect(questionsIn(page)).toHaveCount(2)
 
   // the summary stands in for what came before it, and the two questions go as one
   await send(page, 'And a third')
@@ -145,7 +145,7 @@ test('a question’s actions show when it is hovered, and it can be deleted', as
   await seedLine(app)
   await page.goto(app)
   await openConversation(page, 'Line')
-  const question = page.locator('.turn-user').first()
+  const question = questionTurns(page).first()
   const actions = question.locator('.on-hover')
   await page.mouse.move(0, 0)
   await expect(actions).toHaveCSS('opacity', '0')
@@ -153,7 +153,7 @@ test('a question’s actions show when it is hovered, and it can be deleted', as
   await expect(actions).toHaveCSS('opacity', '1')
   await question.getByTitle('Delete this message').click()
   await question.getByRole('button', { name: 'Delete', exact: true }).click()
-  await expect(page.locator('.msg-user').first()).toContainText('Another')
+  await expect(questionsIn(page).first()).toContainText('Another')
   await expect
     .poll(async () => (await savedLine(app)).messages.map((m) => [m.id, m.parent]))
     .toEqual([

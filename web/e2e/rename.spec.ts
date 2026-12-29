@@ -1,6 +1,7 @@
 // A name edited where it stands (InlineEdit.svelte): Enter saves it, Escape doesn't, and leaving the
 // field saves it in the sidebar and lets go of it in the top bar.
 import type { Page } from '@playwright/test'
+import { chatNamed, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import { openConversation, savedConversations, seedConversations, storeRequest } from './helpers'
 
@@ -84,7 +85,7 @@ test('in the top bar only Enter saves the name', async ({ page, app }) => {
   const field = page.getByRole('textbox', { name: 'Conversation title' })
   await title.click()
   await page.keyboard.type('Weather')
-  await page.locator('.msg-asst').click()
+  await repliesIn(page).click()
   await expect(field).toHaveCount(0)
   await expect(title).toHaveText('Rain')
 
@@ -115,7 +116,7 @@ test('a name that comes from elsewhere meanwhile leaves what is typed alone', as
   await storeRequest(app, '/conversations/rain', 'PUT', { ...change, title: 'Elsewhere' })
   await storeRequest(app, '/conversations/sun', 'PUT', { ...change, title: 'Moon' })
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await expect(list(page).locator('.navsession', { hasText: 'Moon' })).toBeVisible()
+  await expect(chatNamed(list(page), 'Moon')).toBeVisible()
   const field = page.getByRole('textbox', { name: 'Chat name' })
   await expect(field).toHaveValue('Mine')
   await field.press('Enter')

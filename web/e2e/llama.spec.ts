@@ -1,6 +1,7 @@
 // llama.cpp beside FastFlowLM: one picker for both runners' models, and chats with either.
+import { answerOf, lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
-import { chooseModel, lastReply, send, TEXT_MODEL } from './helpers'
+import { chooseModel, send, TEXT_MODEL } from './helpers'
 
 const LLAMA_MODEL = 'gemma-4-26b-a4b'
 
@@ -30,8 +31,8 @@ test('a llama.cpp model answers, with its speeds from llama.cpp’s timings', as
   await chooseModel(appWithLlama, LLAMA_MODEL)
   await page.goto(appWithLlama)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
-  const stats = lastReply(page).locator('.msg-stats')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from llama')
+  const stats = statsOf(lastReply(page))
   await expect(stats).toContainText('48.0 pp/s')
   await expect(stats).toContainText('15.0 tok/s')
   await expect(stats).toContainText('42 prompt tokens (30 cached)')
@@ -45,7 +46,7 @@ test('switching runners mid-conversation goes to the other runner', async ({
   await chooseModel(appWithLlama, LLAMA_MODEL)
   await page.goto(appWithLlama)
   await send(page, 'first')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from llama')
   expect(flm.requests).toHaveLength(0)
 
   // the chip says the model's family and size, marked as llama.cpp's
@@ -61,7 +62,7 @@ test('switching runners mid-conversation goes to the other runner', async ({
     'flm',
   )
   await send(page, 'second')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(flm.requests.at(-1)?.model).toBe(TEXT_MODEL)
 })
 
@@ -74,8 +75,8 @@ test.describe('a model that takes a while to load', () => {
     await send(page, 'hello')
     await expect(page.locator('.pill')).toHaveText('Loading the model')
     await expect(lastReply(page).locator('.status-line')).toHaveText('Loading the model')
-    await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
-    await expect(lastReply(page).locator('.msg-stats')).toContainText(/model loaded in \d\.\d s/)
+    await expect(answerOf(lastReply(page))).toHaveText('Hello from llama')
+    await expect(statsOf(lastReply(page))).toContainText(/model loaded in \d\.\d s/)
     await expect(page.locator('.pill')).toHaveText('Ready')
   })
 })

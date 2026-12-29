@@ -1,14 +1,8 @@
 // Web search in the chat: the model searches, and the reply lists each search it made. A search
 // that fails keeps its query, with the reason on the line below.
+import { answerOf, lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
-import {
-  TEXT_MODEL,
-  chooseModel,
-  lastReply,
-  openConversation,
-  seedConversations,
-  send,
-} from './helpers'
+import { TEXT_MODEL, chooseModel, openConversation, seedConversations, send } from './helpers'
 
 const QUERY = 'Ottawa Senators schedule December 2026 and the top scorer this season'
 const REFUSED =
@@ -38,7 +32,7 @@ test('a failed search shows its query and why, and the model is told', async ({
   await expect(step.locator('small')).toHaveText(REFUSED)
 
   // the model reads why, and answers without it
-  await expect(lastReply(page).locator('.md')).toContainText('Hello there!')
+  await expect(answerOf(lastReply(page))).toContainText('Hello there!')
   const result = flm.last.messages.find((m) => m.role === 'tool')
   expect(result?.content).toBe(
     'Error: ' + REFUSED + '\n\n9 of 10 rounds of searches and pages left in this answer.',
@@ -47,7 +41,7 @@ test('a failed search shows its query and why, and the model is told', async ({
   // the top bar counts the last round's prompt and answer (42 and 3), not the first round's words
   // again, which that prompt holds
   await expect(page.locator('.top')).toContainText('45 tokens')
-  await expect(lastReply(page).locator('.msg-stats')).toContainText('6 tokens written')
+  await expect(statsOf(lastReply(page))).toContainText('6 tokens written')
 })
 
 test('a search of one engine names it, and asks it alone', async ({
@@ -153,7 +147,7 @@ test('an engine asked only when asked for is left out of the other searches', as
   await send(page, 'Tell me about hummingbirds')
   await expect.poll(() => flm.searxSearches.length).toBe(1)
   expect(new URLSearchParams(flm.searxSearches[0]).get('engines')).toBe('bing,duckduckgo')
-  await expect(lastReply(page).locator('.md')).toContainText('Hello there!')
+  await expect(answerOf(lastReply(page))).toContainText('Hello there!')
 
   flm.searchEngine = 'brave'
   await send(page, 'Look on Brave')

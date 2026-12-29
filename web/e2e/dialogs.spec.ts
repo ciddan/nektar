@@ -2,6 +2,7 @@
 // stays while it does it, says why it couldn't, and has forgotten that when it asks again. And the
 // question asked in place of a button (AskInPlace.svelte).
 import type { Page } from '@playwright/test'
+import { lastReply, questionTurns, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
@@ -73,7 +74,7 @@ test('files being deleted keep their dialog open, and a refusal is said in it', 
   await page.locator("input[type=file][accept='image/*']").setInputFiles(picture)
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
   await send(page, 'Look at it.')
-  await expect(page.locator('.msg-user .msgimg')).toHaveCount(1)
+  await expect(questionsIn(page).locator('.msgimg')).toHaveCount(1)
 
   await page.getByRole('button', { name: 'Files', exact: true }).click()
   const row = page.locator('.file-row')
@@ -107,7 +108,7 @@ test('Escape in the fork dialog stops the summary it waits for', async ({ page, 
   await seedConversations(app, [{ id: 'slow', title: 'Slow', created: 1, messages }])
   await page.goto(app)
   await openConversation(page, 'Slow')
-  const question = page.locator('.turn-user').nth(1)
+  const question = questionTurns(page).nth(1)
   await question.hover()
   await question.getByTitle('Fork the conversation').click()
   const dialog = page.getByRole('dialog', { name: 'Fork the conversation' })
@@ -161,7 +162,7 @@ test('Escape takes back the question of a message, and leaves the reply being wr
   await seedConversations(app, [{ id: 'rain', title: 'Rain', created: 1, messages }])
   await page.goto(app)
   await openConversation(page, 'Rain')
-  const reply = page.locator('.msg-asst').first()
+  const reply = repliesIn(page).first()
   await reply.hover()
   await reply.getByTitle('Delete this message').click()
   const ask = page.getByRole('group', { name: 'Delete this message?' })
@@ -177,5 +178,5 @@ test('Escape takes back the question of a message, and leaves the reply being wr
   // to its end, all 200 pieces of it
   flm.release()
   await expect(page.locator('.msg-asst.live')).toHaveCount(0)
-  await expect(page.locator('.msg-asst').last()).toContainText('x'.repeat(200))
+  await expect(lastReply(page)).toContainText('x'.repeat(200))
 })

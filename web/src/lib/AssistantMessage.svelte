@@ -117,7 +117,7 @@
   )
 </script>
 
-<div class="msg-asst" id="msg-{msg.id}" class:live={streaming}>
+<div class="msg-asst" id="msg-{msg.id}" class:live={streaming} role="article" aria-label="Reply">
   {#if msg.reasoning && !hasWork}
     <Reasoning {msg} {streaming} />
   {/if}
@@ -152,7 +152,7 @@
           {/each}
         {/each}
       {:else}
-        <Markdown text={part.text} sources={msg.sources} streaming={newest} />
+        <Markdown label="Answer" text={part.text} sources={msg.sources} streaming={newest} />
       {/if}
     {/each}
     {#if streaming && chat.phase === 'calling' && flow.at(-1)?.kind === 'text'}
@@ -183,7 +183,7 @@
   {#if editing}
     <MessageEditor {msg} onclose={() => (editing = false)} />
   {:else if !between}
-    <Markdown text={parts.answer} sources={msg.sources} {streaming} />
+    <Markdown label="Answer" text={parts.answer} sources={msg.sources} {streaming} />
   {/if}
 
   {#if proposed.length}
@@ -320,7 +320,7 @@
       <EditedMark when={msg.edited} />
     </div>
     {#if s}
-      <div class="msg-stats">
+      <div class="msg-stats" role="group" aria-label="Reply statistics">
         {#if s.pps}<span><b>{fmt(s.pps)}</b> pp/s</span>{/if}
         {#if s.tps}<span><b>{s.approx ? '~' : ''}{fmt(s.tps)}</b> tok/s</span>{/if}
         {#if s.out != null}<span><b>{s.approx ? '~' : ''}{nf(s.out)}</b> tokens written</span>{/if}

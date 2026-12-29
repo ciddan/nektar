@@ -1,10 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import type { Page } from '@playwright/test'
+import { chatNamed, currentChat, lastReply, questionsIn, statsOf, stepResults } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModelAlone,
-  lastReply,
   png,
   savedConversations,
   savedMessages,
@@ -69,14 +69,14 @@ test('an exported conversation imports as a new one, and goes on', async ({ page
   await page.goto(app)
   await importFile(page, 'imported-haiku.json', JSON.stringify(exported))
 
-  await expect(page.locator('.navsession.is-current')).toContainText('Imported haiku')
+  await expect(currentChat(page)).toContainText('Imported haiku')
   await page.getByTitle('Conversations').click()
   await expect(lastReply(page)).toContainText('Honey, said the bees')
   // its steps, as they were
   await expect(lastReply(page).locator('.wstep:not(.used-skill) b')).toHaveText('bees honey')
-  await expect(lastReply(page).locator('details.run summary small')).toHaveText('exit 0')
+  await expect(stepResults(lastReply(page).locator('details.run'))).toHaveText('exit 0')
   await expect(lastReply(page).locator('.used-skill')).toContainText('Haiku')
-  const shown = page.locator('.msg-user .msgimg img')
+  const shown = questionsIn(page).locator('.msgimg img')
   await expect.poll(() => shown.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(4)
   await expect(page.getByRole('button', { name: /^System prompt: / })).toHaveText('Haiku')
 
@@ -92,7 +92,7 @@ test('an exported conversation imports as a new one, and goes on', async ({ page
   expect(prompts.map((p) => p.name)).toEqual(['Haiku'])
 
   await send(page, 'One more')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   expect(flm.last.messages[0]).toEqual({ role: 'system', content: 'Write a haiku in Swedish.' })
   expect(JSON.stringify(flm.last.messages[1])).toContain('Bees make honey.')
   // the skill it loaded, the search it made and the code it ran, sent again before the reply
@@ -111,7 +111,7 @@ test('an exported conversation imports as a new one, and goes on', async ({ page
 
   // a second import of it keeps the prompt there is, rather than adding another
   await importFile(page, 'again.json', JSON.stringify(again))
-  await expect(page.locator('.navsession', { hasText: 'Imported haiku' })).toHaveCount(2)
+  await expect(chatNamed(page, 'Imported haiku')).toHaveCount(2)
   const after = (await (await storeRequest(app, '/prompts')).json()) as object[]
   expect(after).toHaveLength(1)
 })

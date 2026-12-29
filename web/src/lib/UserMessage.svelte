@@ -43,7 +43,7 @@
 </script>
 
 <div class="turn-user" id="msg-{msg.id}">
-  <div class="msg-user" class:msg-user--editing={editing}>
+  <div class="msg-user" class:msg-user--editing={editing} role="article" aria-label="Question">
     {#if msg.docs?.length || msg.files?.length}
       <div class="msgdocs">
         {#each msg.docs ?? [] as d, k (k)}

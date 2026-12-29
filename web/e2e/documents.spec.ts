@@ -2,8 +2,9 @@
 // topic, with files. The page edits a copy and saves versions; any version can be brought back.
 // The model searches and reads them in an answer, and the reply's step opens the one it read.
 import { readFile } from 'node:fs/promises'
+import { answerOf, lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, openWork, png, send, storeRequest } from './helpers'
+import { TEXT_MODEL, chooseModel, openWork, png, send, storeRequest } from './helpers'
 
 const JENNY = {
   document_type: 'character_bible',
@@ -139,7 +140,7 @@ test('the model reads a document in an answer, and its step opens it', async ({
   flm.documentCall = { document_type: 'character_bible', topic: 'Jen', path: '$.prompting' }
   await page.goto(app)
   await send(page, 'Prompt for Jenny')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
 
   const answer = flm.last.messages.filter((m) => m.role === 'tool').at(-1)
   expect(answer?.content).toContain('The character_bible "Jenny" (version 1), at $.prompting:')
@@ -239,7 +240,7 @@ test('changes not saved wait for the user, and what would replace them asks firs
   await page.getByRole('button', { name: 'Chat', exact: true }).click()
   await send(page, 'What does Cibsalao wear?')
   const reply = lastReply(page)
-  await expect(reply.locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(reply)).toHaveText('Hello there!')
   await openWork(reply)
   await reply
     .locator('.wstep', { hasText: 'Reads' })

@@ -4,10 +4,10 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { podmanState } from './backend'
+import { lastReply } from './chat'
 import { expect, test } from './fixtures'
 import {
   VISION_MODEL,
-  lastReply,
   openConversation,
   openWork,
   png,

@@ -1,9 +1,17 @@
+import {
+  answerOf,
+  chatNamed,
+  currentChat,
+  lastReply,
+  questionsIn,
+  repliesIn,
+  statsOf,
+} from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
   chooseModelAlone,
-  lastReply,
   openConversation,
   png,
   savedConversations,
@@ -21,10 +29,10 @@ test('choose a model and chat', async ({ page, app, flm }) => {
   await expect(page.getByRole('button', { name: 'Qwen3:0.6b' })).toBeVisible()
 
   await send(page, 'hello')
-  await expect(page.locator('.msg-user')).toHaveText('hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(questionsIn(page)).toHaveText('hello')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.thinking')).toContainText('Reasoning')
-  await expect(lastReply(page).locator('.msg-stats')).toContainText('15.0') // FLM's tok/s
+  await expect(statsOf(lastReply(page))).toContainText('15.0') // FLM's tok/s
   await expect(page.locator('.top__title')).toHaveText('hello')
 
   expect(flm.last.model).toBe(TEXT_MODEL)
@@ -40,7 +48,7 @@ test('a reply whose model breaks off is written again', async ({ page, app, flm 
   flm.replyPieces = Array<string>(60).fill('x')
   flm.hold()
   await send(page, 'hello')
-  const text = lastReply(page).locator('.md')
+  const text = answerOf(lastReply(page))
   await expect(text).toContainText('xxx')
   flm.release()
   await expect(page.locator('.top')).toContainText('Trying again')
@@ -57,7 +65,7 @@ test('Escape stops a reply', async ({ page, app, flm }) => {
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await page.keyboard.press('Escape')
   await expect(lastReply(page)).toContainText('Stopped.')
   await expect.poll(() => flm.disconnects).toBe(1) // FLM saw the reply end
@@ -80,33 +88,33 @@ test('another chat can be read while a reply is written, and the reply goes on i
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
 
   await page.getByTitle('Conversations').click()
   // the chat being answered is marked, and can't be deleted until the reply is saved
-  const answered = page.locator('.navsession', { hasText: 'a slow one' })
+  const answered = chatNamed(page, 'a slow one')
   await expect(answered.getByTitle('Nektar is answering in this chat')).toBeVisible()
   // the list changes under the pointer as the reply is written: hovered again until ⋯ is clicked
   await showActions(answered, /^More actions for/)
   await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
   await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0)
   await page.keyboard.press('Escape')
-  await page.locator('.navsession', { hasText: 'An older chat' }).click()
-  await expect(page.locator('.msg-user')).toHaveText('Earlier message')
-  await expect(page.locator('.msg-asst')).toHaveCount(0)
+  await chatNamed(page, 'An older chat').click()
+  await expect(questionsIn(page)).toHaveText('Earlier message')
+  await expect(repliesIn(page)).toHaveCount(0)
 
   // here nothing can be stopped, and a message waits for the reply (queue.spec.ts): taken back
   await expect(page.locator('.send')).toHaveAttribute('title', 'Queue the message')
   await expect(page.locator('.dock .hint')).toContainText('answering in another chat')
   await page.keyboard.press('Escape')
   await send(page, 'not yet')
-  await expect(page.locator('.msg-user')).toHaveCount(1)
+  await expect(questionsIn(page)).toHaveCount(1)
   await page.locator('.queued__turn').getByTitle('Remove it').click()
   await expect(page.locator('.queued__turn')).toHaveCount(0)
 
   // a new chat can be started too
   await page.locator('.nav-new').click()
-  await expect(page.locator('.msg-user')).toHaveCount(0)
+  await expect(questionsIn(page)).toHaveCount(0)
 
   // the reply went on, and is all there when its chat is opened again
   flm.release()
@@ -114,8 +122,8 @@ test('another chat can be read while a reply is written, and the reply goes on i
   expect(flm.disconnects).toBe(0)
   expect(flm.requests).toHaveLength(1)
   await answered.click()
-  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200))
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(answerOf(lastReply(page))).toHaveText('x'.repeat(200))
+  await expect(statsOf(lastReply(page))).toBeVisible()
 })
 
 test('a reply written again takes the old one’s place, which is kept as a branch', async ({
@@ -126,10 +134,10 @@ test('a reply written again takes the old one’s place, which is kept as a bran
   await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await page.getByTitle('Write the reply again').click()
   await expect.poll(() => flm.requests.length).toBe(2)
-  await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(1)
+  await expect(statsOf(repliesIn(page))).toHaveCount(1)
   expect(flm.last.messages.map((m) => m.role)).toEqual(['user'])
 
   // both replies follow the question; the new one is shown, after a reload too
@@ -145,7 +153,7 @@ test('a reply written again takes the old one’s place, which is kept as a bran
   expect(replies.map((r) => r.parent)).toEqual([question!.id, question!.id])
   await page.reload()
   await openConversation(page, 'hello')
-  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(repliesIn(page)).toHaveCount(1)
 })
 
 test('a second turn sends the first as it was said, without its reasoning', async ({
@@ -156,9 +164,9 @@ test('a second turn sends the first as it was said, without its reasoning', asyn
   await chooseModelAlone(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'first')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await send(page, 'second')
-  await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(2)
+  await expect(statsOf(repliesIn(page))).toHaveCount(2)
 
   const [first, reply, second] = flm.last.messages
   expect([first, second]).toEqual([
@@ -167,19 +175,19 @@ test('a second turn sends the first as it was said, without its reasoning', asyn
   ])
   // the reasoning stays in the page, not in what the model is sent again
   expect(reply).toEqual({ role: 'assistant', content: 'Hello there!' })
-  await expect(page.locator('.msg-asst').first()).toContainText('Let me think.')
+  await expect(repliesIn(page).first()).toContainText('Let me think.')
 })
 
 test('conversations survive a reload', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'remember me')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await repliesSaved(app, 'remember me')
   await page.reload()
   await openConversation(page, 'remember me')
-  await expect(page.locator('.msg-user')).toHaveText('remember me')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(questionsIn(page)).toHaveText('remember me')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
 })
 
 test('says so when no model runner is answering', async ({ page, appWithoutFlm }) => {
@@ -188,14 +196,14 @@ test('says so when no model runner is answering', async ({ page, appWithoutFlm }
   await expect(page.locator('.menu.open')).toContainText('No model runner is answering')
   await send(page, 'anyone there?')
   await expect(page.locator('.hint')).toContainText('No model runner is answering')
-  await expect(page.locator('.msg-user')).toHaveCount(0)
+  await expect(questionsIn(page)).toHaveCount(0)
 })
 
 test('a menu closes when another opens, and on a click elsewhere', async ({ page, app }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   const exportMenu = page.locator('.pop', { hasText: 'Markdown (.md)' })
   await page.getByTitle('Export the conversation').click()
   await expect(exportMenu).toHaveClass(/open/)
@@ -203,7 +211,7 @@ test('a menu closes when another opens, and on a click elsewhere', async ({ page
   await page.getByRole('button', { name: /^Model: / }).click()
   await expect(page.locator('.menu.open')).toBeVisible()
   await expect(exportMenu).not.toHaveClass(/open/)
-  await lastReply(page).locator('.md').click()
+  await answerOf(lastReply(page)).click()
   await expect(page.locator('.menu.open')).toHaveCount(0)
 })
 
@@ -214,7 +222,7 @@ test('the first reply has the model name the conversation', async ({ page, app, 
   await send(page, 'hello, how are you today?')
   await expect(page.locator('.top__title')).toHaveText('Saying hello')
   await page.getByTitle('Conversations').click()
-  await expect(page.locator('.navsession.is-current')).toContainText('Saying hello')
+  await expect(currentChat(page)).toContainText('Saying hello')
 
   // asked once, without thinking, after the first exchange as the turn sent it
   expect(flm.titleRequests).toHaveLength(1)
@@ -229,7 +237,7 @@ test('the first reply has the model name the conversation', async ({ page, app, 
 
   // only the first reply names it
   await send(page, 'and a second question')
-  await expect(page.locator('.msg-asst .msg-stats')).toHaveCount(2)
+  await expect(statsOf(repliesIn(page))).toHaveCount(2)
   expect(flm.titleRequests).toHaveLength(1)
 })
 
@@ -239,12 +247,12 @@ test('a name the user gives while the first reply is written stays', async ({ pa
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await page.getByTitle('Rename the conversation').click()
   await page.getByLabel('Conversation title').fill('My own name')
   await page.getByLabel('Conversation title').press('Enter')
   flm.release()
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await expect(page.locator('.top__title')).toHaveText('My own name')
   expect(flm.titleRequests).toHaveLength(0)
 })
@@ -293,5 +301,5 @@ test('a chat with two files of the same content opens, each shown', async ({ pag
     'two.txt',
   ])
   await expect(reply.locator('.outpic')).toHaveCount(2)
-  await expect(page.locator('.msg-user').first()).toContainText('b.txt')
+  await expect(questionsIn(page).first()).toContainText('b.txt')
 })

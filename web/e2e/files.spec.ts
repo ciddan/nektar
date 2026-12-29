@@ -1,3 +1,4 @@
+import { questionsIn } from './chat'
 import { expect, test } from './fixtures'
 import { VISION_MODEL, chooseModel, png, send, storeRequest } from './helpers'
 import { settingsSaved } from './saved'
@@ -31,7 +32,7 @@ test('the Files page lists the chats’ files and deletes them from the chat', a
   ])
   await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
   await send(page, 'compare them')
-  await expect(page.locator('.msg-user .msgimg')).toHaveCount(2)
+  await expect(questionsIn(page).locator('.msgimg')).toHaveCount(2)
   const chat = page.url()
   await filesSaved(app, 2)
 
@@ -65,8 +66,8 @@ test('the Files page lists the chats’ files and deletes them from the chat', a
 
   // the chat shows where they were
   await page.goto(chat)
-  await expect(page.locator('.msg-user .msgimg')).toHaveCount(0)
-  await expect(page.locator('.msg-user .deleted-picture')).toHaveCount(2)
+  await expect(questionsIn(page).locator('.msgimg')).toHaveCount(0)
+  await expect(questionsIn(page).locator('.deleted-picture')).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'Files in this chat: 0' })).toBeVisible()
 })
 
@@ -80,7 +81,7 @@ test('on a phone, a long press on a file selects it', async ({ page, app }) => {
   ])
   await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
   await send(page, 'compare them')
-  await expect(page.locator('.msg-user .msgimg')).toHaveCount(2)
+  await expect(questionsIn(page).locator('.msgimg')).toHaveCount(2)
   await filesSaved(app, 2)
   await page.goto(app + '#files')
   const rows = page.locator('.file-row')
@@ -125,7 +126,7 @@ test('the Files page shows the files as a gallery, as the user left it', async (
   ])
   await expect(page.locator('.cchip img.thumb')).toHaveCount(2)
   await send(page, 'compare them')
-  await expect(page.locator('.msg-user .msgimg')).toHaveCount(2)
+  await expect(questionsIn(page).locator('.msgimg')).toHaveCount(2)
   await filesSaved(app, 2)
 
   await page.getByRole('button', { name: 'Files', exact: true }).click()

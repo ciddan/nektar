@@ -1,8 +1,8 @@
+import { chatNamed, chatRowsIn, lastReply } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   savedLine,
   savedMessages,
@@ -28,10 +28,10 @@ test('the sidebar sees a chat made in another tab and searches its messages', as
   // Trigger focus explicitly in headless browsers, which need not blur the other page.
   await other.evaluate(() => window.dispatchEvent(new Event('focus')))
   await other.getByTitle('Conversations').click()
-  await expect(other.locator('.navsession', { hasText: 'Shared conversation' })).toBeVisible()
+  await expect(chatNamed(other, 'Shared conversation')).toBeVisible()
   const query = other.getByPlaceholder('Search conversations')
   await query.fill('Hello there')
-  await expect(other.locator('.navsession')).toHaveText([/Shared conversation/])
+  await expect(chatRowsIn(other)).toHaveText([/Shared conversation/])
   await query.fill('absent')
   await expect(other.getByText('No conversations')).toBeVisible()
   await query.clear()
@@ -132,6 +132,6 @@ test('a renamed conversation keeps its new title after a reload', async ({ page,
 
   await page.reload()
   await page.getByTitle('Conversations').click()
-  await page.locator('.navsession', { hasText: 'Renamed chat' }).click()
+  await chatNamed(page, 'Renamed chat').click()
   await expect(page.getByTitle('Rename the conversation')).toHaveText('Renamed chat')
 })

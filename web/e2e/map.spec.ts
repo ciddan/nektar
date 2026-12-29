@@ -2,8 +2,9 @@
 // place at a time when there are several, and a line that says when none was found. The tiles'
 // style is a stand-in, so the test never reaches OpenFreeMap.
 import type { Page } from '@playwright/test'
+import { lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { lastReply, openConversation, png, seedConversations } from './helpers'
+import { openConversation, png, seedConversations } from './helpers'
 
 /** A style with no tiles, in place of OpenFreeMap's. */
 async function standInTiles(page: Page) {

@@ -1,11 +1,11 @@
 // Forking a conversation at a message: a new conversation with the shown branch up to the
 // message, or from it on, which can start with a summary of the messages before it.
+import { chatNamed, lastReply, questionTurns, questionsIn, repliesIn } from './chat'
 import { SUMMARY } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   savedConversations,
   seedConversations,
@@ -41,7 +41,7 @@ test('"Up to here" copies the shown branch to the message into a new conversatio
   await seedLine(app)
   await page.goto(app)
   await openConversation(page, 'Line')
-  const question = page.locator('.turn-user').nth(1)
+  const question = questionTurns(page).nth(1)
   await question.hover()
   await question.getByTitle('Fork the conversation').click()
   const dialog = forkDialog(page)
@@ -52,8 +52,8 @@ test('"Up to here" copies the shown branch to the message into a new conversatio
   await expect(dialog).toBeHidden()
 
   // the fork opens, with the messages up to the question, the summary on the first answer kept
-  await expect(page.locator('.msg-user')).toHaveCount(2)
-  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(questionsIn(page)).toHaveCount(2)
+  await expect(repliesIn(page)).toHaveCount(1)
   await expect(page.locator('.thread')).not.toContainText('A wren.')
   await expect
     .poll(async () => lineOf(await saved(app, 'Line (fork)')))
@@ -69,7 +69,7 @@ test('"Up to here" copies the shown branch to the message into a new conversatio
 
   await page.reload()
   await openConversation(page, 'Line (fork)')
-  await expect(page.locator('.msg-user').last()).toHaveText('Another')
+  await expect(questionsIn(page).last()).toHaveText('Another')
 })
 
 test('"From here" starts with the summary already made of the messages before', async ({
@@ -80,7 +80,7 @@ test('"From here" starts with the summary already made of the messages before', 
   await seedLine(app)
   await page.goto(app)
   await openConversation(page, 'Line')
-  await page.locator('.msg-asst').first().getByTitle('Fork the conversation').click()
+  await repliesIn(page).first().getByTitle('Fork the conversation').click()
   const dialog = forkDialog(page)
   await dialog.getByLabel('From here').check()
   const withSummary = dialog.getByLabel('Start with a summary of the earlier messages')
@@ -88,8 +88,8 @@ test('"From here" starts with the summary already made of the messages before', 
   await expect(dialog).toContainText('The summary already made of them.')
   await dialog.getByRole('button', { name: 'Fork' }).click()
 
-  await expect(page.locator('.msg-user')).toHaveCount(1)
-  await expect(page.locator('.msg-asst').first()).toContainText('A robin.')
+  await expect(questionsIn(page)).toHaveCount(1)
+  await expect(repliesIn(page).first()).toContainText('A robin.')
   await expect
     .poll(async () => lineOf(await saved(app, 'Line (fork)')))
     .toEqual([
@@ -109,7 +109,7 @@ test('"From here" without a summary starts with the message alone', async ({ pag
   await dialog.getByLabel('From here').check()
   await dialog.getByLabel('Start with a summary of the earlier messages').uncheck()
   await dialog.getByRole('button', { name: 'Fork' }).click()
-  await expect(page.locator('.msg-user')).toHaveCount(0)
+  await expect(questionsIn(page)).toHaveCount(0)
   await expect(lastReply(page)).toContainText('A wren.')
   await expect
     .poll(async () => lineOf(await saved(app, 'Line (fork)')))
@@ -137,7 +137,7 @@ test('the model writes the summary for a fork, and the fork is sent it', async (
   ])
   await page.goto(app)
   await openConversation(page, 'Garden')
-  const question = page.locator('.turn-user').nth(1)
+  const question = questionTurns(page).nth(1)
   await question.hover()
   await question.getByTitle('Fork the conversation').click()
   const dialog = forkDialog(page)
@@ -162,7 +162,7 @@ test('the model writes the summary for a fork, and the fork is sent it', async (
       ['m3', 'm2', null],
     ])
   // the summary shows above the first message, and the model is sent it
-  await expect(page.locator('.msg-user')).toHaveCount(1)
+  await expect(questionsIn(page)).toHaveCount(1)
   await expect(page.getByText('Earlier messages summarized')).toBeVisible()
   await send(page, 'And by the pond?')
   await expect.poll(() => flm.requests.length).toBe(2)
@@ -192,7 +192,7 @@ test('Cancel stops the summary, and nothing is forked', async ({ page, app, flm 
   ])
   await page.goto(app)
   await openConversation(page, 'Slow')
-  const question = page.locator('.turn-user').nth(1)
+  const question = questionTurns(page).nth(1)
   await question.hover()
   await question.getByTitle('Fork the conversation').click()
   const dialog = forkDialog(page)
@@ -206,7 +206,7 @@ test('Cancel stops the summary, and nothing is forked', async ({ page, app, flm 
   await expect.poll(() => flm.disconnects).toBe(1)
 
   // still the conversation forked, and no other
-  await expect(page.locator('.msg-user')).toHaveCount(2)
+  await expect(questionsIn(page)).toHaveCount(2)
   expect((await savedConversations(app)).map((c) => c.title)).toEqual(['Slow'])
   // and the message box can send again
   await expect(page.getByText('Nektar is still answering')).toHaveCount(0)
@@ -219,15 +219,15 @@ test.describe('on a touchscreen', () => {
     await seedLine(app)
     await page.goto(app)
     await page.getByTitle('Conversations').click()
-    await page.locator('.navsession', { hasText: 'Line' }).click()
-    await page.locator('.turn-user').nth(1).getByTitle('Fork the conversation').click()
+    await chatNamed(page, 'Line').click()
+    await questionTurns(page).nth(1).getByTitle('Fork the conversation').click()
     const dialog = forkDialog(page)
     await dialog.getByLabel('From here').check()
     const box = await dialog.boundingBox()
     expect(box!.x).toBeGreaterThanOrEqual(0)
     expect(box!.x + box!.width).toBeLessThanOrEqual(375)
     await dialog.getByRole('button', { name: 'Fork' }).click()
-    await expect(page.locator('.msg-user')).toHaveCount(1)
-    await expect(page.locator('.msg-user')).toHaveText('Another')
+    await expect(questionsIn(page)).toHaveCount(1)
+    await expect(questionsIn(page)).toHaveText('Another')
   })
 })

@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { strToU8, zipSync } from 'fflate'
 import { FAKE_RUNPOD_KEY, FAKE_RUNPOD_TEMPLATE, podmanState } from './backend'
+import { lastReply, repliesIn } from './chat'
 import { fakeLoraManager } from './fake-lora-manager'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, lastReply, openWork, send, storeRequest } from './helpers'
+import { TEXT_MODEL, openWork, send, storeRequest } from './helpers'
 import { holdClock, learns } from './page-clock'
 
 test.use({ podman: true })
@@ -95,7 +96,7 @@ test.describe('a training that goes on for longer than the test', () => {
     )
     const password = await note.locator('code').textContent()
     expect(password).toMatch(/^[0-9a-f]{32,}$/)
-    await expect(page.locator('.msg-asst')).toHaveCount(2)
+    await expect(repliesIn(page)).toHaveCount(2)
     await expect(lastReply(page)).toContainText('Hello there!')
     // the model was told both, to print them
     const told = flm.requests.map((r) => JSON.stringify(r.messages.at(-1))).join('\n')

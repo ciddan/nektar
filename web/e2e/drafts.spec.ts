@@ -1,11 +1,11 @@
 // A draft per chat, kept by the server until it is sent (plans/drafts.md).
 import type { Page } from '@playwright/test'
+import { chatNamed, lastReply } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   VISION_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   png,
   seedConversations,
@@ -41,7 +41,7 @@ async function listed(page: Page, title: string) {
         .map((a) => a.finished),
     ),
   )
-  return page.locator('.navsession', { hasText: title })
+  return chatNamed(page, title)
 }
 
 test('each chat keeps its own draft, through a reload and on another page', async ({
@@ -84,8 +84,8 @@ test('each chat keeps its own draft, through a reload and on another page', asyn
   const other = await context.newPage()
   await other.goto(app)
   await expect(await listed(other, 'Alpha')).toContainText('Draft')
-  await expect(other.locator('.navsession', { hasText: 'Beta' })).toContainText('Draft')
-  await other.locator('.navsession', { hasText: 'Alpha' }).click()
+  await expect(chatNamed(other, 'Beta')).toContainText('Draft')
+  await chatNamed(other, 'Alpha').click()
   await other.getByTitle('Conversations').click()
   await expect(box(other)).toHaveValue('For alpha')
 })

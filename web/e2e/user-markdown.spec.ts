@@ -2,6 +2,7 @@
 // they will to the model. The text stays as it was written: the model gets it, editing shows it,
 // and anything that looks like HTML shows as text.
 import type { Page } from '@playwright/test'
+import { chatNamed, questionTurns, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, openConversation, seedConversations, send } from './helpers'
 
@@ -22,7 +23,7 @@ const seedQuestion = (app: string, title: string, question: string) =>
 /** On a phone the conversation list closes on a choice, so it is opened once. */
 async function openOnPhone(page: Page, title: string) {
   await page.getByTitle('Conversations').click()
-  await page.locator('.navsession', { hasText: title }).click()
+  await chatNamed(page, title).click()
 }
 
 test.describe('with the clipboard', () => {
@@ -49,7 +50,7 @@ test.describe('with the clipboard', () => {
     await page.goto(app)
     await send(page, question)
 
-    const bubble = page.locator('.msg-user')
+    const bubble = questionsIn(page)
     await expect(bubble.locator('strong')).toHaveText('this')
     await expect(bubble.locator('li')).toHaveCount(2)
     await expect(bubble.locator('code.inl')).toHaveText(['a', 'b'])
@@ -68,8 +69,8 @@ test.describe('with the clipboard', () => {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
       'const add = (a, b) => a + b\n',
     )
-    await page.locator('.turn-user').hover()
-    await page.locator('.turn-user').getByTitle('Copy message').click()
+    await questionTurns(page).hover()
+    await questionTurns(page).getByTitle('Copy message').click()
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(question)
   })
 })
@@ -85,7 +86,7 @@ test('an HTML page in a question is a code block, with no preview to open', asyn
   )
   await page.goto(app)
   await openConversation(page, 'A page')
-  const question = page.locator('.turn-user')
+  const question = questionTurns(page)
   await expect(question.locator('.codeblock code')).toContainText('<!doctype html>')
   await expect(question.locator('.artifact-card')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Open' })).toHaveCount(0)
@@ -123,7 +124,7 @@ test('editing a question shows its Markdown as written, and it renders again aft
   await seedQuestion(app, 'To edit', 'Use **this** one')
   await page.goto(app)
   await openConversation(page, 'To edit')
-  const question = page.locator('.turn-user')
+  const question = questionTurns(page)
   await expect(question.locator('strong')).toHaveText('this')
   await question.hover()
   await question.getByTitle('Edit the message').click()
@@ -134,15 +135,15 @@ test('editing a question shows its Markdown as written, and it renders again aft
   await expect(box).toHaveCount(0)
   await expect(question.locator('em')).toHaveText('that')
   await expect(question.locator('code.inl')).toHaveText('code')
-  await expect(question.locator('.msg-user')).toHaveText('Use that one, with code')
+  await expect(questionsIn(question)).toHaveText('Use that one, with code')
 })
 
 test('at a desktop width, a short question stays a bubble on the right', async ({ page, app }) => {
   await seedQuestion(app, 'Short', 'Hi')
   await page.goto(app)
   await openConversation(page, 'Short')
-  const question = (await page.locator('.msg-user').boundingBox())!
-  const reply = (await page.locator('.msg-asst').boundingBox())!
+  const question = (await questionsIn(page).boundingBox())!
+  const reply = (await repliesIn(page).boundingBox())!
   expect(question.width).toBeLessThan(reply.width / 2)
   expect(question.x).toBeGreaterThan(reply.x + reply.width / 2)
 })
@@ -154,8 +155,8 @@ test.describe('at a phone width', () => {
     await seedQuestion(app, 'Short', 'Hi')
     await page.goto(app)
     await openOnPhone(page, 'Short')
-    const question = (await page.locator('.msg-user').boundingBox())!
-    const reply = (await page.locator('.msg-asst').boundingBox())!
+    const question = (await questionsIn(page).boundingBox())!
+    const reply = (await repliesIn(page).boundingBox())!
     expect(question.x).toBe(reply.x)
     expect(question.width).toBe(reply.width)
   })
@@ -185,7 +186,7 @@ test.describe('at a phone width', () => {
     )
     await page.goto(app)
     await openOnPhone(page, 'Wide')
-    const bubble = page.locator('.msg-user')
+    const bubble = questionsIn(page)
     await expect(bubble.locator('.codeblock')).toBeVisible()
     // the right edge of each part, and the frames' widths, in the page as it is laid out
     const sizes = await bubble.evaluate((el) => {
@@ -259,7 +260,7 @@ test('numbered lists count on: past blank lines between items, and after a code 
   await page.goto(app)
   await openConversation(page, 'Lists')
 
-  const lists = page.locator('.msg-asst ol')
+  const lists = repliesIn(page).locator('ol')
   await expect(lists).toHaveCount(2)
   // one list for the first three, though blank lines part them
   await expect(lists.first().locator('li')).toHaveText([
@@ -272,6 +273,6 @@ test('numbered lists count on: past blank lines between items, and after a code 
   await expect(lists.last()).toHaveAttribute('start', '4')
   await expect(lists.last().locator('li')).toHaveText(['Check the output', 'Save the CSV'])
   // what follows a list after a blank line is its own paragraph
-  await expect(page.locator('.msg-asst p', { hasText: 'Then run it:' })).toBeVisible()
-  await expect(page.locator('.msg-asst p', { hasText: 'Done.' })).toBeVisible()
+  await expect(repliesIn(page).locator('p', { hasText: 'Then run it:' })).toBeVisible()
+  await expect(repliesIn(page).locator('p', { hasText: 'Done.' })).toBeVisible()
 })

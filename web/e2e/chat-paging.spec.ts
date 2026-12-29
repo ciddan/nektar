@@ -3,6 +3,7 @@
 // reply at the bottom, and draws an older message jumped to, then newer ones up to the newest.
 import type { Page } from '@playwright/test'
 import { seedChat } from '../scripts/seed-chat'
+import { lastReply, questionTurns } from './chat'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, send } from './helpers'
 
@@ -125,9 +126,9 @@ test('a question asked in a long chat goes to the top, and its reply is followed
   flm.delay = 5
   flm.hold(6)
   await send(page, 'A question with a long answer')
-  const reply = page.locator('.msg-asst').last()
+  const reply = lastReply(page)
   await expect(reply).toContainText('Line 5 of')
-  const asked = page.locator('.turn-user').last()
+  const asked = questionTurns(page).last()
   await expect
     .poll(() =>
       asked.evaluate(
@@ -183,7 +184,7 @@ test("a picture's message far back is drawn and gone to, and newer ones are draw
   await expect(page.locator('#msg-q0')).toBeInViewport()
   await expect(page.locator(NEWEST)).toHaveCount(0)
   await send(page, 'One more question')
-  await expect(page.locator('.msg-asst').last()).toContainText('Hello there!')
+  await expect(lastReply(page)).toContainText('Hello there!')
   await expect(page.locator(NEWEST)).toHaveCount(1)
-  await expect(page.locator('.turn-user').last()).toBeInViewport()
+  await expect(questionTurns(page).last()).toBeInViewport()
 })

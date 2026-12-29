@@ -1,11 +1,11 @@
 // How much a chat's model reasons: the levels the model really has, in the message box's + menu,
 // kept by each chat; the level a reply was written at, in its stats.
 import { FAKE_OPENAI_KEY } from './backend'
+import { answerOf, lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   savedConversations,
   send,
@@ -37,9 +37,9 @@ test('each chat keeps its own level, and a new one starts at the last chosen', a
   await pressed(group, 'On')
   await group.selectOption({ label: 'Off' })
   await send(page, 'first')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(flm.last.think).toBe(false)
-  await expect(lastReply(page).locator('.msg-stats')).toContainText('reasoning off')
+  await expect(statsOf(lastReply(page))).toContainText('reasoning off')
   await expect
     .poll(async () => (await savedConversations(app)).find((c) => c.title === 'first')?.reasoning)
     .toBe('none')
@@ -50,7 +50,7 @@ test('each chat keeps its own level, and a new one starts at the last chosen', a
   await pressed(group, 'Off')
   await group.selectOption({ label: 'On' })
   await send(page, 'second')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   expect(flm.last.think).toBe(true)
 
   await openConversation(page, 'first')
@@ -89,15 +89,15 @@ test('a remote model offers the common levels, and says when one isn’t taken',
   await expect(group.locator('option')).toHaveText(['Off', 'Default', 'Low', 'Medium', 'High'])
   await group.selectOption({ label: 'High' })
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from far away')
-  await expect(lastReply(page).locator('.msg-stats')).toContainText('reasoning High')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from far away')
+  await expect(statsOf(lastReply(page))).toContainText('reasoning High')
 
   // it refuses none: the reply comes without a level, and the stats say why
   group = await levels(page)
   await group.selectOption({ label: 'Off' })
   await send(page, 'again')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from far away')
-  await expect(lastReply(page).locator('.msg-stats')).toContainText(
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from far away')
+  await expect(statsOf(lastReply(page))).toContainText(
     'Off isn’t taken by this model: sent without a level',
   )
 })

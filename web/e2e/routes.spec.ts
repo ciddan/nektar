@@ -1,8 +1,8 @@
+import { lastReply, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   savedConversations,
   seedConversations,
@@ -14,7 +14,7 @@ import { repliesSaved } from './saved'
 /** The page shows a new chat: no messages, and its title. */
 async function expectNewChat(page: import('@playwright/test').Page) {
   await expect(page.locator('.app')).toHaveAttribute('data-chat', 'off')
-  await expect(page.locator('.msg-asst')).toHaveCount(0)
+  await expect(repliesIn(page)).toHaveCount(0)
 }
 
 test('a chat keeps its address, and a refresh opens it again', async ({ page, app }) => {
@@ -29,7 +29,7 @@ test('a chat keeps its address, and a refresh opens it again', async ({ page, ap
 
   await repliesSaved(app, 'remember this one')
   await page.reload()
-  await expect(page.locator('.msg-user')).toContainText('remember this one')
+  await expect(questionsIn(page)).toContainText('remember this one')
   await expect(lastReply(page)).toContainText('Hello there!')
   await expect(page).toHaveURL(new RegExp(`#chat/${saved!.id}$`))
 })

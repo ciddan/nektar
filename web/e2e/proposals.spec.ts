@@ -1,8 +1,9 @@
 // Proposals: the model proposes changes to the user's documents, and new ones, with the skill
 // that describes their type. Nothing changes until the user approves one, as it is or as they
 // edit it; they may reject it instead. A skill only the user chooses isn't offered to the model.
+import { answerOf, lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { TEXT_MODEL, chooseModel, lastReply, openWork, send, storeRequest } from './helpers'
+import { TEXT_MODEL, chooseModel, openWork, send, storeRequest } from './helpers'
 import { repliesSaved } from './saved'
 
 const RECIPES = {
@@ -30,7 +31,7 @@ test('a proposal changes nothing until it is approved', async ({ page, app, flm 
   await page.goto(app)
   await send(page, 'My quiche serves four')
   const reply = lastReply(page)
-  await expect(reply.locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(reply)).toHaveText('Hello there!')
 
   const card = reply.getByRole('article', { name: 'Proposal: recipe Quiche' })
   await expect(card).toContainText('New recipe Quiche')
@@ -113,7 +114,7 @@ test('a skill only the user chooses is offered to the model only when they choos
   await storeRequest(app, '/skills/recipes', 'PUT', { ...RECIPES, manual: true })
   await page.goto(app)
   await send(page, 'Hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   const offered = JSON.stringify(flm.last.tools ?? [])
   expect(offered).not.toContain('Recipes')
   expect(offered).not.toContain('propose_document')

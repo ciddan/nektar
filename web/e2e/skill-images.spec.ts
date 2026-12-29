@@ -5,12 +5,21 @@
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { Duplex } from 'node:stream'
+import {
+  answerOf,
+  chatNamed,
+  chatRowsIn,
+  lastReply,
+  questionsIn,
+  repliesIn,
+  statsOf,
+  stepResults,
+} from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   VISION_MODEL,
   chooseModel,
-  lastReply,
   openWork,
   openConversation,
   seedConversations,
@@ -223,13 +232,13 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   }
   await page.goto(app)
   await send(page, 'a fox, please')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
 
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText(
     'Made a picture with portrait.json from Portraits',
   )
-  await expect(step.locator('summary small')).toHaveText(/^\d+(\.\d)? s$/)
+  await expect(stepResults(step)).toHaveText(/^\d+(\.\d)? s$/)
   // ComfyUI shares the GPU side by side: the step says the model waited for it
   await expect(step.locator('.waited')).toHaveText('waited')
   await openWork(lastReply(page))
@@ -282,7 +291,7 @@ test('Escape that closes the reply’s picture leaves the reply going', async ({
   // the reply after the picture is held, still going while the picture is shown large
   flm.hold()
   await send(page, 'a slow fox, please')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
 
   const lightbox = page.locator('dialog.lightbox')
   await lastReply(page).locator('.outpic').click()
@@ -311,11 +320,11 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
 
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
-  await expect(step.locator('summary small')).toHaveText('queued')
+  await expect(stepResults(step)).toHaveText('queued')
   await expect(page.locator('header.top')).toContainText('Making a picture')
   // as ComfyUI's websocket tells: the node by its title, its steps, and a bar of them
   comfy.progress = true
-  await expect(step.locator('summary small')).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
+  await expect(stepResults(step)).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
   await expect(step.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '3')
   // and the newest preview of the picture, while the step is closed: ComfyUI's, as the workflow
   // has no KJNodes node to send its own
@@ -328,7 +337,7 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   expect(was).toMatch(/^~[\d.,]+ tok\/s$/)
   // (over a second, as the step counts them)
   const seconds = async () =>
-    Number(/(\d+) s$/.exec((await step.locator('summary small').textContent()) ?? '')?.[1])
+    Number(/(\d+) s$/.exec((await stepResults(step).textContent()) ?? '')?.[1])
   const since = await seconds()
   await expect.poll(seconds).toBeGreaterThanOrEqual(since + 2)
   await expect(speed).toHaveText(was ?? '')
@@ -341,8 +350,8 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   expect(box?.height).toBeLessThanOrEqual((dot?.height ?? 0) + 1)
   if (wide) await page.setViewportSize(wide)
   // the time goes on while ComfyUI says nothing, as while it decodes and saves
-  const before = await step.locator('summary small').textContent()
-  await expect(step.locator('summary small')).not.toHaveText(before ?? '', { timeout: 3000 })
+  const before = await stepResults(step).textContent()
+  await expect(stepResults(step)).not.toHaveText(before ?? '', { timeout: 3000 })
   await page.getByRole('button', { name: 'Stop' }).click()
 
   await expect(step.locator('summary')).toContainText('Stopped making a picture')
@@ -369,28 +378,28 @@ test('a picture made in the background lets the chat go on, then lands with Nekt
   await page.goto(app)
   await send(page, 'a fox, please')
   // the reply is written, the picture still being made
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   const step = page.locator('.img').first()
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   await expect(step.locator('summary')).toContainText('in the background')
   const making = page.locator('.jobs')
   await expect(making).toContainText(/1 picture in the making · \d+ s/)
   const sidebar = page.getByTitle('Conversations')
-  const row = page.locator('.navsession', { hasText: 'a fox, please' })
+  const row = chatNamed(page, 'a fox, please')
   await sidebar.click()
   await expect(row.locator('.nav-making')).toBeVisible()
   await sidebar.click()
   // its job keeps the step up to date: the node, its steps, and the newest preview
   comfy.progress = true
-  await expect(step.locator('summary small')).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
+  await expect(stepResults(step)).toHaveText(/^Positive · step 3 of 20 · \d+ s$/)
   await expect(step.getByRole('img', { name: 'Preview so far' })).toBeVisible()
 
   // meanwhile the chat goes on, and then the user goes to a new chat
   flm.skillCall = null
   flm.imageCall = null
   await send(page, 'a name for it?')
-  await expect(page.locator('.msg-asst')).toHaveCount(2)
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(repliesIn(page)).toHaveCount(2)
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await sidebar.click()
   await page.getByRole('button', { name: 'New chat' }).click()
   if (!(await row.isVisible())) await sidebar.click()
@@ -405,8 +414,8 @@ test('a picture made in the background lets the chat go on, then lands with Nekt
   const note = page.getByRole('note')
   await expect(note).toContainText(/The picture is done · asked for at \d/)
   await expect(note.locator('img')).toHaveCount(1)
-  await expect(page.locator('.msg-asst')).toHaveCount(3)
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(repliesIn(page)).toHaveCount(3)
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
   await expect(step.locator('summary')).not.toContainText('in the background')
   await expect(step.locator('.waited')).toHaveCount(0)
@@ -429,16 +438,16 @@ test('a picture made in the background has its own Stop', async ({ page, app, fl
   flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
   await page.goto(app)
   await send(page, 'a fox, please')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
   const step = lastReply(page).locator('.img')
-  await expect(step.locator('summary small')).toHaveText('queued')
+  await expect(stepResults(step)).toHaveText('queued')
   // the reply is written: the composer's Stop is gone, the step has its own
   await step.getByRole('button', { name: 'Stop this picture' }).click()
   await expect(step.locator('summary')).toContainText('Stopped making a picture')
   await expect.poll(() => comfy.deleted).toEqual([{ delete: ['job-1'] }])
   // with a note that says so, and no look
   await expect(page.getByRole('note')).toContainText('You stopped the picture')
-  await expect(page.locator('.msg-asst')).toHaveCount(1)
+  await expect(repliesIn(page)).toHaveCount(1)
   comfy.close()
 })
 
@@ -464,9 +473,9 @@ test('a message queued in another chat makes its picture there, and the page sho
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   await page.getByTitle('Conversations').click()
-  await page.locator('.navsession', { hasText: 'An older chat' }).click()
+  await chatNamed(page, 'An older chat').click()
   await page.getByTitle('Conversations').click()
   await send(page, 'a fox, please')
   await expect(page.locator('.queued__turn')).toHaveCount(1)
@@ -475,11 +484,11 @@ test('a message queued in another chat makes its picture there, and the page sho
   flm.thinkBeforeTools = 'A portrait then.'
   flm.release()
 
-  await expect(page.locator('.msg-user')).toHaveCount(2)
+  await expect(questionsIn(page)).toHaveCount(2)
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expect(statsOf(lastReply(page))).toBeVisible()
   comfy.close()
 })
 
@@ -495,7 +504,7 @@ test('a picture queued in a new chat, sent while another is shown, is all there 
   await page.goto(app)
   flm.hold()
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toContainText('xxx')
+  await expect(answerOf(lastReply(page))).toContainText('xxx')
   // a new chat, where the picture waits its turn
   await page.keyboard.press('Control+Shift+O')
   await send(page, 'a fox, please')
@@ -505,20 +514,20 @@ test('a picture queued in a new chat, sent while another is shown, is all there 
   // back to the chat being answered, which ends there; the picture's turn begins meanwhile
   const sidebar = page.getByTitle('Conversations')
   await sidebar.click()
-  await page.locator('.navsession', { hasText: 'a slow one' }).click()
-  if (await page.locator('.navsession').first().isVisible()) await sidebar.click()
+  await chatNamed(page, 'a slow one').click()
+  if (await chatRowsIn(page).first().isVisible()) await sidebar.click()
   flm.release()
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(statsOf(lastReply(page))).toBeVisible()
   await expect.poll(() => comfy.prompts.length).toBe(1)
 
   await sidebar.click()
-  await page.locator('.navsession', { hasText: 'a fox, please' }).click()
-  if (await page.locator('.navsession').first().isVisible()) await sidebar.click()
+  await chatNamed(page, 'a fox, please').click()
+  if (await chatRowsIn(page).first().isVisible()) await sidebar.click()
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   comfy.hold = false
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expect(statsOf(lastReply(page))).toBeVisible()
   comfy.close()
 })

@@ -2,6 +2,7 @@
 // tab switcher, and the quick-open box from Ctrl+Shift+P or Ctrl+K, to go to a chat by typing.
 // Which chats were viewed is kept with the settings, so the order survives a reload.
 import type { Page } from '@playwright/test'
+import { chatNamed, chatRowsIn } from './chat'
 import { expect, test } from './fixtures'
 import { seedConversations, storeRequest } from './helpers'
 
@@ -143,7 +144,7 @@ test('the order survives a reload, and binned chats leave it', async ({ page, ap
 
   // Delete in Alpha's menu puts it in the bin: it leaves the recent chats at once
   await page.getByTitle('Conversations').click()
-  const row = page.locator('.navsession', { hasText: 'Alpha' })
+  const row = chatNamed(page, 'Alpha')
   await expect(async () => {
     await row.hover()
     await row.getByRole('button', { name: 'More actions for Alpha' }).click({ timeout: 1000 })
@@ -233,7 +234,7 @@ test('the box hands words it finds in no title to the sidebar’s search', async
   const search = page.getByPlaceholder('Search conversations')
   await expect(search).toHaveValue('From Beta')
   await expect(search).toBeFocused()
-  await expect(page.locator('.navsession')).toHaveText([/Beta/])
+  await expect(chatRowsIn(page)).toHaveText([/Beta/])
 })
 
 test('while the sidebar shows a search, the switcher still offers every recent chat', async ({
@@ -244,7 +245,7 @@ test('while the sidebar shows a search, the switcher still offers every recent c
   await viewInTurn(page, app)
   await page.getByTitle('Conversations').click()
   await page.getByPlaceholder('Search conversations').fill('Alpha')
-  await expect(page.locator('.navsession')).toHaveText([/Alpha/])
+  await expect(chatRowsIn(page)).toHaveText([/Alpha/])
 
   await page.locator('.composer textarea').focus()
   await ctrlTab(page)

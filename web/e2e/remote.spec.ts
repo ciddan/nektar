@@ -2,8 +2,9 @@
 // ones here, and chats with them.
 import { readFileSync } from 'node:fs'
 import { FAKE_OPENAI_KEY } from './backend'
+import { answerOf, lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
-import { lastReply, send } from './helpers'
+import { send } from './helpers'
 
 test('a remote API set up in Settings answers in the chat', async ({
   page,
@@ -51,8 +52,8 @@ test('a remote API set up in Settings answers in the chat', async ({
   await menu.locator('.menu__item', { hasText: 'Gpt-Fake' }).click()
 
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from far away')
-  await expect(lastReply(page).locator('.msg-stats')).toContainText('20 prompt tokens')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from far away')
+  await expect(statsOf(lastReply(page))).toContainText('20 prompt tokens')
   expect(flm.requests).toHaveLength(0)
   // its context is the meter's
   await expect(page.getByRole('button', { name: /^Context in use/ })).toContainText('/ 32.8k')
@@ -75,5 +76,5 @@ test('a model that refuses the temperature answers without it', async ({
   await page.getByRole('button', { name: 'Choose a model' }).click()
   await page.locator('.menu.open .menu__item', { hasText: 'Reasoner-Fake' }).click()
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from far away')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from far away')
 })

@@ -2,11 +2,11 @@
 // the order they're dragged into, that go inside one another, and that take the projects inside
 // them with them when deleted, their chats going to the bin.
 import type { Locator, Page } from '@playwright/test'
+import { chatNamed, chatRowsIn, lastReply } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   savedBin,
   savedConversations,
   seedConversations,
@@ -57,7 +57,7 @@ async function seed(app: string) {
 }
 
 const list = (page: Page) => page.getByRole('complementary', { name: 'Conversations' })
-const chatRow = (page: Page, title: string) => list(page).locator('.navsession', { hasText: title })
+const chatRow = (page: Page, title: string) => chatNamed(list(page), title)
 const projectRow = (page: Page, name: string) => list(page).locator('.proj', { hasText: name })
 /** what's shown under a project, when it's open */
 const under = (page: Page, name: string) =>
@@ -69,7 +69,7 @@ const projectsInside = (page: Page, name: string) =>
   under(page, name)
     .locator(':scope > .proj .proj__name')
     .evaluateAll((all) => all.map((n) => n.textContent?.trim()))
-const looseChats = (page: Page) => list(page).locator('.navloose .navsession')
+const looseChats = (page: Page) => chatRowsIn(list(page).locator('.navloose'))
 
 /** The titles of the chats in a part of the list, sorted, but for the open chat that has nothing
  * in it yet. Chats sort by when they were last saved, which seeding makes much the same. */
@@ -272,7 +272,7 @@ test('the Projects and Chats sections fold to their headings, and stay folded', 
   await expect(projectsFold).toHaveText('Projects 1')
   await expect(projectRow(page, 'Garden')).toHaveCount(0)
   // the count is of the rows the section shows unfolded, the open page's new chat among them
-  const loose = await list(page).locator('.navloose .navsession').count()
+  const loose = await chatRowsIn(list(page).locator('.navloose')).count()
   await chatsFold.click()
   await expect(chatsFold).toHaveText(`Chats ${loose}`)
   await expect(chatRow(page, 'Alpha')).toHaveCount(0)

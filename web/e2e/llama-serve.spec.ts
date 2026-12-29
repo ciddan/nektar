@@ -2,9 +2,10 @@
 // again when a model is added, and set up in Settings' llama.cpp card.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { answerOf, lastReply } from './chat'
 import { expect, test } from './fixtures'
 import { addDraft, ggufFolder } from './gguf'
-import { lastReply, send } from './helpers'
+import { send } from './helpers'
 
 test('a model added is given to the llama-server Nektar runs, and answers', async ({
   page,
@@ -28,7 +29,7 @@ test('a model added is given to the llama-server Nektar runs, and answers', asyn
   const row = page.locator('.llama .model-row', { hasText: 'tiny-coder' })
   await row.getByRole('button', { name: /^Use / }).click()
   await send(page, 'hello')
-  await expect(lastReply(page).locator('.md')).toHaveText('Hello from llama')
+  await expect(answerOf(lastReply(page))).toHaveText('Hello from llama')
 })
 
 test('a model that fails to load says why, as the router’s log does, and where the log is', async ({

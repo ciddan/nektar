@@ -1,14 +1,8 @@
 // Editing a message's text in place: a question saved, or sent again as a new branch beside the
 // old one; a reply saved.
+import { answerOf, chatNamed, lastReply, questionTurns, questionsIn } from './chat'
 import { expect, test } from './fixtures'
-import {
-  TEXT_MODEL,
-  chooseModel,
-  lastReply,
-  openConversation,
-  savedLine,
-  seedLine,
-} from './helpers'
+import { TEXT_MODEL, chooseModel, openConversation, savedLine, seedLine } from './helpers'
 
 test('a question is edited in place, Escape keeps it as it was, and nothing is sent', async ({
   page,
@@ -18,7 +12,7 @@ test('a question is edited in place, Escape keeps it as it was, and nothing is s
   await seedLine(app)
   await page.goto(app)
   await openConversation(page, 'Line')
-  const question = page.locator('.turn-user').nth(1)
+  const question = questionTurns(page).nth(1)
   await question.hover()
   await question.getByTitle('Edit the message').click()
   const box = page.getByRole('textbox', { name: 'Edit the message' })
@@ -27,13 +21,13 @@ test('a question is edited in place, Escape keeps it as it was, and nothing is s
   await box.fill('Something else')
   await box.press('Escape')
   await expect(box).toHaveCount(0)
-  await expect(question.locator('.msg-user')).toHaveText('Another')
+  await expect(questionsIn(question)).toHaveText('Another')
 
   await question.hover()
   await question.getByTitle('Edit the message').click()
   await box.fill('Another one, please')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(question.locator('.msg-user')).toHaveText('Another one, please')
+  await expect(questionsIn(question)).toHaveText('Another one, please')
   await expect(question.getByText('edited', { exact: true })).toBeVisible()
   await expect
     .poll(async () => (await savedLine(app)).messages.find((m) => m.id === 'q2'))
@@ -44,8 +38,8 @@ test('a question is edited in place, Escape keeps it as it was, and nothing is s
 
   await page.reload()
   await openConversation(page, 'Line')
-  await expect(page.locator('.msg-user').nth(1)).toHaveText('Another one, please')
-  await expect(page.locator('.turn-user').nth(1).getByText('edited')).toBeVisible()
+  await expect(questionsIn(page).nth(1)).toHaveText('Another one, please')
+  await expect(questionTurns(page).nth(1).getByText('edited')).toBeVisible()
 })
 
 test('a reply is edited in place, with Ctrl+Enter', async ({ page, app }) => {
@@ -75,7 +69,7 @@ test('"Save and send" makes a new branch beside the question, and the old one st
   await seedLine(app)
   await page.goto(app)
   await openConversation(page, 'Line')
-  const question = page.locator('.turn-user').nth(1)
+  const question = questionTurns(page).nth(1)
   await question.hover()
   await question.getByTitle('Edit the message').click()
   const box = page.getByRole('textbox', { name: 'Edit the message' })
@@ -89,8 +83,8 @@ test('"Save and send" makes a new branch beside the question, and the old one st
     ['assistant', 'A robin.'],
     ['user', 'Name a fish'],
   ])
-  await expect(lastReply(page).locator('.md')).toContainText('Hello there')
-  await expect(page.locator('.msg-user').nth(1)).toHaveText('Name a fish')
+  await expect(answerOf(lastReply(page))).toContainText('Hello there')
+  await expect(questionsIn(page).nth(1)).toHaveText('Name a fish')
   const versions = page.locator('.msg-user__actions .branch-switch')
   await expect(versions).toHaveText('2/2')
 
@@ -108,7 +102,7 @@ test('"Save and send" makes a new branch beside the question, and the old one st
 
   // the old question, with its reply
   await versions.getByTitle('Previous version').click()
-  await expect(page.locator('.msg-user').nth(1)).toHaveText('Another')
+  await expect(questionsIn(page).nth(1)).toHaveText('Another')
   await expect(lastReply(page)).toContainText('A wren.')
 })
 
@@ -120,14 +114,14 @@ test('editing a message a later summary covers says the model is sent the summar
   await page.goto(app)
   await openConversation(page, 'Line')
   // the first question: the summary on the first answer stands in for it
-  const first = page.locator('.turn-user').first()
+  const first = questionTurns(page).first()
   await first.hover()
   await first.getByTitle('Edit the message').click()
   await expect(page.getByText('A later summary stands in for this message')).toBeVisible()
   await page.getByRole('button', { name: 'Cancel' }).click()
 
   // the second question comes after the summary: it is sent
-  const second = page.locator('.turn-user').nth(1)
+  const second = questionTurns(page).nth(1)
   await second.hover()
   await second.getByTitle('Edit the message').click()
   await expect(page.getByRole('textbox', { name: 'Edit the message' })).toBeVisible()
@@ -144,8 +138,8 @@ test.describe('on a touchscreen', () => {
     await seedLine(app)
     await page.goto(app)
     await page.getByTitle('Conversations').click()
-    await page.locator('.navsession', { hasText: 'Line' }).click()
-    const question = page.locator('.turn-user').nth(1)
+    await chatNamed(page, 'Line').click()
+    const question = questionTurns(page).nth(1)
     const edit = question.getByTitle('Edit the message')
     await expect(question.locator('.on-hover')).toHaveCSS('opacity', '1')
     await edit.click()

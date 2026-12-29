@@ -2,8 +2,9 @@
 // thumbnails the server keeps with the chat, one shown larger on a click with links to its page
 // and to the picture; and Settings' image engines, results and safe search. The search itself,
 // and the thumbnails fetched, are the server's tests': no test here reaches another site.
+import { lastReply } from './chat'
 import { expect, test } from './fixtures'
-import { lastReply, openConversation, png, seedConversations } from './helpers'
+import { openConversation, png, seedConversations } from './helpers'
 import { settingsSaved } from './saved'
 
 /** Keeps a picture in the store, as a thumbnail the server fetched: its hash. */

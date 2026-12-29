@@ -3,11 +3,11 @@
 // the chat's end and doesn't start a branch beside it. What the user was doing on the page stays
 // as it was: a message half written, a question being changed, the place they read at.
 import type { BrowserContext, Page } from '@playwright/test'
+import { lastReply } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
   chooseModel,
-  lastReply,
   openConversation,
   savedLine,
   seedConversations,
