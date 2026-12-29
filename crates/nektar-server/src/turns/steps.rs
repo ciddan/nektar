@@ -1,5 +1,6 @@
 //! The steps of a reply: what the model did on the way to its answer, each kept on the reply
-//! (`steps`) as the page shows it. The page's side of them is `Step` in `convs.svelte.ts`.
+//! (`steps`) as the page shows it. The page's side of them is `Step` in
+//! `web/src/lib/server-types.ts`, made from these.
 //!
 //! A step is written here as it is made and as it goes on, and one kept on a saved reply is read
 //! back through the same types ([`Step::read`], in read.rs): a reply saved by an older Nektar may

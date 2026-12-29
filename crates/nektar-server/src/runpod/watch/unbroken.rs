@@ -77,10 +77,7 @@ impl Panics {
 
     /// What the log is to say of a `panic`, given what it carried; none when it has said it.
     fn line(&mut self, panic: &(dyn Any + Send)) -> Option<String> {
-        let text = panic.downcast_ref::<String>().map(String::as_str);
-        let said = text
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("it didn't say why");
+        let said = crate::launch::said(panic);
         let new = self.0.insert(said.to_owned());
         new.then(|| format!("a step of tending the pods panicked: {said}"))
     }

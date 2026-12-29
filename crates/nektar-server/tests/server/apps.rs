@@ -186,6 +186,40 @@ async fn an_app_stops_a_run_comfyui_still_has_queued() {
 }
 
 #[tokio::test]
+async fn an_app_stops_a_run_it_follows() {
+    let (nektar, comfy) = nektar_with_workflow_of(small_workflow()).await;
+    let auth = bearer(&nektar, "Loom", &["portraits"]).await;
+    let me = [("Authorization", auth.as_str())];
+    {
+        // it runs for as long as it is let to, and says how far it is
+        let mut state = comfy.state.lock().unwrap();
+        (state.hold, state.progress) = (true, true);
+    }
+    let asked = json!({"skill": "Portraits", "file": "portrait.json"});
+    let started = call(&nektar, "POST", "/apps/runs", Some(asked), &me).await;
+    let run = format!("/apps/runs/{}", started.json()["run"].as_str().unwrap());
+    let reading = reqwest::Client::new()
+        .get(format!("{}{run}/events", nektar.server.url()))
+        .header(me[0].0, me[0].1);
+    let mut events = in_time("the run's events", reading.send()).await.unwrap();
+    let mut told = String::new();
+    let running = async {
+        while !told.contains("[3,20]") {
+            let more = events.chunk().await.unwrap().expect("the run goes on");
+            told.push_str(&String::from_utf8_lossy(&more));
+        }
+    };
+    in_time("3 of its 20 steps are done", running).await;
+
+    let stopped = call(&nektar, "POST", &format!("{run}/stop"), None, &me).await;
+    assert_eq!(stopped.status, 204);
+    let rest = in_time("the events end", events.text()).await.unwrap();
+    assert!(rest.contains(r#"{"state":"stopped"}"#), "{rest}");
+    let state = comfy.state.lock().unwrap();
+    assert_eq!(state.deleted, [json!({"delete": ["job-1"]})]);
+}
+
+#[tokio::test]
 async fn an_app_s_key_is_asked_for_by_apps_always_and_by_the_api_from_elsewhere() {
     let nektar = nektar_with(Options {
         allowed_hosts: vec!["nektar.example.dev".to_owned()],
