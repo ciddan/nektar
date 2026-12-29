@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::ipc::Response;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 /// The largest file the page can take. A chat request can't be larger anyway.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -94,10 +94,13 @@ pub fn dropped(window: &WebviewWindow, offered: &Offered, paths: Vec<PathBuf>) {
     }
 }
 
-/// The page takes an offered file's contents.
+/// The page takes an offered file's contents: read apart from the main thread, which a command
+/// that isn't async runs on and the window waits for.
 #[tauri::command]
-pub fn take_file(id: u64, offered: State<'_, Offered>) -> Result<Response, String> {
-    offered.take(id).map(Response::new)
+pub async fn take_file(id: u64, app: AppHandle) -> Result<Response, String> {
+    let read = move || app.state::<Offered>().take(id);
+    let contents = tauri::async_runtime::spawn_blocking(read).await;
+    contents.map_err(|e| e.to_string())?.map(Response::new)
 }
 
 /// The page found files' addresses on the clipboard as the user pasted: the files are offered.
