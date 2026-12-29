@@ -538,6 +538,18 @@ fn calls(tool: &str, tried: &Tried) -> Vec<String> {
     all
 }
 
+/// `text` with `by` for what stands between each `before` and the first of `after` then.
+fn between(text: &mut String, before: &str, after: &[&str], by: &str) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(before) {
+        let at = from + at + before.len();
+        let found = after.iter().filter_map(|after| text[at..].find(after));
+        let end = found.min().unwrap();
+        text.replace_range(at..at + end, by);
+        from = at;
+    }
+}
+
 /// `text` without what differs from one run of the test to the next: the ports of the stand-ins,
 /// the test's folder, long ids, and times.
 fn steady(text: &str, dir: &str) -> String {
@@ -549,6 +561,10 @@ fn steady(text: &str, dir: &str) -> String {
         let end = text[at..].find("error:").unwrap();
         text.replace_range(at..at + end, "");
     }
+    // what a rented pod has cost and how long its cap leaves it: a cent more and a tenth of an
+    // hour less within seconds of its start, so on a slow machine within the test
+    between(&mut text, "It cost $", &[" so far"], "(cost)");
+    between(&mut text, "it ends in ", &[" minute", " hour"], "(time)");
     let mut rest = &*text;
     while let Some(first) = rest.chars().next() {
         let hex = rest.find(|c: char| !c.is_ascii_hexdigit() || c.is_uppercase());

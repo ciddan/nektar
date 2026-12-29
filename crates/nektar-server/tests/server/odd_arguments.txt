@@ -1894,7 +1894,7 @@ null
   as {"node":"SaveImage"}
 ==== training_status
 (nothing)
-  told: "The pod is ready: a NVIDIA RTX PRO 6000 Blackwell Server Edition at $2.69 an hour. It cost $0.00 so far, of at most $20. At that cap it ends in 7.4 hours. How long the trainings take isn't known yet. AI Toolkit's page on the pod is http://127.0.0.1:(port)/v2/proxy/fakepod1 and its password is (id).\nNot over, in their turn:\n- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it."
+  told: "The pod is ready: a NVIDIA RTX PRO 6000 Blackwell Server Edition at $2.69 an hour. It cost $(cost) so far, of at most $20. At that cap it ends in (time) hours. How long the trainings take isn't known yet. AI Toolkit's page on the pod is http://127.0.0.1:(port)/v2/proxy/fakepod1 and its password is (id).\nNot over, in their turn:\n- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it."
   step: {"kind":"training","action":"status","jobs":[],"overrides":{},"state":"ok"}
 null
   as (nothing)
