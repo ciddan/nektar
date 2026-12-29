@@ -22,6 +22,7 @@ mod commands;
 mod config_only;
 mod disk_use;
 mod downloads;
+mod ecosystems;
 mod fetch;
 pub(crate) mod fetch_cache;
 mod fetch_proxy;

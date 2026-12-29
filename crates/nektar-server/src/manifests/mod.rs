@@ -25,6 +25,7 @@ pub use self::yaml::read as read_yaml;
 
 use std::path::{Component, Path, PathBuf};
 
+pub use crate::ecosystems::Language;
 use crate::fetch::{Installer, Registries};
 
 /// The most of a manifest or lockfile that is read, in bytes.
@@ -96,24 +97,24 @@ pub enum Lock {
     Dropped { name: String, why: String },
 }
 
-/// What the language of a set of packages is: each its own set, in its own folder of the
-/// sandbox's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Language {
-    /// `/work/node_modules`
-    Node,
-    /// `/work/deno`
-    Deno,
-    /// `/work/python-packages`
-    Python,
-}
-
-impl Language {
-    pub fn of(installer: Installer) -> Self {
-        match installer {
-            Installer::Deno => Language::Deno,
-            Installer::Uv => Language::Python,
-            _ => Language::Node,
+impl Lock {
+    /// The lockfile `name`, `checked`: its text, which goes among the project's `files` as it
+    /// is, or why it is left out. What is checked of it, and when a project has none, is each
+    /// format's.
+    fn settle(
+        name: &str,
+        checked: Result<String, String>,
+        files: &mut Vec<(String, String)>,
+    ) -> Lock {
+        match checked {
+            Ok(text) => {
+                files.push((name.to_owned(), text));
+                Lock::Kept(name.to_owned())
+            }
+            Err(why) => Lock::Dropped {
+                name: name.to_owned(),
+                why,
+            },
         }
     }
 }
@@ -148,7 +149,7 @@ impl Rebuilt {
     }
 
     pub fn language(&self) -> Language {
-        Language::of(self.installer)
+        self.installer.language()
     }
 
     /// Each package asked for once, as it was first: one may be in two lists, or on two lines.

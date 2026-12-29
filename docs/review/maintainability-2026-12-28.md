@@ -1029,6 +1029,16 @@ Factoring · medium · M, piecemeal · a sub-reviewer's reading, not re-read
 **Change.** A descriptor for each ecosystem, from which those tables derive, and exhaustive
 matches.
 
+**Partly done on `server-components`.** `src/ecosystems.rs` has the languages and the package
+managers, with one table each: a language's name, title, folder, place in the sandbox and manifests,
+and a package manager's name, language and caches. The step, the tool's list of languages, the
+search for a manifest in a folder and the sets on disk come from them, and the three wildcard arms
+are gone: a new package manager has to say its language. Keeping or dropping a lock is written once
+(`Lock::settle`); what is checked first is still each format's, as the rules do differ. Still
+standing: the registries each reaches (`Registries::environment`, `src/fetch_proxy.rs`), the names a
+model may give a language, and the sandbox's own scripts are lists of their own; and the policy on a
+lockfile's version is as it was, bun's included.
+
 ### E14. Errors are strings, and callers classify them by text
 
 Brittleness · low-medium · S each, piecemeal · confirmed for the sandbox and RunPod; the others

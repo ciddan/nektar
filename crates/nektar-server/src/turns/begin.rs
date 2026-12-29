@@ -335,7 +335,7 @@ async fn sandbox_for(
             .await
             .unwrap_or_default()
             .into_iter()
-            .map(|language| crate::packages::language_name(language).to_owned())
+            .map(|language| language.ecosystem().name.to_owned())
             .collect()
     };
     Some(tools::Sandboxed {

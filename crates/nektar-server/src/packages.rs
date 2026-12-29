@@ -25,25 +25,17 @@ const INSTALLING: &str = ".installing-";
 /// How deep node_modules folders within each other are counted.
 const NODE_DEPTH: usize = 12;
 
-/// A language's set: its folder's name in the conversation's, and where the sandbox has it.
-pub fn set_of(language: Language) -> (&'static str, &'static str) {
+/// What a run of `language`'s code is told of the `registries` its packages came from.
+fn run_env(language: Language, registries: &Registries) -> Vec<(&'static str, String)> {
     match language {
-        Language::Node => ("node_modules", "/work/node_modules"),
-        Language::Deno => ("deno", "/work/deno"),
-        Language::Python => ("python", "/work/python-packages"),
+        Language::Node | Language::Python => Vec::new(),
+        // it keeps its cache by their names
+        Language::Deno => vec![
+            ("NPM_CONFIG_REGISTRY", registries.npm.clone()),
+            ("JSR_URL", registries.jsr.clone()),
+        ],
     }
 }
-
-/// A language as the step and the tool name it.
-pub fn language_name(language: Language) -> &'static str {
-    match language {
-        Language::Node => "node",
-        Language::Deno => "deno",
-        Language::Python => "python",
-    }
-}
-
-const LANGUAGES: [Language; 3] = [Language::Node, Language::Deno, Language::Python];
 
 /// The sets a run is given: the conversation's folder, which the sandbox has whole and read-only
 /// at `/work/.packages`, so a set installed while its container runs shows in it (a set is
@@ -114,9 +106,9 @@ impl Packages {
         let Some(folder) = self.folders.of(conversation) else {
             return Vec::new();
         };
-        LANGUAGES
+        Language::ALL
             .into_iter()
-            .filter(|&l| real_dir(&folder.join(set_of(l).0)))
+            .filter(|l| real_dir(&folder.join(l.ecosystem().folder)))
             .collect()
     }
 
@@ -130,12 +122,7 @@ impl Packages {
             env: Vec::new(),
         };
         for language in self.languages(conversation) {
-            if language == Language::Deno {
-                mounts.env = vec![
-                    ("NPM_CONFIG_REGISTRY", self.registries.npm.clone()),
-                    ("JSR_URL", self.registries.jsr.clone()),
-                ];
-            }
+            mounts.env.extend(run_env(language, &self.registries));
         }
         mounts
     }
@@ -181,7 +168,7 @@ impl Packages {
             .folders
             .of(conversation)
             .ok_or("The conversation can't keep packages.".to_owned())?;
-        let name = set_of(rebuilt.language()).0;
+        let name = rebuilt.language().ecosystem().folder;
         let staging = Staging::new(&folder, INSTALLING, name);
         let (project, out) = (staging.0.join("project"), staging.0.join("out"));
         {
@@ -223,15 +210,15 @@ impl Packages {
         }
         let blocked = fetched.blocked;
 
-        let (installer, asked) = (rebuilt.installer, rebuilt.asked.clone());
+        let (language, asked) = (rebuilt.language(), rebuilt.asked.clone());
         let target = folder.join(name);
-        let from = out.join(installer.result());
+        let from = out.join(name);
         tokio::task::spawn_blocking(move || {
             checked_set(&from)?;
-            let (count, versions) = match installer {
-                Installer::Deno => deno_versions(&out, &asked),
-                Installer::Uv => python_versions(&from, &asked),
-                _ => node_versions(&from, &asked),
+            let (count, versions) = match language {
+                Language::Node => node_versions(&from, &asked),
+                Language::Deno => deno_versions(&out, &asked),
+                Language::Python => python_versions(&from, &asked),
             };
             let size = folder_size(&from);
             if target.exists() {
@@ -272,7 +259,9 @@ impl ChatStore for Packages {
         if languages.is_empty() {
             return Ok(());
         }
-        let names = languages.into_iter().map(|language| set_of(language).0);
+        let names = languages
+            .into_iter()
+            .map(|language| language.ecosystem().folder);
         give(&target, INSTALLING, names, |name, to| {
             let from = source.join(name);
             link_set(&from, &from, to)
@@ -543,9 +532,13 @@ mod tests {
     };
 
     fn packages(root: &Path) -> Packages {
+        packages_with(root, None)
+    }
+
+    fn packages_with(root: &Path, podman: Option<PathBuf>) -> Packages {
         let registries = Registries::default();
         let fetcher = Fetcher::new(
-            None,
+            podman,
             "nektar-sandbox=test".into(),
             root.join("cache"),
             registries.clone(),
@@ -724,6 +717,42 @@ mod tests {
         assert!(!from.exists());
         assert!(packages.languages("../b").is_empty());
         assert_eq!(packages.mounts("../b"), Mounts::default());
+    }
+
+    /// Deno's part played by the podman: its set is its cache, counted by the lockfile beside it.
+    #[tokio::test]
+    async fn deno_s_set_is_counted_by_its_lockfile_and_a_run_is_told_its_registries() {
+        let dir = tempfile::tempdir().unwrap();
+        let podman = dir.path().join("podman");
+        let lock = r#"{"version": "5", "specifiers": {"jsr:@std/path@1": "1.1.6"},
+                       "jsr": {"@std/path@1.1.6": {}}, "npm": {"chalk@5.6.2": {}}}"#;
+        crate::commands::testing::script(
+            &podman,
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = run ] || exit 0\n\
+                 out=$(echo \" $* \" | sed 's|.* \\([^ ]*\\):/fetch/out:.*|\\1|')\n\
+                 mkdir \"$out/deno\" && echo hi > \"$out/deno/a\"\n\
+                 cat > \"$out/deno.lock\" <<'EOF'\n{lock}\nEOF\n"
+            ),
+        );
+        let packages = packages_with(dir.path(), Some(podman));
+        let asked = ["jsr:@std/path@^1".to_owned()];
+        let rebuilt = crate::manifests::from_packages(Language::Deno, &asked).unwrap();
+        let installed = packages.install("a", &rebuilt, ROOM).await.unwrap();
+        assert_eq!((installed.count, installed.size), (2, 3));
+        assert_eq!(
+            installed.versions,
+            [("@std/path".to_owned(), "1.1.6".to_owned())]
+        );
+        assert_eq!(packages.languages("a"), [Language::Deno]);
+        let registries = Registries::default();
+        assert_eq!(
+            packages.mounts("a").env,
+            [
+                ("NPM_CONFIG_REGISTRY", registries.npm),
+                ("JSR_URL", registries.jsr)
+            ]
+        );
     }
 
     #[test]

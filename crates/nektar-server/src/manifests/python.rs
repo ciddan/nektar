@@ -652,20 +652,11 @@ fn keep_lock(
         return Lock::None;
     }
     let checked = if dropped.is_empty() {
-        check_lock(&lock, origins, member_dirs)
+        check_lock(&lock, origins, member_dirs).map(|()| lock)
     } else {
         Err("it pins what the filter left out".to_owned())
     };
-    match checked {
-        Ok(()) => {
-            files.push(("uv.lock".into(), lock));
-            Lock::Kept("uv.lock".into())
-        }
-        Err(why) => Lock::Dropped {
-            name: "uv.lock".into(),
-            why,
-        },
-    }
+    Lock::settle("uv.lock", checked, files)
 }
 
 /// The uv project in `project`, its pyproject.toml and uv.lock, with its workspace's members,
@@ -1113,6 +1104,26 @@ source = {{ virtual = "." }}
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_lockfile_that_pins_something_elsewhere_doesn_t_go_with_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"attrs\"]\n";
+        fs::write(dir.path().join("pyproject.toml"), project).unwrap();
+        let lock = "version = 1\n\n[[package]]\nname = \"attrs\"\nversion = \"24.2.0\"\n\
+                    source = { git = \"https://github.com/me/attrs\" }\n";
+        fs::write(dir.path().join("uv.lock"), lock).unwrap();
+        let why = check_lock(lock, &origins(), &[]).unwrap_err();
+        let rebuilt = read_project(dir.path(), &origins()).unwrap();
+        assert_eq!(
+            rebuilt.lock,
+            Lock::Dropped {
+                name: "uv.lock".into(),
+                why
+            }
+        );
+        assert!(!rebuilt.files.iter().any(|(name, _)| name == "uv.lock"));
     }
 
     #[test]

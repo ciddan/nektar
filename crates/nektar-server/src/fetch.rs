@@ -30,6 +30,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::child::{Next, Watch};
+pub use crate::ecosystems::Installer;
 use crate::fetch_cache::{Cache, InUse};
 use crate::fetch_proxy::{self, Allowed, Blocked, Proxy};
 use crate::podman::{self, Build, Podman};
@@ -65,58 +66,6 @@ const REMOVE_WAIT: Duration = Duration::from_secs(30);
 const OWN_TIMEOUT_MARGIN: Duration = Duration::from_secs(60);
 /// The lines of a build's output kept to say why it failed.
 const BUILD_LINES: usize = 30;
-
-/// What installs: each a package manager, and what it reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Installer {
-    /// `package.json` with `package-lock.json`
-    Npm,
-    /// `package.json`, with `pnpm-lock.yaml` or no lockfile
-    Pnpm,
-    /// `package.json` with `yarn.lock`, through corepack
-    Yarn,
-    /// `package.json` with `bun.lock`
-    Bun,
-    /// `deno.json`, and a `package.json` beside it
-    Deno,
-    /// `requirements.txt`, or `pyproject.toml` with `uv.lock`
-    Uv,
-}
-
-impl Installer {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Installer::Npm => "npm",
-            Installer::Pnpm => "pnpm",
-            Installer::Yarn => "yarn",
-            Installer::Bun => "bun",
-            Installer::Deno => "deno",
-            Installer::Uv => "uv",
-        }
-    }
-
-    /// The folder of the out folder that has what it installed.
-    pub fn result(self) -> &'static str {
-        match self {
-            Installer::Deno => "deno",
-            Installer::Uv => "python",
-            _ => "node_modules",
-        }
-    }
-
-    /// The folders of the download cache it writes to, as nektar-fetch names them. Deno's
-    /// downloads are what it installs, in the out folder.
-    fn caches(self) -> &'static [&'static str] {
-        match self {
-            Installer::Npm => &["npm"],
-            Installer::Pnpm => &["pnpm"],
-            Installer::Yarn => &["yarn"],
-            Installer::Bun => &["bun"],
-            Installer::Deno => &[],
-            Installer::Uv => &["uv"],
-        }
-    }
-}
 
 /// The registries the packages come from: the public ones, or the tests' stand-ins.
 #[derive(Clone, Debug)]

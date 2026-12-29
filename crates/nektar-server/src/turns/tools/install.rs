@@ -17,7 +17,7 @@ use super::{CLONE_TOOL, DOWNLOAD_TOOL, Offered};
 use crate::App;
 use crate::fetch::{blocked_lines, blocked_note};
 use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
-use crate::packages::{Installed, language_name, set_of};
+use crate::packages::Installed;
 use crate::repos;
 use crate::sandbox::TurnFolder;
 use crate::turns::reply::Reply;
@@ -29,15 +29,6 @@ use crate::turns::steps::{InstallStep, State, Step};
 const MODEL_OUTPUT: usize = 3000;
 /// The most of it kept on the reply's step.
 const STEP_OUTPUT: usize = 16_000;
-/// The manifests looked for in a folder named in place of one, in this order.
-const MANIFESTS: [&str; 5] = [
-    "package.json",
-    "deno.json",
-    "deno.jsonc",
-    "pyproject.toml",
-    "requirements.txt",
-];
-
 pub const INSTALL_TOOL: &str = "install_packages";
 
 /// The tool that installs packages for the code, each language's at most `most` bytes.
@@ -67,7 +58,7 @@ pub fn install_tool(most: u64) -> Value {
                 "properties": {
                     "manifest": {"type": "string", "description": "the project's manifest, as /work/in/repos/<name>/package.json"},
                     "packages": {"type": "array", "items": {"type": "string"}, "description": "packages for a script, without a manifest"},
-                    "language": {"type": "string", "enum": ["node", "deno", "python"], "description": "whose packages they are, with packages"},
+                    "language": {"type": "string", "enum": Language::ALL.map(|language| language.ecosystem().name), "description": "whose packages they are, with packages"},
                 },
             },
         },
@@ -92,7 +83,7 @@ pub(super) async fn install_packages(at: Calling<'_>) -> Outcome {
     let mut step = InstallStep {
         manifest: manifest.map(str::to_owned),
         packages: manifest.is_none().then(|| packages.clone()),
-        language: language.map(|language| language_name(language).to_owned()),
+        language: language.map(|language| language.ecosystem().name.to_owned()),
         project: manifest.map(project_name),
         installer: None,
         state: State::Run,
@@ -195,8 +186,8 @@ async fn install(
     offered: Offered,
 ) -> Outcome {
     let language = rebuilt.language();
-    let path = set_of(language).1;
-    step.language = Some(language_name(language).to_owned());
+    let path = language.ecosystem().path;
+    step.language = Some(language.ecosystem().name.to_owned());
     step.installer = Some(rebuilt.installer.as_str().to_owned());
     step.dropped = (!rebuilt.dropped.is_empty()).then(|| {
         rebuilt
@@ -265,13 +256,14 @@ async fn read_manifest(
     let given = given.to_owned();
     tokio::task::spawn_blocking(move || {
         let path = if path.is_dir() {
-            MANIFESTS
+            // in the languages' order: a project with two languages' is the first's
+            let names = Language::ALL.map(|language| language.ecosystem().manifests);
+            let names = names.concat();
+            names
                 .iter()
                 .map(|name| path.join(name))
                 .find(|p| p.is_file())
-                .ok_or_else(|| {
-                    format!("{given} has no manifest: none of {}.", MANIFESTS.join(", "))
-                })?
+                .ok_or_else(|| format!("{given} has no manifest: none of {}.", names.join(", ")))?
         } else if path.is_file() {
             path
         } else {
@@ -525,11 +517,7 @@ fn install_answer(
     });
     answer.push_str(&format!(
         " Installing {} packages again replaces these.",
-        match language {
-            Language::Node => "Node",
-            Language::Deno => "Deno",
-            Language::Python => "Python",
-        }
+        language.ecosystem().title
     ));
     if !rebuilt.asked.is_empty() {
         let lines: Vec<String> = rebuilt
@@ -692,6 +680,36 @@ mod tests {
              /work/in/repos, and can use it from there.\n\n\
              The lockfile: uv.lock left out, as it pins what the filter left out: the versions \
              were resolved afresh."
+        );
+    }
+
+    #[test]
+    fn the_model_is_told_where_node_s_and_deno_s_packages_are() {
+        let told = |language, package: &str, path| {
+            let rebuilt = manifests::from_packages(language, &[package.to_owned()]).unwrap();
+            let installed = Installed {
+                count: 1,
+                size: 1000,
+                versions: Vec::new(),
+                blocked: Blocked::default(),
+            };
+            install_answer(&rebuilt, &installed, path, None)
+        };
+        assert_eq!(
+            told(Language::Node, "left-pad", "/work/node_modules"),
+            "Installed 1 package with pnpm, 1 kB in all. Code finds them read-only in \
+             /work/node_modules: node and bun import them from code anywhere in /work, the run \
+             tool's and a repository's in /work/in/repos alike. Their commands are in \
+             /work/node_modules/.bin. Installing Node packages again replaces these.\n\n\
+             Asked for:\n- left-pad (latest)"
+        );
+        assert_eq!(
+            told(Language::Deno, "jsr:@std/path@^1", "/work/deno"),
+            "Installed 1 package with deno, 1 kB in all. Deno finds them read-only in its \
+             cache, /work/deno: import them by the specifiers they were asked by, as \
+             jsr:@std/path@^1, and only those load. To run a project's own code, copy it to /tmp \
+             and run deno there with --cached-only. Installing Deno packages again replaces \
+             these.\n\nAsked for:\n- @std/path (jsr:@std/path@^1)"
         );
     }
 

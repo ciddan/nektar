@@ -538,16 +538,7 @@ fn keep_lockfile(
         }
         check_lockfile(name, &text, origins, member_dirs).map(|()| text)
     };
-    Ok(match checked {
-        Ok(text) => {
-            files.push((name.to_owned(), text));
-            Lock::Kept(name.to_owned())
-        }
-        Err(why) => Lock::Dropped {
-            name: name.to_owned(),
-            why,
-        },
-    })
+    Ok(Lock::settle(name, checked, files))
 }
 
 /// The project in `project`, with its workspace and lockfile, rebuilt.

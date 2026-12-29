@@ -28,12 +28,16 @@ mod checkpoint_notes;
 mod download_snapshots;
 #[path = "server/forked_folders.rs"]
 mod forked_folders;
+#[path = "server/manifest_in_folder.rs"]
+mod manifest_in_folder;
 #[path = "server/memories.rs"]
 mod memories;
 #[path = "server/odd_arguments.rs"]
 mod odd_arguments;
 #[path = "server/one_download.rs"]
 mod one_download;
+#[path = "server/packages_later.rs"]
+mod packages_later;
 #[path = "server/pictures_handed_on.rs"]
 mod pictures_handed_on;
 #[path = "server/queue_kept.rs"]

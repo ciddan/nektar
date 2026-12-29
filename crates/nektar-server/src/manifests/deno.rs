@@ -258,20 +258,11 @@ pub(super) fn read(project: &Path, name: &str, origins: &Origins) -> Result<Rebu
         Some(text) => {
             // what it pins of the dropped would be fetched all the same
             let checked = if dropped.is_empty() {
-                check_lock(&text, origins)
+                check_lock(&text, origins).map(|()| text)
             } else {
                 Err("it pins what the filter left out".to_owned())
             };
-            match checked {
-                Ok(()) => {
-                    rebuilt.files.push(("deno.lock".into(), text));
-                    Lock::Kept("deno.lock".into())
-                }
-                Err(why) => Lock::Dropped {
-                    name: "deno.lock".into(),
-                    why,
-                },
-            }
+            Lock::settle("deno.lock", checked, &mut rebuilt.files)
         }
     };
     rebuilt.dropped = dropped;
@@ -432,6 +423,41 @@ mod tests {
         unhashed["jsr"]["@std/path@1.1.6"] = json!({});
         assert!(check_lock(&unhashed.to_string(), &origins()).is_err());
         assert!(check_lock(r#"{"version": "3"}"#, &origins()).is_err());
+    }
+
+    #[test]
+    fn a_project_s_lockfile_goes_with_it_only_when_it_checks_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, value: Value| {
+            fs::write(dir.path().join(name), value.to_string()).unwrap();
+        };
+        let locks = || {
+            let rebuilt = read(dir.path(), "deno.json", &origins()).unwrap();
+            let sent = rebuilt.files.into_iter().find(|(n, _)| n == "deno.lock");
+            (rebuilt.lock, sent.map(|(_, text)| text))
+        };
+        let dropped = |why: &str| Lock::Dropped {
+            name: "deno.lock".into(),
+            why: why.into(),
+        };
+        write("deno.json", json!({"imports": {"chalk": "npm:chalk@5"}}));
+        assert_eq!(locks(), (Lock::None, None));
+
+        let lock = json!({"version": "5", "npm": {"chalk@5.6.2": {"integrity": "sha512-abc"}}});
+        write("deno.lock", lock.clone());
+        assert_eq!(
+            locks(),
+            (Lock::Kept("deno.lock".into()), Some(lock.to_string()))
+        );
+        let mut elsewhere = lock.clone();
+        elsewhere["remote"] = json!({"https://deno.land/x/a.ts": "abc"});
+        write("deno.lock", elsewhere);
+        assert_eq!(locks(), (dropped("it pins URL imports"), None));
+
+        write("deno.lock", lock);
+        let away = json!({"imports": {"x": "https://deno.land/x/a.ts"}});
+        write("deno.json", away);
+        assert_eq!(locks(), (dropped("it pins what the filter left out"), None));
     }
 
     #[test]
