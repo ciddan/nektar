@@ -4,7 +4,7 @@
 //! As with the pods (rentals.rs), each change is one conditional write, so that what the watcher
 //! saw a moment ago can't undo what the user has asked for since.
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -146,7 +146,7 @@ impl Store {
         now: i64,
     ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if let Some(ask) = ask {
             insert_ask(&tx, ask, now)?;
         }
@@ -374,7 +374,7 @@ impl Store {
     /// The user wants it stopped: at once when it waits, else by the watcher, on the pod.
     pub fn stop_training(&self, id: &str, now: i64) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let there: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM trainings WHERE id = ?1)",
             [id],

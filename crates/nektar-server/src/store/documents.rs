@@ -6,7 +6,7 @@
 //! `aliases`, other names its topic goes by, for search; and `anchors`, keys such as
 //! `lora:<name>` that tools look documents up by.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -351,7 +351,7 @@ impl Store {
         limits: DocumentLimits,
     ) -> Result<Document> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::save_in(&tx, id, edit, limits)?;
         let saved = Self::document_in(&tx, id)?.ok_or(Error::Missing("Document not found."))?;
         tx.commit()?;
@@ -540,7 +540,7 @@ impl Store {
     /// Brings back an earlier version of a document, with its files, as a new version.
     pub fn restore_document(&self, id: &str, version: i64) -> Result<Document> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if Self::document_in(&tx, id)?.is_none() {
             return Err(Error::Missing("Document not found."));
         }
@@ -577,7 +577,7 @@ impl Store {
     /// Deletes a document with all its versions. Its files go, unless something else names them.
     pub fn delete_document(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let hashes: Vec<String> = {
             let mut stmt =
                 tx.prepare("SELECT DISTINCT hash FROM document_files WHERE document_id = ?1")?;

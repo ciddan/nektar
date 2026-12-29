@@ -10,7 +10,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -196,7 +196,7 @@ impl Store {
     pub fn set_skill_apps(&self, skill_id: &str, app_ids: &[String]) -> Result<()> {
         let builtin = self.builtin_skills && builtins().iter().any(|b| b.skill.id == skill_id);
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let known = builtin
             || (!is_builtin(skill_id)
                 && tx

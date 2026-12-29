@@ -10,7 +10,8 @@
 //! model keeps between chats, what it did to that, and what each chat was given), bin.rs (deleted chats, until they go for good), aliases.rs
 //! (the shortcuts typed after / in the message box), apps.rs (other apps, their keys, and
 //! the skills offered to them), rentals.rs (GPUs rented to train on, and their pods),
-//! trainings.rs (what is trained on them, in turn) and disk.rs (what each chat keeps, for Settings' "Disk use").
+//! trainings.rs (what is trained on them, in turn) and disk.rs (what each chat keeps, for Settings'
+//! "Disk use"). What each of them writes takes its turn in writing.rs.
 
 mod aliases;
 mod apps;
@@ -39,11 +40,14 @@ mod training_asks;
 mod training_files;
 mod training_paces;
 mod trainings;
+mod writing;
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -77,6 +81,7 @@ pub use self::training_asks::{Approve, Ask, AskNews, NOT_APPROVED, TrainingNote}
 pub use self::training_files::{FileKind, Files, TrainingFile};
 pub use self::training_paces::TrainingPace;
 pub use self::trainings::{NewTraining, STOPPED, Training, TrainingState, checkpoint_key};
+use self::writing::{Db, Line};
 /// for the page's types (page_types.rs)
 #[cfg(test)]
 pub use self::{
@@ -134,6 +139,11 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct Store {
     database: PathBuf,
+    /// where this store's writers wait for their turn
+    line: Line,
+    /// a connection open as long as the store is: SQLite writes the whole log back, with the
+    /// database locked, each time the last one closes, which would be after most writes
+    _open: Option<Arc<Mutex<Db>>>,
     attachments: PathBuf,
     /// the files of the skills that come with Nektar, by hash (builtin_skills.rs)
     builtin_files: PathBuf,
@@ -180,11 +190,11 @@ pub fn now_ms() -> i64 {
 }
 
 impl Store {
-    fn connect(&self) -> Result<Connection> {
+    fn connect(&self) -> Result<Db> {
         let db = Connection::open(&self.database)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        Ok(db)
+        Ok(Db::new(db, self.line.clone()))
     }
 
     pub async fn run<T: Send + 'static>(
@@ -327,7 +337,7 @@ impl Store {
         change: impl FnOnce(Map<String, Value>) -> Map<String, Value>,
     ) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let stored: Option<String> = tx
             .query_row("SELECT value FROM settings WHERE key = 'page'", [], |row| {
                 row.get(0)

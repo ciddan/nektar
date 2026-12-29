@@ -9,7 +9,7 @@
 //! What the model did to them is in memory_changes.rs; the lines each chat was given, word for
 //! word, in memory_snapshots.rs.
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -247,7 +247,7 @@ impl Store {
     /// The memories a chat may see, by the place they apply in: those of its project first, then
     /// of the projects above it, the nearest first, then those that apply everywhere.
     pub fn memories_for(&self, conversation: &str) -> Result<Vec<MemoryPlace>> {
-        Self::memories_of_chat(&self.connect()?, conversation)
+        Self::memories_of_chat(&*self.connect()?, conversation)
     }
 
     pub(super) fn memories_of_chat(
@@ -260,7 +260,7 @@ impl Store {
 
     /// Those a chat in `project` sees; with none, a chat in no project.
     pub fn memories_in(&self, project: Option<&str>) -> Result<Vec<MemoryPlace>> {
-        Self::memories_under(&self.connect()?, project)
+        Self::memories_under(&*self.connect()?, project)
     }
 
     fn memories_under(db: &Connection, project: Option<&str>) -> Result<Vec<MemoryPlace>> {
@@ -381,7 +381,7 @@ impl Store {
         change: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let changed = change(&tx)?;
         Self::drop_memory_snapshots(&tx)?;
         tx.commit()?;

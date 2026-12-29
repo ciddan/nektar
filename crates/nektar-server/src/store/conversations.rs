@@ -1,6 +1,6 @@
 //! Conversations and their messages: a tree, of which one branch is shown.
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -326,7 +326,7 @@ impl Store {
         reply: Message,
     ) -> Result<Vec<Message>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::not_binned(&tx, &entry.id)?;
         for id in [&question.id, &reply.id] {
             if Self::has_message(&tx, &entry.id, id)? {
@@ -378,7 +378,7 @@ impl Store {
     /// Whether something was read from outside in a conversation, though the message that read it
     /// is gone from it (see [`Message::is_from_outside`] for those that are there).
     pub fn read_outside(&self, id: &str) -> Result<bool> {
-        Ok(Self::outside_kept(&self.connect()?, id)?)
+        Ok(Self::outside_kept(&*self.connect()?, id)?)
     }
 
     fn outside_kept(db: &Connection, id: &str) -> rusqlite::Result<bool> {
@@ -426,7 +426,7 @@ impl Store {
     /// branch's end, or not at all. Answers the branch to the question.
     pub fn start_again(&self, entry: &Conversation, reply: Message) -> Result<Vec<Message>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::set_prompt(&tx, entry)?;
         let messages = Self::messages(&tx, &entry.id)?;
         if messages.iter().any(|m| m.id == reply.id) {
@@ -457,7 +457,7 @@ impl Store {
         take_up: impl FnOnce(&mut Message),
     ) -> Result<(Vec<Message>, Message)> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::set_prompt(&tx, entry)?;
         let leaf: Option<String> = tx.query_row(
             "SELECT leaf_id FROM conversations WHERE id = ?1",
@@ -497,7 +497,7 @@ impl Store {
         merge: impl FnOnce(&mut Message),
     ) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let mut reply = reply.clone();
         merge(&mut reply);
         Self::write_reply(&tx, id, &reply)?;
@@ -515,7 +515,7 @@ impl Store {
         change: impl FnOnce(&mut Message) -> bool,
     ) -> Result<Option<Message>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let row = tx
             .query_row(
                 "SELECT parent_id, created, content, body FROM messages
@@ -567,7 +567,7 @@ impl Store {
         let last = reply.as_ref().map_or(event_id.clone(), |r| r.id.clone());
         // in one transaction, so no one reads the note before the conversation is unread
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::write_message(&tx, id, event)?;
         if let Some(reply) = reply {
             Self::write_message(&tx, id, reply)?;
@@ -732,7 +732,7 @@ impl Store {
     /// message keeps the parent it was first saved with.
     pub fn save_message(&self, id: &str, message: Message) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let old_images = Self::write_message(&tx, id, message)?;
         tx.commit()?;
         if !old_images.is_empty() {
@@ -847,7 +847,7 @@ impl Store {
     /// the shown branch's last message, the branch shown ends at its parent.
     pub fn delete_message(&self, id: &str, message: &str) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::not_binned(&tx, id)?;
         let deleted = Self::messages(&tx, id)?
             .into_iter()
@@ -913,7 +913,7 @@ impl Store {
             return Err(Error::Invalid("A fork needs a new conversation id."));
         }
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::not_binned(&tx, id)?;
         let source = tx
             .query_row(
@@ -1023,7 +1023,7 @@ impl Store {
     /// Deletes a conversation for good, from the bin or the list.
     pub fn delete_conversation(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let old_images = Self::delete_in(&tx, id)?;
         Self::queue_unused_files(&tx, &old_images)?;
         tx.commit()?;

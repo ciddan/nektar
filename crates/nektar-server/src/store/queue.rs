@@ -6,7 +6,7 @@
 //! the branch it was written on all the same. A message that steers doesn't wait for the reply
 //! being written to end: its turn takes it up between tool calls ([`Store::steer_reply`]).
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -243,7 +243,7 @@ impl Store {
         }
 
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::not_binned(&tx, &conversation.id)?;
         for hash in &hashes {
             if !Self::has_attachment(&tx, hash)? {
@@ -360,7 +360,7 @@ impl Store {
     /// Its pictures are left for the sweep, as an unsent upload is.
     pub fn remove_queued(&self, id: &str) -> Result<Queued> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let item = tx
             .query_row(
                 &format!("SELECT {COLUMNS} FROM queued WHERE id = ?1"),
@@ -378,7 +378,7 @@ impl Store {
     /// whether `turn`, the one running if it writes a reply, can take it up: then it steers it.
     pub fn send_queued_now(&self, id: &str, turn: Option<&Steering>) -> Result<bool> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let row = tx
             .query_row(
                 &format!("SELECT {COLUMNS} FROM queued WHERE id = ?1"),
@@ -423,7 +423,7 @@ impl Store {
 
     /// Whether a message waits that `turn` can take up now.
     pub fn steer_waits(&self, turn: &Steering) -> Result<bool> {
-        Ok(!steering_now(&self.connect()?, turn)?.is_empty())
+        Ok(!steering_now(&*self.connect()?, turn)?.is_empty())
     }
 
     /// Takes up the messages that steer `turn`, in one transaction, so that one removed at the
@@ -440,7 +440,7 @@ impl Store {
         answer: impl FnOnce(&Message) -> Message,
     ) -> Result<Option<Steered>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let taken = steering_now(&tx, turn)?;
         if taken.is_empty() {
             return Ok(None);
@@ -571,7 +571,7 @@ impl Store {
         let answer = answer(&question);
 
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::write_message(&tx, &item.conversation, question.clone())?;
         Self::write_message(&tx, &item.conversation, answer.clone())?;
         tx.execute(

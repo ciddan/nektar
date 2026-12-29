@@ -7,7 +7,7 @@
 //! document hasn't changed that key or file since. Where it has, the approval is refused and
 //! says which, for the user to edit the proposal instead.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -145,7 +145,7 @@ impl Store {
             return Err(Error::Invalid("A document is a JSON object."));
         }
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         check_files(&tx, &mut new.files, limits)?;
         let current = Self::current(&tx, &new.document_type, &new.topic)?;
         if current.as_ref().map(|d| d.version) != new.base_version {
@@ -290,7 +290,7 @@ impl Store {
         limits: DocumentLimits,
     ) -> Result<ApprovedProposal> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let proposal = Self::pending_in(&tx, id)?;
         let current = match &proposal.document_id {
             Some(document) => Some(Self::document_in(&tx, document)?.ok_or(Error::Invalid(
@@ -360,7 +360,7 @@ impl Store {
     /// Rejects a pending proposal: the document stays as it is.
     pub fn reject_proposal(&self, id: &str) -> Result<Proposal> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::pending_in(&tx, id)?;
         Self::settle(&tx, id, ProposalState::Rejected, None, false, now_ms())?;
         let settled = Self::proposal_in(&tx, id)?.ok_or(Error::Missing("Proposal not found."))?;

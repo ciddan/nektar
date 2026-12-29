@@ -1,7 +1,7 @@
 //! Trainings asked for in a chat: the user's approval of them, and the notes that tell the chat
 //! what became of them (runpod/tell.rs, turns/notes.rs).
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
 use super::rentals::insert_rental;
@@ -70,7 +70,7 @@ impl Store {
     /// The user approves an ask: its trainings wait for the pod from now on.
     pub fn approve_ask(&self, id: &str, approve: &Approve, now: i64) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         waits(&tx, id)?;
         match approve {
             Approve::Rent(new) => {
@@ -105,7 +105,7 @@ impl Store {
     /// The user doesn't approve an ask: what of it has no pod is over.
     pub fn reject_ask(&self, id: &str, now: i64) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         waits(&tx, id)?;
         tx.execute(
             "UPDATE trainings SET state = 'stopped', why = ?2, ended = ?3

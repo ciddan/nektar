@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -642,7 +642,7 @@ impl Store {
         }
         let gone: HashSet<String> = hashes.iter().cloned().collect();
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let mut naming: Vec<(String, String)> = Vec::new();
         {
             let mut stmt = tx.prepare(

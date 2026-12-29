@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::attachments::{Original, valid_hash};
@@ -101,7 +101,7 @@ impl Store {
             return Err(Error::Invalid("Invalid attachment hash."));
         }
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         for hash in draft.attachments() {
             if !Self::has_attachment(&tx, hash)? {
                 return Err(Error::Missing("Attachment not found."));

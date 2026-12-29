@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 
 use super::builtin_skills::builtins;
 use super::{Error, Result, Store};
@@ -64,7 +64,7 @@ impl Store {
         }
         let builtin = self.builtin_skills && builtins().iter().any(|b| b.skill.id == target);
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let known = MENU_ITEMS.contains(&target)
             || builtin
             || tx

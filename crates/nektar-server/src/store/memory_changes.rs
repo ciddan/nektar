@@ -148,7 +148,7 @@ impl Store {
         limits: MemoryLimits,
     ) -> Result<MemoryChange> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let was = match new.memory {
             Some(id) => Some(Self::seen_memory(&tx, &new.conversation, id)?),
             None => None,
@@ -243,7 +243,7 @@ impl Store {
     }
 
     pub fn memory_change(&self, id: &str) -> Result<MemoryChange> {
-        Self::change_in(&self.connect()?, id)
+        Self::change_in(&*self.connect()?, id)
     }
 
     fn change_in(db: &Connection, id: &str) -> Result<MemoryChange> {
@@ -329,7 +329,7 @@ impl Store {
         limits: MemoryLimits,
     ) -> Result<MemoryChange> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let change = Self::waiting_change(&tx, id)?;
         let was = match change.memory {
             Some(memory) => {
@@ -364,7 +364,7 @@ impl Store {
     /// Drops a change that waited, and what it would have saved.
     pub fn discard_memory_change(&self, id: &str) -> Result<MemoryChange> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::waiting_change(&tx, id)?;
         Self::discard(&tx, "id = ?1", id)?;
         let change = Self::change_in(&tx, id)?;

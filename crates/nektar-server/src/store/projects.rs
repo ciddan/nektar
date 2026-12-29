@@ -2,7 +2,7 @@
 //! levels deep. A conversation is in one or none; projects keep the order the user gives them
 //! among their siblings, and deleting one deletes everything inside it.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Result, Store, now_ms};
@@ -158,7 +158,7 @@ impl Store {
         }
         let name = project_name(name)?;
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let renamed = tx.execute(
             "UPDATE projects SET name = ?1 WHERE id = ?2",
             params![name, id],
@@ -186,7 +186,7 @@ impl Store {
     /// project can't go inside itself or anything inside it, nor deeper than `DEPTH_MAX`.
     pub fn move_project(&self, id: &str, parent: Option<&str>) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let moved = subtree(&tx, id)?;
         if moved.is_empty() {
             return Err(Error::Missing("Project not found."));
@@ -222,7 +222,7 @@ impl Store {
     /// Siblings are ordered among themselves; the page sends the whole tree, in order.
     pub fn order_projects(&self, ids: &[String]) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let others: Vec<String> = tx
             .prepare("SELECT id FROM projects ORDER BY position, created, id")?
             .query_map([], |row| row.get(0))?
@@ -296,7 +296,7 @@ impl Store {
         busy: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let mut projects = subtree(&tx, id)?;
         if projects.is_empty() {
             return Err(Error::Missing("Project not found."));

@@ -8,7 +8,7 @@
 //! changes drops them all: every chat has it from its next message, and none keeps what the user
 //! removed.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::memories::MemoryPlace;
 use super::{Result, Store};
@@ -23,7 +23,7 @@ impl Store {
         write: impl FnOnce(&[MemoryPlace]) -> String,
     ) -> Result<String> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if let Some(text) = Self::snapshot_in(&tx, conversation, message)? {
             return Ok(text);
         }

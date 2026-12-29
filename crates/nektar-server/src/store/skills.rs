@@ -1,6 +1,6 @@
 //! Skills: instructions the model loads when a task calls for them, and the files they carry.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -185,7 +185,7 @@ impl Store {
             ));
         }
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::check_skill_files(&tx, &mut skill.files)?;
         if let Some(document_type) = &skill.document_type {
             let other: Option<String> = tx
@@ -303,7 +303,7 @@ impl Store {
             return Err(BUILTIN_UNCHANGED);
         }
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let old_files = Self::skill_file_hashes(&tx, id)?;
         tx.execute("DELETE FROM skills WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM aliases WHERE target = ?1", [id])?;

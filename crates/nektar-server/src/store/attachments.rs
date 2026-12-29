@@ -7,11 +7,11 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Error, Result, Store};
+use super::{Db, Error, Result, Store};
 use crate::preview;
 
 /// How long a picture may wait for a message that names it: one attached and never sent goes
@@ -70,8 +70,8 @@ impl Store {
     }
 
     /// Queues the pictures no message names that were uploaded more than a day ago.
-    pub(super) fn queue_abandoned_files(&self, db: &mut Connection) -> Result<()> {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    pub(super) fn queue_abandoned_files(&self, db: &mut Db) -> Result<()> {
+        let tx = db.write()?;
         let unused: Vec<String> = tx
             .prepare(
                 "SELECT hash FROM attachments AS a
@@ -100,11 +100,11 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn remove_files(&self, db: &mut Connection) {
+    pub(super) fn remove_files(&self, db: &mut Db) {
         let mut remove = || -> Result<()> {
             // A second server may have uploaded the picture since the conversation was deleted.
             // Recheck under the same SQLite write lock as an upload.
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = db.write()?;
             let unused = {
                 let mut stmt = tx.prepare("SELECT hash FROM attachment_deletions")?;
                 stmt.query_map([], |row| row.get::<_, String>(0))?
@@ -146,7 +146,7 @@ impl Store {
         let hash = hex::encode(Sha256::digest(bytes));
         let path = self.attachments.join(&hash);
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if path.is_file() {
             // uploaded again: it's wanted, so not abandoned
             fs::File::options()
@@ -189,7 +189,7 @@ impl Store {
         }
         let path = self.attachments.join(hash);
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if path.is_file() {
             // kept already: it's wanted, so not abandoned; the copy goes with `file`
             fs::File::options()
@@ -530,9 +530,7 @@ pub(super) mod tests {
         let removed = store.upload("image/jpeg", b"removed picture").unwrap();
         let uploaded_again = store.upload("image/jpeg", b"reused picture").unwrap();
         let mut db = store.connect().unwrap();
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
+        let tx = db.write().unwrap();
         Store::queue_unused_files(&tx, &[removed.clone(), uploaded_again.clone()]).unwrap();
         tx.commit().unwrap();
         assert!(store.attachments.join(&removed).exists());

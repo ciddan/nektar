@@ -5,7 +5,7 @@
 //! gone, but for one found alive after all. The database itself refuses a second open rental,
 //! and a second pod while one is left.
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Error, Result, Store};
@@ -163,7 +163,7 @@ impl Store {
     /// Keeps what the user approved, open. Refused while another is, or its pod isn't gone.
     pub fn start_rental(&self, new: &NewRental, now: i64) -> Result<String> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let id = insert_rental(&tx, new, now)?;
         tx.commit()?;
         Ok(id)
@@ -318,7 +318,7 @@ impl Store {
     /// `cap_usd` for that.
     pub fn fetch_again(&self, rental: &str, cap_usd: Option<u32>) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let asked = tx.execute(
             "UPDATE pods SET starts = 0
              WHERE rental_id = ?1 AND state = 'ending' AND stopped IS NOT NULL",
@@ -359,7 +359,7 @@ impl Store {
     /// Closes a rental, if it is open, and has its pod end.
     pub fn end_rental(&self, id: &str, why: &str, now: i64) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         close(&tx, id, why, now)?;
         tx.execute(
             "UPDATE pods SET state = 'ending', why = ?2
@@ -373,7 +373,7 @@ impl Store {
     /// RunPod no longer has the pod. What it had yet to train waits for another.
     pub fn pod_gone(&self, name: &str, now: i64) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         tx.execute(
             "UPDATE pods SET state = 'gone', ended = ?2 WHERE name = ?1 AND state <> 'gone'",
             params![name, now],

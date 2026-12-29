@@ -4,7 +4,7 @@
 //! files, and the scratch folder, repositories and packages its code had (the caller forgets
 //! those once it goes for good).
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::Serialize;
 
 use super::{Error, Result, Store};
@@ -54,7 +54,7 @@ impl Store {
     /// ([`Store::refuse_binned`]), so a chat is never binned with a turn starting in it.
     pub fn bin_conversation(&self, id: &str, now: i64, busy: impl Fn(&str) -> bool) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if !Self::has_conversation(&tx, id)? {
             return Err(Error::Missing("Conversation not found."));
         }
@@ -87,7 +87,7 @@ impl Store {
     /// else into no project. A chat not in the bin stays as it is.
     pub fn restore_conversation(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         if !Self::has_conversation(&tx, id)? {
             return Err(Error::Missing("Conversation not found."));
         }
@@ -146,7 +146,7 @@ impl Store {
         busy: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let chats: Vec<String> = tx
             .prepare("SELECT id FROM conversations WHERE binned IS NOT NULL AND binned <= ?1")?
             .query_map([before], |row| row.get::<_, String>(0))?
@@ -183,7 +183,7 @@ impl Store {
 
     /// Refuses a chat in the bin, as a page opens one: it isn't in the list.
     pub fn not_in_bin(&self, id: &str) -> Result<()> {
-        Self::not_binned(&self.connect()?, id)
+        Self::not_binned(&*self.connect()?, id)
     }
 
     /// Refuses a chat in the bin, with the store's write lock held: a turn that has begun asks
@@ -191,7 +191,7 @@ impl Store {
     /// finds the turn running (see [`Store::bin_conversation`]).
     pub fn refuse_binned(&self, id: &str) -> Result<()> {
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         Self::not_binned(&tx, id)
     }
 

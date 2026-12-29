@@ -3,10 +3,13 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use rusqlite::{Connection, TransactionBehavior};
+use parking_lot::Mutex;
+use rusqlite::Connection;
 
+use super::writing::Line;
 use super::{Result, Store};
 use crate::turns::finish::Finish;
 
@@ -72,8 +75,10 @@ impl Store {
                 }
             }
         }
-        let store = Self {
+        let mut store = Self {
             database: dir.join("nektar.db"),
+            line: Line::default(),
+            _open: None,
             attachments,
             builtin_files,
             builtin_skills: true,
@@ -82,7 +87,7 @@ impl Store {
         };
         let mut db = store.connect()?;
         store.back_up_before_migrating(&db)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
             0..SCHEMA_VERSION => {
@@ -123,6 +128,7 @@ impl Store {
             tracing::warn!("could not look for abandoned attachments: {error}");
         }
         store.remove_files(&mut db);
+        store._open = Some(Arc::new(Mutex::new(db)));
         Ok(store)
     }
 

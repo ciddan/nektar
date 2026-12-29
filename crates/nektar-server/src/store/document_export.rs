@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::attachments::plain_mime;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 
 use super::documents::{
     DocumentEdit, DocumentFile, MOST_ZIP_BYTES, valid_document_file_name, valid_topic, valid_type,
@@ -189,7 +189,7 @@ impl Store {
             updated: 0,
         };
         let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.write()?;
         for mut edit in edits {
             let here: Option<(String, i64)> = tx
                 .query_row(
