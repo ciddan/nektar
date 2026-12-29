@@ -813,6 +813,12 @@ Duplication and factoring · medium · M, piecemeal; the probe first is S · con
 `Managed<S>` that owns the mode, the config file, the settings and their error, the supervisor
 and `busy`; each runner supplies its command line and what counts as "runs as".
 
+**Partly done on `server-components`.** The probe: `Supervisor::start` takes a `Ready`, a port or a
+page that must answer with success (`src/supervisor.rs`), and Kokoro's start is ready by its voice
+list. Its second state went. What is left of it is a count of the starts asked for or under way, so
+a stop no longer reads as a start. What the three cards send is held by `tests/server/runner_cards.txt`.
+Still standing: the layer itself, three times over.
+
 ### E7. Two download mechanisms that exclude each other by asking, with a gap
 
 Duplication and brittleness · medium · S–M · confirmed by reading · re-read

@@ -36,6 +36,8 @@ mod pictures_handed_on;
 mod queue_kept;
 #[path = "server/round_limits.rs"]
 mod round_limits;
+#[path = "server/runner_cards.rs"]
+mod runner_cards;
 #[path = "server/runpod_config.rs"]
 mod runpod_config;
 #[path = "server/runpod_limits.rs"]

@@ -1,0 +1,174 @@
+## llama-server: off
+200 {"available":false,"reason":"Nektar starts llama-server only in the desktop app, or with --start-llama.","url":null,"settings":{"start":true,"command":null,"models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store"}
+
+## llama-server: off, started
+409 {"error":{"message":"Nektar starts llama-server only in the desktop app, or with --start-llama."}}
+
+## Kokoro: off
+200 {"available":false,"reason":"Nektar starts Kokoro only in the desktop app, or with --start-kokoro.","url":null,"settings":{"start":true,"command":null,"url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log"}
+
+## Kokoro: off, started
+409 {"error":{"message":"Nektar starts Kokoro only in the desktop app, or with --start-kokoro."}}
+
+## flm serve: off
+200 {"available":false,"reason":"Nektar starts flm serve only in the desktop app, or with --start-flm.","settings":{"start":true,"model":null,"ctx_len":null,"power_mode":null,"extra_args":""},"settings_error":null,"log":"DIR/flm-serve.log"}
+
+## flm serve: off, started
+409 {"error":"Nektar starts flm serve only in the desktop app, or with --start-flm."}
+
+## Kokoro: off, asked to speak
+503 {"error":{"message":"Speech is off: Nektar starts Kokoro only in the desktop app, or with --start-kokoro."}}
+
+## llama-server: started elsewhere
+200 {"available":false,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":null,"models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","state":"external"}
+
+## llama-server: started elsewhere, started
+409 {"error":{"message":"This llama-server was started outside Nektar, so Nektar leaves it alone."}}
+
+## Kokoro: started elsewhere
+200 {"available":false,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":null,"url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","state":"external"}
+
+## Kokoro: started elsewhere, started
+409 {"error":{"message":"This Kokoro was started outside Nektar, so Nektar leaves it alone."}}
+
+## flm serve: started elsewhere
+200 {"available":true,"settings":{"start":true,"model":null,"ctx_len":null,"power_mode":null,"extra_args":""},"settings_error":null,"log":"DIR/flm-serve.log","state":"external","applied":false,"error":null,"models":["qwen3.6-hauhau:35b-a3b","qwen3:0.6b"]}
+
+## flm serve: started elsewhere, started
+409 {"error":"flm serve was started outside Nektar, so Nektar leaves it alone. Stop it there, and Nektar can start it with these settings."}
+
+## llama-server: stopped
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":5,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"stopped","applied":false,"error":null}
+
+## Kokoro: stopped
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"KOKORO --port {port}","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"stopped","applied":false,"error":null}
+
+## flm serve: stopped
+200 {"available":true,"settings":{"start":false,"model":null,"ctx_len":4096,"power_mode":null,"extra_args":""},"settings_error":null,"log":"DIR/flm-serve.log","state":"stopped","applied":false,"error":null,"models":["qwen3.6-hauhau:35b-a3b","qwen3:0.6b"]}
+
+## Kokoro: stopped, asked to speak
+503 {"error":{"message":"Kokoro isn't running. Start it in Settings → Speech."}}
+
+## llama-server: stopped, on the Models page
+200 "llama-server isn't running. Start it in Settings → llama.cpp."
+
+## llama-server: something else on its port
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":5,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"external","applied":false,"error":null}
+
+## llama-server: something else on its port, started
+409 {"error":{"message":"Something else answers on llama-server's port, so Nektar can't start it there. Restart Nektar to pick another."}}
+
+## Kokoro: something else on its port
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":"KOKORO --port {port}","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"external","applied":false,"error":null}
+
+## Kokoro: something else on its port, started
+409 {"error":{"message":"Something else answers on Kokoro's port, so Nektar can't start it there. Restart Nektar to pick another."}}
+
+## llama-server: running
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"running","applied":true,"error":null}
+
+## llama-server: saved while it runs
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":false,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"running","applied":false,"error":null}
+
+## llama-server: not JSON
+400 {"error":{"message":"Expected the settings as a JSON object."}}
+
+## Kokoro: running
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"KOKORO --port {port}","url":null,"threads":3,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"running","applied":true,"error":null}
+
+## Kokoro: saved while it runs
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"KOKORO --port {port}","url":null,"threads":3,"voice":"am_michael","speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"running","applied":false,"error":null}
+
+## Kokoro: not JSON
+400 {"error":{"message":"Expected the settings as a JSON object."}}
+
+## flm serve: running
+200 {"available":true,"settings":{"start":true,"model":"qwen3:0.6b","ctx_len":null,"power_mode":null,"extra_args":""},"settings_error":null,"log":"DIR/flm-serve.log","state":"running","applied":true,"error":null,"models":["qwen3.6-hauhau:35b-a3b","qwen3:0.6b"]}
+
+## flm serve: saved while it runs
+200 {"available":true,"settings":{"start":true,"model":null,"ctx_len":8192,"power_mode":null,"extra_args":""},"settings_error":null,"log":"DIR/flm-serve.log","state":"running","applied":false,"error":null}
+
+## flm serve: not JSON
+400 {"error":"Expected the settings as a JSON object."}
+
+## llama-server: saved with what only the file sets
+400 {"error":{"message":"The llama-server command can't be set here: whoever sets it chooses a program for Nektar to run. Set it in Nektar's config file, DIR/config.toml, as command under [llama_server]."}}
+
+## Kokoro: saved with what only the file sets
+400 {"error":{"message":"Kokoro's command can't be set here: whoever sets it chooses a program for Nektar to run. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server]."}}
+
+## flm serve: saved with what only the file sets
+400 {"error":"--log-file can't be set here: it names a file, a folder or an address. Set it in Nektar's config file, DIR/config.toml, as extra_args under [flm_serve]."}
+
+## Kokoro: starting
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"KOKORO --port {port} --ready-after 600","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"starting","applied":true,"error":null}
+
+## llama-server: ended by itself
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"LLAMA-SERVER","models_dir":null,"idle_minutes":null,"extra_args":"--fake-fail","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command":"LLAMA-SERVER","state":"failed","applied":false,"error":"llama-server stopped (exit status: 1).\nfake llama-server: started with --models-preset DIR/llama-models.ini --models-max 1 --no-models-autoload --host 127.0.0.1 --port PORT --fake-fail --slot-save-path DIR/data/llama-slots\nfake llama-server: failing, as asked"}
+
+## Kokoro: ended by itself
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"KOKORO --fake-fail --port {port}","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command":"KOKORO","state":"failed","applied":false,"error":"Kokoro stopped (exit status: 1).\nfake kokoro: started with --fake-fail --port PORT\nfake kokoro: OMP_NUM_THREADS=2\nfake kokoro: failing, as asked"}
+
+## flm serve: ended by itself
+200 {"available":true,"settings":{"start":true,"model":null,"ctx_len":null,"power_mode":null,"extra_args":"--fake-fail"},"settings_error":null,"log":"DIR/flm-serve.log","state":"failed","applied":false,"error":"flm serve stopped (exit status: 1).\n[FLM]  serve --port PORT --fake-fail\n[FLM]  Error: the NPU is busy","models":["qwen3.6-hauhau:35b-a3b","qwen3:0.6b"]}
+
+## Kokoro: ended by itself, asked to speak
+503 {"error":{"message":"Kokoro stopped (exit status: 1). Settings → Speech has more."}}
+
+## llama-server: ended by itself, on the Models page
+200 "llama-server stopped (exit status: 1). Settings → llama.cpp has more."
+
+## llama-server: no such command
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"/nowhere/no-llama-server","models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store","command_error":"/nowhere/no-llama-server isn't a program on this computer.","state":"failed","applied":false,"error":"/nowhere/no-llama-server isn't a program on this computer."}
+
+## llama-server: no such command, started
+500 {"error":{"message":"/nowhere/no-llama-server isn't a program on this computer."}}
+
+## Kokoro: no such command
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":"/nowhere/no-kokoro {port}","url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command_error":"/nowhere/no-kokoro isn't a program on this computer.","state":"failed","applied":false,"error":"/nowhere/no-kokoro isn't a program on this computer."}
+
+## Kokoro: no such command, started
+500 {"error":{"message":"/nowhere/no-kokoro isn't a program on this computer."}}
+
+## Kokoro: no such command, asked to speak
+503 {"error":{"message":"/nowhere/no-kokoro isn't a program on this computer. Settings → Speech has more."}}
+
+## Kokoro: no command
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":null,"url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command_error":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server].","state":"stopped","applied":false,"error":null}
+
+## Kokoro: no command, asked to speak
+503 {"error":{"message":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server]."}}
+
+## Kokoro: no command, started
+500 {"error":{"message":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server]."}}
+
+## Kokoro: no command, once started
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":null,"url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command_error":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server].","state":"failed","applied":false,"error":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server]."}
+
+## llama-server: a file it can't read
+200 {"available":false,"reason":"Nektar starts llama-server only in the desktop app, or with --start-llama.","url":null,"settings":{"start":true,"command":null,"models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":"DIR/config.toml is not valid TOML: TOML parse error at line 7, column 2\n  |\n7 | [llama_server]\n  |  ^^^^^^^^^^^^\nduplicate key\n","config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store"}
+
+## llama-server: saved to that file
+500 {"error":{"message":"DIR/config.toml is not valid TOML: TOML parse error at line 7, column 2\n  |\n7 | [llama_server]\n  |  ^^^^^^^^^^^^\nduplicate key\n"}}
+
+## llama-server: saved once it's mended
+200 {"available":false,"reason":"Nektar starts llama-server only in the desktop app, or with --start-llama.","url":null,"settings":{"start":false,"command":null,"models_dir":null,"idle_minutes":null,"extra_args":"","url":null,"comfyui":null,"comfyui_previews":"taesd","hand_over":false,"keep_cache":true,"keep_cache_from":16},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/llama-server.log","models_dir":"DIR/llama-store","default_models_dir":"DIR/llama-store"}
+
+## Kokoro: a file it can't read
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":true,"command":null,"url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":"DIR/config.toml is not valid TOML: TOML parse error at line 7, column 2\n  |\n7 | [kokoro_server]\n  |  ^^^^^^^^^^^^^\nduplicate key\n","config_file":"DIR/config.toml","log":"DIR/kokoro.log","command_error":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server].","state":"stopped","applied":false,"error":null}
+
+## Kokoro: saved to that file
+500 {"error":{"message":"DIR/config.toml is not valid TOML: TOML parse error at line 7, column 2\n  |\n7 | [kokoro_server]\n  |  ^^^^^^^^^^^^^\nduplicate key\n"}}
+
+## Kokoro: saved once it's mended
+200 {"available":true,"url":"http://127.0.0.1:PORT","settings":{"start":false,"command":null,"url":null,"threads":2,"voice":null,"speed":1.2,"ahead_seconds":10,"max_chars":20000},"settings_error":null,"config_file":"DIR/config.toml","log":"DIR/kokoro.log","command_error":"Nektar has no command to start Kokoro with. Set it in Nektar's config file, DIR/config.toml, as command under [kokoro_server].","state":"stopped","applied":false,"error":null}
+
+## flm serve: a file it can't read
+200 {"available":false,"reason":"Nektar starts flm serve only in the desktop app, or with --start-flm.","settings":{"start":true,"model":null,"ctx_len":null,"power_mode":null,"extra_args":""},"settings_error":"DIR/config.toml is not valid TOML: TOML parse error at line 7, column 2\n  |\n7 | [flm_serve]\n  |  ^^^^^^^^^\nduplicate key\n","log":"DIR/flm-serve.log"}
+
+## flm serve: saved to that file
+500 {"error":"DIR/config.toml is not valid TOML: TOML parse error at line 7, column 2\n  |\n7 | [flm_serve]\n  |  ^^^^^^^^^\nduplicate key\n"}
+
+## flm serve: saved once it's mended
+200 {"available":false,"reason":"Nektar starts flm serve only in the desktop app, or with --start-flm.","settings":{"start":false,"model":null,"ctx_len":null,"power_mode":null,"extra_args":""},"settings_error":null,"log":"DIR/flm-serve.log"}
+

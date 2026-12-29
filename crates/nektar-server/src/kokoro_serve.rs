@@ -8,24 +8,27 @@
 //! `[kokoro_server] url`) is used as it is and left alone. [`Supervisor`] runs the process.
 //!
 //! Something may answer on the port before Kokoro does (a container publishes its port at
-//! once), so Kokoro is ready once its voice list answers, not merely its port.
+//! once), so Kokoro is ready once its voice list answers, not merely its port
+//! ([`Ready::Page`]).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::process::Command;
-use tokio::time::sleep;
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
 use ts_rs::TS;
 
 use crate::serve_settings::{self, KokoroSettings};
-use crate::supervisor::{ServeState, StartError, Supervisor, Target, answers, free_port};
+use crate::supervisor::{
+    Ready, ServeState, StartError, State, Supervisor, Target, answers, free_port,
+};
 
 /// How long a Kokoro nektar starts may take to answer: loading the model and its voices.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
-/// How often a start checks whether Kokoro answers yet.
+/// How often someone who waits for Kokoro looks again at one that is being stopped.
 const POLL: Duration = Duration::from_millis(500);
 
 /// How nektar reaches Kokoro.
@@ -38,6 +41,34 @@ enum Mode {
     Off(String),
 }
 
+/// The starts asked for or under way, each counted for as long as its [`Start`] is held.
+#[derive(Default)]
+struct Starts(watch::Sender<usize>);
+
+struct Start(watch::Sender<usize>);
+
+impl Starts {
+    fn begin(&self) -> Start {
+        self.0.send_modify(|count| *count += 1);
+        Start(self.0.clone())
+    }
+
+    fn any(&self) -> bool {
+        *self.0.borrow() > 0
+    }
+
+    /// Waits until none is.
+    async fn over(&self) {
+        let _ = self.0.subscribe().wait_for(|count| *count == 0).await;
+    }
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
 pub struct KokoroServe {
     mode: Mode,
     /// nektar's config file; none: the settings last only while nektar runs
@@ -48,10 +79,10 @@ pub struct KokoroServe {
     supervisor: Supervisor<KokoroSettings>,
     /// one start, restart or stop at a time
     busy: tokio::sync::Mutex<()>,
-    /// the Kokoro nektar started has answered with its voices
-    answered: AtomicBool,
-    /// nektar is to start Kokoro as it starts, and hasn't yet
-    launching: AtomicBool,
+    starts: Starts,
+    /// the start at launch, from before it has begun: whoever asks for speech at once waits
+    /// for it
+    launch: Mutex<Option<Start>>,
     client: reqwest::Client,
 }
 
@@ -124,15 +155,17 @@ impl KokoroServe {
         };
         let launching =
             matches!(mode, Mode::Managed(_)) && settings.start && settings.command.is_some();
+        let starts = Starts::default();
+        let launch = launching.then(|| starts.begin());
         Self {
             mode,
             config_file,
-            launching: AtomicBool::new(launching),
+            starts,
+            launch: Mutex::new(launch),
             settings: Mutex::new(settings),
             settings_error: Mutex::new(settings_error),
             supervisor: Supervisor::new("Kokoro", log_file),
             busy: tokio::sync::Mutex::new(()),
-            answered: AtomicBool::new(false),
             client: reqwest::Client::new(),
         }
     }
@@ -220,17 +253,7 @@ impl KokoroServe {
         let error = self.supervisor.failure();
         let started = self.supervisor.state();
         let answers = started.is_none() && answers(&target.addresses).await;
-        let mut state = ServeState::of(started, error.is_some(), answers);
-        // its port answers before it does: it runs once its voice list answers, asked here too,
-        // so Settings sees it run without waiting for something to be spoken
-        if state == ServeState::Running && !self.answered.load(Ordering::Relaxed) {
-            let url = self.url().unwrap_or_default();
-            if self.voices_answer(&url).await {
-                self.answered.store(true, Ordering::Relaxed);
-            } else {
-                state = ServeState::Starting;
-            }
-        }
+        let state = ServeState::of(started, error.is_some(), answers);
         status.state = Some(state);
         status.applied = Some(applied.unwrap_or(false));
         status.error = Some(error.filter(|_| state == ServeState::Failed));
@@ -246,13 +269,12 @@ impl KokoroServe {
 
     /// Starts Kokoro as nektar starts: if the settings say to and give its command.
     pub async fn start_at_launch(&self) {
+        let _start = self.launch.lock().take();
         let settings = self.settings();
         if !settings.start || settings.command.is_none() || !self.is_managed() {
-            self.launching.store(false, Ordering::Relaxed);
             return;
         }
         let _busy = self.busy.lock().await;
-        self.launching.store(false, Ordering::Relaxed);
         if let Err(StartError::Failed(why)) = self.start().await {
             tracing::warn!("{why}");
         }
@@ -260,6 +282,7 @@ impl KokoroServe {
 
     /// Starts Kokoro again with the saved settings; starts it, if it doesn't run.
     pub async fn restart(&self) -> Result<(), StartError> {
+        let _start = self.starts.begin();
         let _busy = self.busy.lock().await;
         self.supervisor.stop().await;
         self.start().await
@@ -309,9 +332,12 @@ impl KokoroServe {
             .args(args)
             .env("OMP_NUM_THREADS", &threads)
             .env("MKL_NUM_THREADS", &threads);
-        self.answered.store(false, Ordering::Relaxed);
+        let voices = Ready::Page {
+            client: self.client.clone(),
+            url: format!("http://127.0.0.1:{}/v1/audio/voices", target.port),
+        };
         self.supervisor
-            .start(command, target.addresses.clone(), settings)
+            .start(command, voices, settings)
             .map_err(StartError::Failed)
     }
 
@@ -325,52 +351,42 @@ impl KokoroServe {
             }
             Mode::Managed(_) => self.url().unwrap_or_default(),
         };
-        if self.answered.load(Ordering::Relaxed) && self.supervisor.state().is_some() {
+        if self.supervisor.state() == Some(State::Running) {
             return Ok(url);
         }
-        // the start at launch, or a restart, under way
         let since = Instant::now();
-        while self.launching.load(Ordering::Relaxed) && since.elapsed() < START_TIMEOUT {
-            sleep(Duration::from_millis(50)).await;
-        }
+        // the start at launch, or a restart, under way; and a stop, after which there is none
+        let _ = timeout(START_TIMEOUT, self.starts.over()).await;
         drop(self.busy.lock().await);
         loop {
-            if self.supervisor.state().is_none() {
-                return Err(self.trouble());
+            match self.supervisor.state() {
+                None => return Err(self.trouble()),
+                Some(State::Running) => return Ok(url),
+                Some(State::Starting) => {}
             }
-            if self.voices_answer(&url).await {
-                self.answered.store(true, Ordering::Relaxed);
-                return Ok(url);
-            }
-            if since.elapsed() > START_TIMEOUT {
+            let left = START_TIMEOUT.saturating_sub(since.elapsed());
+            if left.is_zero() {
                 return Err("Kokoro didn't answer within two minutes of its start.".into());
             }
-            sleep(POLL).await;
+            self.supervisor.wait_ready(left).await;
+            // the wait ends at once for one being stopped, which may take a while to go
+            if self.supervisor.is_stopping() {
+                sleep(POLL).await;
+            }
         }
     }
 
     /// Why speech can't be had now, without waiting: off, or a Kokoro nektar runs that has
-    /// stopped. None while it runs, starts, or is started elsewhere.
+    /// stopped or is being stopped. None while it runs, starts, or is started elsewhere.
     pub fn unavailable(&self) -> Option<String> {
         match &self.mode {
             Mode::External(_) => None,
             Mode::Off(why) => Some(format!("Speech is off: {why}")),
             Mode::Managed(_) => {
-                let starting =
-                    self.launching.load(Ordering::Relaxed) || self.busy.try_lock().is_err();
-                (!starting && self.supervisor.state().is_none()).then(|| self.trouble())
+                let runs = self.supervisor.state().is_some() && !self.supervisor.is_stopping();
+                (!runs && !self.starts.any()).then(|| self.trouble())
             }
         }
-    }
-
-    async fn voices_answer(&self, url: &str) -> bool {
-        let asked = self
-            .client
-            .get(format!("{url}/v1/audio/voices"))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await;
-        asked.is_ok_and(|response| response.status().is_success())
     }
 
     /// Why the Kokoro nektar runs doesn't answer.
@@ -389,6 +405,8 @@ impl KokoroServe {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -422,5 +440,150 @@ mod tests {
         assert!(managed.url().unwrap().starts_with("http://127.0.0.1:"));
         let off = new(false, None);
         assert_eq!(off.url(), None);
+    }
+
+    /// A Kokoro whose command is `script`, run by a shell.
+    fn kokoro(dir: &std::path::Path, script: &str) -> Arc<KokoroServe> {
+        let config = dir.join("config.toml");
+        // (the command has to say where it answers)
+        let table = format!("[kokoro_server]\ncommand = \"\"\"sh -c '{script}' {{port}}\"\"\"\n");
+        std::fs::write(&config, table).unwrap();
+        Arc::new(KokoroServe::new(
+            true,
+            None,
+            Some(config),
+            dir.join("kokoro.log"),
+        ))
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if done() {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never {what}");
+    }
+
+    #[tokio::test]
+    async fn one_being_stopped_isn_t_one_being_started() {
+        let dir = tempfile::tempdir().unwrap();
+        // it goes only once it may, whatever signal it gets
+        let (up, go) = (dir.path().join("up"), dir.path().join("go"));
+        let kokoro = kokoro(
+            dir.path(),
+            &format!(
+                "trap : TERM; touch {}; while [ ! -e {} ]; do sleep 0.02; done",
+                up.display(),
+                go.display()
+            ),
+        );
+        // before its start at launch has begun, it is one that starts
+        assert_eq!(kokoro.unavailable(), None);
+        kokoro.start_at_launch().await;
+        assert_eq!(kokoro.unavailable(), None);
+        until("up", || up.exists()).await;
+
+        let stopping = tokio::spawn({
+            let kokoro = kokoro.clone();
+            async move { kokoro.stop().await }
+        });
+        until("being stopped", || kokoro.supervisor.is_stopping()).await;
+        let why = "Kokoro isn't running. Start it in Settings → Speech.";
+        assert_eq!(kokoro.unavailable().as_deref(), Some(why));
+        // asked to start again meanwhile, it will
+        let restarting = tokio::spawn({
+            let kokoro = kokoro.clone();
+            async move { kokoro.restart().await }
+        });
+        until("asked to start", || kokoro.starts.any()).await;
+        assert_eq!(kokoro.unavailable(), None);
+
+        std::fs::write(&go, "").unwrap();
+        stopping.await.unwrap();
+        restarting.await.unwrap().unwrap();
+        assert!(!kokoro.starts.any());
+        // the one started since goes at once, as it may
+        until("gone", || kokoro.supervisor.state().is_none()).await;
+        assert!(kokoro.unavailable().is_some());
+    }
+
+    #[tokio::test]
+    async fn whoever_wants_speech_at_once_waits_for_the_start_at_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let kokoro = kokoro(dir.path(), "exit 4");
+        let mut asked = tokio::spawn({
+            let kokoro = kokoro.clone();
+            async move { kokoro.ready().await }
+        });
+        // it is asked before the start has begun, and waits rather than say none runs
+        let early = timeout(Duration::from_millis(200), &mut asked).await;
+        assert!(early.is_err(), "{early:?}");
+        kokoro.start_at_launch().await;
+        let said = timeout(Duration::from_secs(10), asked).await;
+        let why = said.expect("the wait ends").unwrap().unwrap_err();
+        assert_eq!(
+            why,
+            "Kokoro stopped (exit status: 4). Settings → Speech has more."
+        );
+    }
+
+    #[tokio::test]
+    async fn kokoro_is_ready_once_it_has_its_voices_not_once_its_port_answers() {
+        use axum::http::StatusCode;
+
+        let dir = tempfile::tempdir().unwrap();
+        // the test answers on its port, as the command would
+        let kokoro = kokoro(dir.path(), "exec sleep 30");
+        kokoro.start_at_launch().await;
+        let port = kokoro.url().unwrap().rsplit(':').next().unwrap().to_owned();
+        let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+            .await
+            .unwrap();
+        // (how often its voices were asked for, and whether it has them)
+        let asked = Arc::new(tokio::sync::watch::Sender::new((0, false)));
+        let voices = {
+            let asked = asked.clone();
+            axum::routing::get(async move || {
+                asked.send_modify(|(times, _)| *times += 1);
+                if asked.borrow().1 {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            })
+        };
+        let app = axum::Router::new().route("/v1/audio/voices", voices);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        // asked twice: the port has answered by then, and the first answer been read
+        let mut times = asked.subscribe();
+        let twice = times.wait_for(|(times, _)| *times >= 2);
+        let twice = timeout(Duration::from_secs(10), twice).await;
+        drop(twice.expect("its voices are asked for until they come"));
+        assert_eq!(kokoro.supervisor.state(), Some(State::Starting));
+
+        asked.send_modify(|(_, has)| *has = true);
+        let ready = timeout(Duration::from_secs(10), kokoro.ready()).await;
+        assert_eq!(ready.expect("the start ends"), Ok(kokoro.url().unwrap()));
+        assert_eq!(kokoro.supervisor.state(), Some(State::Running));
+        kokoro.stop().await;
+    }
+
+    #[tokio::test]
+    async fn speech_waits_for_no_start_when_there_is_none_at_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let kokoro = kokoro(dir.path(), "exit 4");
+        // turned off between Nektar's start and Kokoro's
+        let off = KokoroSettings {
+            start: false,
+            ..kokoro.settings()
+        };
+        kokoro.save(off).unwrap();
+        kokoro.start_at_launch().await;
+        let why = "Kokoro isn't running. Start it in Settings → Speech.";
+        assert_eq!(kokoro.unavailable().as_deref(), Some(why));
+        assert_eq!(kokoro.ready().await.unwrap_err(), why);
     }
 }

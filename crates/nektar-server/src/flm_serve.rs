@@ -14,7 +14,7 @@ use url::Url;
 
 use crate::library::ModelLibrary;
 use crate::serve_settings::{self, ServeSettings};
-use crate::supervisor::{ServeState, StartError, Supervisor, Target, answers};
+use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers};
 
 pub struct FlmServe {
     /// where flm serve answers, when nektar may start it there; why not, when not
@@ -267,7 +267,11 @@ impl FlmServe {
             used: false,
         };
         self.supervisor
-            .start(library.command(&args), target.addresses.clone(), started)
+            .start(
+                library.command(&args),
+                Ready::Port(target.addresses.clone()),
+                started,
+            )
             .map_err(StartError::Failed)
     }
 }

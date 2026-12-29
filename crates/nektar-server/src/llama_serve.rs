@@ -21,7 +21,7 @@ use crate::App;
 use crate::llama_models::LlamaModels;
 use crate::llama_options::Options;
 use crate::serve_settings::{self, LlamaSettings};
-use crate::supervisor::{ServeState, StartError, Supervisor, Target, answers, free_port};
+use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers, free_port};
 
 /// How long a router nektar is starting may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -395,7 +395,7 @@ impl LlamaServe {
             command.arg("--slot-save-path").arg(&self.slot_dir);
         }
         self.supervisor
-            .start(command, target.addresses.clone(), settings)
+            .start(command, Ready::Port(target.addresses.clone()), settings)
             .map_err(StartError::Failed)
     }
 }

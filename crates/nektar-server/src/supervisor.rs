@@ -3,7 +3,8 @@
 //!
 //! The server runs in a process group of its own, so stopping it stops what it started too
 //! (llama.cpp's router starts a server for each model it loads). Its output goes to a log file,
-//! whose last lines say why it failed if it does. It's ready once it answers on its port.
+//! whose last lines say why it failed if it does. It's ready once it answers on its port, or, for
+//! one whose port may answer first, once a page of it does ([`Ready`]).
 //! Stopping it sends SIGTERM to the group, and SIGKILL if it hasn't gone within 10 seconds. If
 //! nektar dies without stopping it (killed, or crashed), the server gets a SIGTERM too, so it
 //! doesn't stay behind holding a model's memory.
@@ -25,6 +26,10 @@ use tokio::time::{sleep, timeout};
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a check that something answers on a port may take.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long a check that a server's page answers may take.
+const PAGE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a started server is asked whether it is ready.
+const ASK_EVERY: Duration = Duration::from_millis(250);
 /// How many of the log's last lines a failure shows.
 const TAIL_LINES: usize = 8;
 
@@ -41,6 +46,30 @@ impl Target {
         Self {
             port,
             addresses: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
+        }
+    }
+}
+
+/// What says that a started server is ready.
+pub enum Ready {
+    /// something listens at one of the addresses
+    Port(Vec<SocketAddr>),
+    /// the page at `url` answers with success: for a server whose port answers before it does, as
+    /// a container's does
+    Page {
+        client: reqwest::Client,
+        url: String,
+    },
+}
+
+impl Ready {
+    async fn now(&self) -> bool {
+        match self {
+            Self::Port(addresses) => answers(addresses).await,
+            Self::Page { client, url } => {
+                let asked = client.get(url).timeout(PAGE_TIMEOUT).send().await;
+                asked.is_ok_and(|response| response.status().is_success())
+            }
         }
     }
 }
@@ -134,7 +163,7 @@ struct Process<S> {
 /// How far a started server has come.
 #[derive(Clone, Copy, Default)]
 struct Stage {
-    /// it answers on its port
+    /// it answers, as its [`Ready`] says
     ready: bool,
     /// nektar is stopping it
     stopping: bool,
@@ -159,13 +188,8 @@ impl<S: Send + 'static> Supervisor<S> {
     }
 
     /// Starts `command`, its output going to the log, unless the server nektar started runs.
-    /// It's ready once something answers at `addresses`.
-    pub fn start(
-        &self,
-        mut command: Command,
-        addresses: Vec<SocketAddr>,
-        started: S,
-    ) -> Result<(), String> {
+    /// It runs once it is `ready`.
+    pub fn start(&self, mut command: Command, ready: Ready, started: S) -> Result<(), String> {
         if self.run.lock().process.is_some() {
             return Ok(());
         }
@@ -196,7 +220,7 @@ impl<S: Send + 'static> Supervisor<S> {
             child,
             group,
             self.run.clone(),
-            addresses,
+            ready,
             self.log_file.clone(),
             stage,
         ));
@@ -245,6 +269,13 @@ impl<S: Send + 'static> Supervisor<S> {
         })
     }
 
+    /// Whether nektar is stopping the server it started, which hasn't gone yet.
+    pub fn is_stopping(&self) -> bool {
+        let run = self.run.lock();
+        let process = run.process.as_ref();
+        process.is_some_and(|process| process.stage.borrow().stopping)
+    }
+
     /// Why the last server nektar started stopped by itself, or couldn't start.
     pub fn failure(&self) -> Option<String> {
         self.run.lock().failure.clone()
@@ -261,7 +292,7 @@ impl<S: Send + 'static> Supervisor<S> {
         run.process.as_mut().map(|process| f(&mut process.started))
     }
 
-    /// Waits, up to `limit`, for a server nektar is starting to answer on its port.
+    /// Waits, up to `limit`, for a server nektar is starting to be ready.
     pub async fn wait_ready(&self, limit: Duration) {
         let starting = self
             .run
@@ -317,13 +348,13 @@ async fn follow<S>(
     mut child: Child,
     group: i32,
     run: Arc<Mutex<Run<S>>>,
-    addresses: Vec<SocketAddr>,
+    ready: Ready,
     log_file: PathBuf,
     stage: watch::Sender<Stage>,
 ) {
     let answering = async {
-        while !answers(&addresses).await {
-            sleep(Duration::from_millis(250)).await;
+        while !ready.now().await {
+            sleep(ASK_EVERY).await;
         }
     };
     let status = tokio::select! {
@@ -414,7 +445,11 @@ mod tests {
         // the server's own child, in its process group, writes where it was started
         let script = "sleep 30 & echo started; wait";
         supervisor
-            .start(shell(script), Target::loopback(port).addresses, 7)
+            .start(
+                shell(script),
+                Ready::Port(Target::loopback(port).addresses),
+                7,
+            )
             .unwrap();
         assert_eq!(supervisor.state(), Some(State::Starting));
         assert_eq!(supervisor.with_started(|s| *s), Some(7));
@@ -448,6 +483,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_ready_by_its_page_starts_until_that_answers_with_success() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::http::StatusCode;
+
+        // its port answers from the start, and its page the third time it is asked for
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (seen, up) = (asked.clone(), Arc::new(tokio::sync::Notify::new()));
+        let may = up.clone();
+        let page = axum::routing::get(move || {
+            let (seen, may) = (seen.clone(), may.clone());
+            async move {
+                match seen.fetch_add(1, Ordering::SeqCst) {
+                    0 => StatusCode::SERVICE_UNAVAILABLE,
+                    1 => {
+                        may.notified().await;
+                        StatusCode::NOT_FOUND
+                    }
+                    _ => StatusCode::OK,
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/voices", page);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::new("test server", dir.path().join("server.log"));
+        let ready = Ready::Page {
+            client: reqwest::Client::new(),
+            url: format!("http://{address}/voices"),
+        };
+        supervisor.start(shell("sleep 30"), ready, ()).unwrap();
+        let twice = async {
+            while asked.load(Ordering::SeqCst) < 2 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), twice)
+            .await
+            .expect("a page that refuses is asked again");
+        assert!(answers(&[address]).await);
+        assert_eq!(supervisor.state(), Some(State::Starting));
+        up.notify_one();
+        supervisor.wait_ready(Duration::from_secs(10)).await;
+        assert_eq!(supervisor.state(), Some(State::Running));
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        assert!(!supervisor.is_stopping());
+        supervisor.stop().await;
+    }
+
+    #[tokio::test]
     async fn the_wait_for_a_server_ends_when_it_is_stopped_or_goes() {
         use std::time::Instant;
 
@@ -457,11 +547,10 @@ mod tests {
             dir.path().join("server.log"),
         ));
         // nothing answers on its port, so it is never ready
-        let addresses = Target::loopback(free_port().unwrap()).addresses;
+        let port = free_port().unwrap();
+        let ready = || Ready::Port(Target::loopback(port).addresses);
         let long = Duration::from_secs(30);
-        supervisor
-            .start(shell("sleep 30"), addresses.clone(), ())
-            .unwrap();
+        supervisor.start(shell("sleep 30"), ready(), ()).unwrap();
         let waiting = {
             let supervisor = supervisor.clone();
             tokio::spawn(async move {
@@ -476,7 +565,7 @@ mod tests {
 
         // one that ends by itself
         supervisor
-            .start(shell("sleep 0.2; exit 3"), addresses, ())
+            .start(shell("sleep 0.2; exit 3"), ready(), ())
             .unwrap();
         let since = Instant::now();
         supervisor.wait_ready(long).await;
@@ -497,7 +586,7 @@ mod tests {
         supervisor
             .start(
                 shell(script),
-                Target::loopback(free_port().unwrap()).addresses,
+                Ready::Port(Target::loopback(free_port().unwrap()).addresses),
                 (),
             )
             .unwrap();
@@ -508,7 +597,9 @@ mod tests {
         );
 
         let missing = Command::new(dir.path().join("no-such-server"));
-        let why = supervisor.start(missing, Vec::new(), ()).unwrap_err();
+        let why = supervisor
+            .start(missing, Ready::Port(Vec::new()), ())
+            .unwrap_err();
         assert!(why.starts_with("Couldn't start "), "{why}");
         assert_eq!(supervisor.failure(), Some(why));
     }
