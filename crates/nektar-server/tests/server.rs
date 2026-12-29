@@ -922,7 +922,8 @@ async fn stopping_a_reply_closes_the_upstream_connection() {
         .count()
         < 3
     {
-        let n = stream.read(&mut buffer).await.unwrap();
+        let more = stream.read(&mut buffer);
+        let n = in_time("the reply comes on", more).await.unwrap();
         assert!(n > 0, "the reply ended early");
         received.extend_from_slice(&buffer[..n]);
     }
@@ -2947,7 +2948,8 @@ async fn codex_going_away_stops_flm() {
         .count()
         < 3
     {
-        let n = stream.read(&mut buffer).await.unwrap();
+        let more = stream.read(&mut buffer);
+        let n = in_time("the reply comes on", more).await.unwrap();
         assert!(n > 0, "the reply ended early");
         received.extend_from_slice(&buffer[..n]);
     }
@@ -3498,7 +3500,8 @@ async fn model_removal_refuses_a_chat_or_responses_in_flight() {
             .await
             .unwrap();
         let mut head = [0; 12];
-        stream.read_exact(&mut head).await.unwrap();
+        let begun = stream.read_exact(&mut head);
+        in_time("the reply begins", begun).await.unwrap();
         assert_eq!(&head, b"HTTP/1.1 200", "{path}");
 
         let refused = nektar
@@ -3536,7 +3539,8 @@ async fn model_removal_refuses_new_replies_while_it_runs() {
                 .await
                 .unwrap();
             let mut raw = Vec::new();
-            stream.read_to_end(&mut raw).await.unwrap();
+            let answer = stream.read_to_end(&mut raw);
+            in_time("the removal's answer", answer).await.unwrap();
             String::from_utf8_lossy(&raw).into_owned()
         }
     });
@@ -5248,7 +5252,10 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
     let mut said = Vec::new();
     let url = loop {
         let mut piece = [0u8; 256];
-        let n = out.read(&mut piece).await.unwrap();
+        let more = out.read(&mut piece);
+        let n = in_time("nektar-server says where it is", more)
+            .await
+            .unwrap();
         assert!(
             n > 0,
             "nektar-server said: {}",
@@ -5284,7 +5291,7 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
 
     // killed outright: nektar can't stop it, but the router hears of it
     nektar.start_kill().unwrap();
-    nektar.wait().await.unwrap();
+    in_time("nektar-server ends", nektar.wait()).await.unwrap();
     eventually("the router ends with nektar", async || {
         !answers(router).await
     })
@@ -12177,7 +12184,12 @@ async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
     assert_eq!(stopped.status, 204);
     let reply = finished_reply(&nektar, "chat", "r1").await;
     assert_eq!(reply["finish"], "aborted");
-    assert!(reply["content"].as_str().unwrap().len() < 200);
+    // it has all that was written until then, and no more
+    let told = followed(&nektar, &turn).await;
+    let told = told.iter().filter(|e| e["type"] == "content");
+    let told: String = told.filter_map(|e| e["text"].as_str()).collect();
+    assert_eq!(reply["content"], told);
+    assert!(told.starts_with(grown["content"].as_str().unwrap()));
     assert!(nektar.flm.stream_ended(PATIENCE).await);
 }
 
@@ -12233,7 +12245,7 @@ async fn once_told(nektar: &Nektar, turn: &str, what: &str, is: impl Fn(&Value) 
     let url = format!("{}/turns/{turn}/events", nektar.server.url());
     let (name, value) = PAGE[0];
     let asked = reqwest::Client::new().get(url).header(name, value);
-    let mut events = asked.send().await.unwrap();
+    let mut events = in_time("the turn's events", asked.send()).await.unwrap();
     let told = async {
         let mut read = Vec::new();
         while let Some(more) = events.chunk().await.unwrap() {
@@ -19835,7 +19847,8 @@ async fn open_speech(nektar: &Nektar, body: Value) -> TcpStream {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0u8];
-        stream.read_exact(&mut byte).await.unwrap();
+        let more = stream.read_exact(&mut byte);
+        in_time("the speech begins", more).await.unwrap();
         head.push(byte[0]);
     }
     assert!(
@@ -20320,7 +20333,8 @@ async fn hanging_up_a_reply_s_audio_stops_its_making() {
     );
     stream.write_all(&request).await.unwrap();
     let mut head = [0u8; 12];
-    stream.read_exact(&mut head).await.unwrap();
+    let begun = stream.read_exact(&mut head);
+    in_time("the audio begins", begun).await.unwrap();
     assert!(
         head.starts_with(b"HTTP/1.1 200"),
         "{}",

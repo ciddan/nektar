@@ -53,6 +53,8 @@ pub struct Asked {
     pub path: String,
     pub headers: HeaderMap,
     pub body: Bytes,
+    /// its body, when that is JSON: read once, as the tests ask for it again and again
+    pub json: Option<Value>,
     pub at: Instant,
 }
 
@@ -60,11 +62,6 @@ impl Asked {
     /// The header `name`, when it has one that is text.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name)?.to_str().ok()
-    }
-
-    /// Its body, when that is JSON.
-    pub fn json(&self) -> Option<Value> {
-        serde_json::from_slice(&self.body).ok()
     }
 }
 
@@ -84,10 +81,10 @@ impl Record {
     }
 
     /// What `of` makes of each JSON body posted to `path`.
-    pub fn posted<T>(&self, path: &str, of: impl Fn(&Asked, Value) -> T) -> Vec<T> {
+    pub fn posted<T>(&self, path: &str, of: impl Fn(&Asked, &Value) -> T) -> Vec<T> {
         self.each(|asked| {
             let there = asked.method == Method::POST && asked.path == path;
-            Some(of(asked, asked.json().filter(|_| there)?))
+            Some(of(asked, asked.json.as_ref().filter(|_| there)?))
         })
     }
 
@@ -110,6 +107,7 @@ async fn keep(State(record): State<Record>, request: Request, next: Next) -> Res
         path: parts.uri.to_string(),
         headers: parts.headers.clone(),
         body: body.clone(),
+        json: serde_json::from_slice(&body).ok(),
         at,
     });
     next.run(Request::from_parts(parts, Body::from(body))).await

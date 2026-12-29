@@ -263,7 +263,7 @@ impl FakeLlama {
 
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.requests.posted(crate::CHAT, |_, body| body)
+        self.requests.posted(crate::CHAT, |_, body| body.clone())
     }
 
     /// The texts `/tokenize` counted, in order.

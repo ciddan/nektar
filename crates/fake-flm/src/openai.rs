@@ -68,7 +68,7 @@ impl FakeOpenAi {
 
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.requests.posted(CHAT, |_, body| body)
+        self.requests.posted(CHAT, |_, body| body.clone())
     }
 
     /// The headers of the chat requests received, by name, in order.

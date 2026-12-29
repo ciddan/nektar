@@ -85,7 +85,7 @@ impl FakeKokoro {
 
     /// The speech requests' bodies, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.requests.posted(SPEECH, |_, body| body)
+        self.requests.posted(SPEECH, |_, body| body.clone())
     }
 
     /// When each speech request came, in order.
@@ -102,10 +102,9 @@ impl FakeKokoro {
 
     /// The speech requests' inputs, in order.
     pub fn inputs(&self) -> Vec<String> {
-        self.requests()
-            .iter()
-            .map(|r| r["input"].as_str().unwrap_or_default().to_owned())
-            .collect()
+        self.requests.posted(SPEECH, |_, body| {
+            body["input"].as_str().unwrap_or_default().to_owned()
+        })
     }
 
     /// The most pieces it was making at once.

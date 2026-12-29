@@ -286,12 +286,12 @@ impl FakeFlm {
 
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.requests.posted(CHAT, |_, body| body)
+        self.requests.posted(CHAT, |_, body| body.clone())
     }
 
     /// Forgets the chat requests it got so far, and answers them: for a test with many turns.
     pub fn take_requests(&self) -> Vec<Value> {
-        self.requests.take().posted(CHAT, |_, body| body)
+        self.requests.take().posted(CHAT, |_, body| body.clone())
     }
 
     /// Each chat request's Authorization header, in order: `None` where it had none.
