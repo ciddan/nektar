@@ -411,8 +411,9 @@ async function summaryTurn(
 }
 
 /** Follows the reply being written in `conv`, if one is, as when the page is opened again while
- * the server writes it. */
-export async function joinTurn(conv: Conv) {
+ * the server writes it. `signal` gives up on a turn that doesn't begin; one that has is followed
+ * to its end. */
+export async function joinTurn(conv: Conv, signal?: AbortSignal) {
   if (chat.busy || (!conv.messages.length && !shownQueue().length)) return
   const info = await runningTurn(conv.id).catch(() => undefined)
   if (chat.busy || store.cur !== conv) return
@@ -430,7 +431,7 @@ export async function joinTurn(conv: Conv) {
   // turn began with, as its events do.
   if (!known(conv, info.first)) await catchUp(conv)
   if (!known(conv, info.first)) {
-    await turnBegun(info.turn)
+    await turnBegun(info.turn, signal)
     await catchUp(conv)
   }
   if (chat.busy || store.cur !== conv) return
@@ -439,9 +440,11 @@ export async function joinTurn(conv: Conv) {
 }
 
 /** Settles once turn `turn` has an event: what it began with is saved by then. Or once the server
- * no longer has it. */
-async function turnBegun(turn: string) {
+ * no longer has it, or `signal` gives up on it. */
+async function turnBegun(turn: string, signal?: AbortSignal) {
+  if (signal?.aborted) return
   const begun = new AbortController()
+  signal?.addEventListener('abort', () => begun.abort())
   await followStream<TurnEvent>(
     turnEventsPath(turn),
     () => {

@@ -5,7 +5,7 @@
 import { RequestError, serverEvents } from './http'
 
 /** How long a stream may be quiet: the server says it's there every 15 s. */
-export const QUIET_FOR = 25_000
+const QUIET_FOR = 25_000
 /** How often the quiet is looked at. */
 const LOOK_EVERY = 5000
 /** The quiet after which a page shown again doesn't trust the connection it left. */
@@ -48,11 +48,17 @@ export async function followStream<E>(
   signal?: AbortSignal,
 ): Promise<'ended' | 'gone' | 'stopped'> {
   let ended = false
+  let begun = false
   let seen: number | undefined
   let heard = Date.now()
   let stream = new AbortController()
+  // The stream has said it's there, and nothing else yet. It is asked for again then, in case the
+  // server has it no longer (a turn that couldn't start): one that is there still has lost nothing.
+  let onlyThere = false
+  let askAgain = false
   const watch = setInterval(() => {
-    if (Date.now() - heard > QUIET_FOR) stream.abort()
+    askAgain ||= onlyThere
+    if (askAgain || Date.now() - heard > QUIET_FOR) stream.abort()
   }, LOOK_EVERY)
   const shown = () => {
     if (pageShown() && Date.now() - heard > TRUSTED_FOR) stream.abort()
@@ -63,20 +69,29 @@ export async function followStream<E>(
   try {
     for (let tries = 0; !signal?.aborted; tries++) {
       stream = new AbortController()
+      onlyThere = askAgain = false
       heard = Date.now()
       try {
-        const events = serverEvents<E>(path, stream.signal, seen, () => (heard = Date.now()))
+        const events = serverEvents<E>(path, stream.signal, seen, () => {
+          heard = Date.now()
+          onlyThere = !begun
+        })
         for await (const { id, event: next } of events) {
           if (signal?.aborted) return 'stopped'
           if (id) seen = id
           tries = 0
+          begun = true
+          onlyThere = false
           if (event(next)) ended = true
         }
       } catch (e) {
         if (!ended && e instanceof RequestError && e.status === 404) return 'gone'
       }
       if (ended) return 'ended'
-      if (!signal?.aborted) await beforeRetry(tries, signal)
+      if (signal?.aborted) break
+      // (it answers, so there is nothing to wait for)
+      if (askAgain) tries = -1
+      else await beforeRetry(tries, signal)
     }
     return 'stopped'
   } finally {

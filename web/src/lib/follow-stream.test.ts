@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { eventServer } from './event-streams.test-server'
-import { followStream, QUIET_FOR } from './follow-stream'
+import { followStream } from './follow-stream'
 
 let server: ReturnType<typeof eventServer>
 
@@ -121,7 +121,7 @@ test('a connection gone silent is let go, and one that says it is there is not',
   }
   await pass()
   expect(first.aborted).toBe(false)
-  await pass(QUIET_FOR + 10_000)
+  await pass(35_000)
   expect(first.aborted).toBe(true)
   expect(server.streams).toHaveLength(2)
   expect(server.last.after).toBe('1')
@@ -129,6 +129,35 @@ test('a connection gone silent is let go, and one that says it is there is not',
   server.last.close()
   await pass()
   expect(followed.how).toBe('ended')
+})
+
+test('a stream that says it is there and brings nothing is asked for again', async () => {
+  const followed = await following()
+  /** The stream says it's there, until the page asks for it again. */
+  const saysOnlyThere = async () => {
+    const { last } = server
+    while (!last.aborted) {
+      last.comment()
+      await pass(1000)
+    }
+  }
+  // as slow to begin as it likes, it is there each time
+  for (let k = 0; k < 5; k++) await saysOnlyThere()
+  expect(server.streams).toHaveLength(6)
+  expect(followed.how).toBe('')
+  // until the server has it no longer
+  server.gone = true
+  await saysOnlyThere()
+  expect(followed).toEqual({ words: [], how: 'gone' })
+})
+
+test('one that ends at once each time is not asked for without a pause', async () => {
+  await following()
+  for (let k = 0; k < 4; k++) {
+    server.last.close()
+    await pass(100)
+  }
+  expect(server.streams).toHaveLength(1)
 })
 
 test('a page shown again doesn’t trust a connection that has been quiet meanwhile', async () => {

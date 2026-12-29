@@ -12,6 +12,9 @@ import { loadQueue, queue } from './queue.svelte'
 import { chat } from './turn-state.svelte'
 
 const LOOK_EVERY = 1000
+/** How long a look may take, but for the reply it finds, which is followed to its end: then it is
+ * given up on, and the next one looks. */
+const LOOK_FOR = 30_000
 
 /** Queued messages of the open chat the server has sent that the page doesn't show yet, each
  * with the times it was looked for. */
@@ -29,7 +32,7 @@ export function watchQueue() {
       queue.conv === store.cur.id &&
       (unseen.size > 0 || queue.items.some((q) => !q.held || q.ahead)),
   )
-  let looking = false
+  let looking: AbortController | null = null
   $effect(() => {
     if (!waits) {
       untrack(() => unseen.clear())
@@ -38,25 +41,32 @@ export function watchQueue() {
     const timer = setInterval(() => {
       const cur = store.cur
       if (!cur || chat.busy || looking) return
-      looking = true
-      void look(cur).finally(() => (looking = false))
+      const mine = new AbortController()
+      looking = mine
+      const over = () => {
+        clearTimeout(late)
+        mine.abort()
+        if (looking === mine) looking = null
+      }
+      const late = setTimeout(over, LOOK_FOR)
+      void look(cur, mine.signal).finally(over)
     }, LOOK_EVERY)
     return () => clearInterval(timer)
   })
 }
 
 /** One look at the open chat `cur`: its queue read again, what left it shown, and the reply
- * being written followed. */
-async function look(cur: Conv) {
+ * being written followed. `signal` gives up on it. */
+async function look(cur: Conv, signal: AbortSignal) {
   const before = queue.items.map((q) => q.id)
   await loadQueue(cur.id)
   // (another chat is open now, and the queue is that one's)
-  if (store.cur !== cur) return
+  if (store.cur !== cur || signal.aborted) return
   for (const id of before) if (!queue.items.some((q) => q.id === id)) unseen.set(id, 0)
   if (unseen.size) await catchUp(cur)
   for (const [id, looks] of unseen) {
     if (known(cur, id) || looks + 1 >= LOOKS) unseen.delete(id)
     else unseen.set(id, looks + 1)
   }
-  await joinTurn(cur)
+  await joinTurn(cur, signal)
 }
