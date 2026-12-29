@@ -2238,7 +2238,7 @@ What the server does:
     binds.
 11. **A reply stopped right after it asked for a training** is told how to connect after all.
 12. **No new settings for now** (not as recommended). The constants listed under "Found while
-    fixing" stay constants: they haven't been missed. One exception, not yet named.
+    fixing" stay constants: they haven't been missed.
 13. **Left as they are**: a removal of FLM's and a download from Hugging Face don't wait for each
     other; an install that finds the cache full of running installs is stopped; ComfyUI is given
     up on after five misses; the rounds keep their fields in Settings.
