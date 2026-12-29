@@ -88,6 +88,11 @@ a fresh store when upgrading from a version that kept chats and preferences in b
 A store this version has opened, which it gave a table for skills, is one an older version
 refuses to open.
 
+To back up or move the data, stop Nektar first, then copy the data folder. What was written last
+may still be in `nektar.db-wal`, beside `nektar.db`, which is SQLite's: when it is there, it goes
+with `nektar.db`, which without it misses those writes. A copy made while Nektar runs may not
+open, or may be of no one moment.
+
 A debug build, as `cargo run`, `pnpm --dir web tauri dev` and the tests build, keeps its data in
 `.dev-data/` in the checkout instead, so developing never reads or changes the installed app's
 chats. It shares the installed app's llama.cpp models. `NEKTAR_DATA` and `--data-dir` still

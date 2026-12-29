@@ -204,7 +204,8 @@ them first and saves all of them in one go, so a refused import saves nothing.
 Documents are in the same SQLite database as the chats (`nektar.db` in the data folder,
 [running.md](running.md)): a row per document, its versions with their JSON, and each version's
 files, whose bytes are kept once by their hash with the chats' attachments. A full-text index
-of each document's latest version serves the search. Backing up the data folder backs them up.
+of each document's latest version serves the search. Backing up the data folder backs them up:
+stop Nektar first ([running.md](running.md#where-the-data-lives)).
 
 The page's routes, all under `/store/` and for the page only:
 
