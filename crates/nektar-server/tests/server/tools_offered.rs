@@ -115,25 +115,29 @@ async fn set(nektar: &Nektar, settings: Value) {
     assert_eq!(saved.status, 204, "{}", saved.text());
 }
 
-/// A server that has all of `has`.
-async fn started(dir: &Path, has: Has) -> (Nektar, FakeRunPod) {
+/// A server that has all of `has`, and the stand-ins to keep while it is asked.
+async fn started(dir: &Path, has: Has) -> (Nektar, Vec<Box<dyn std::any::Any>>) {
     let runpod = FakeRunPod::start(0).await.unwrap();
-    let searx = if has.searx {
-        Some(fake_searx().await.0)
-    } else {
-        None
-    };
+    let runpod_url = Some(runpod.url());
+    let mut others: Vec<Box<dyn std::any::Any>> = vec![Box::new(runpod)];
+    let mut searx = None;
+    if has.searx {
+        let (url, served, _searches) = fake_searx().await;
+        searx = Some(url);
+        others.push(Box::new(served));
+    }
     let mut config = None;
     if has.comfy {
-        let (comfy, _task) = FakeComfy::start().await;
-        let text = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+        let comfy = FakeComfy::start().await;
+        let text = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
         config = Some(&*Box::leak(text.into_boxed_str()));
+        others.push(Box::new(comfy));
     }
     let nektar = nektar_with(Options {
         searx,
         config_file: config,
         podman: has.code.then(|| fake_podman(dir)),
-        runpod_url: Some(runpod.url()),
+        runpod_url,
         ..Options::default()
     })
     .await;
@@ -141,7 +145,7 @@ async fn started(dir: &Path, has: Has) -> (Nektar, FakeRunPod) {
         fs::write(dir.join("podman/image"), "").unwrap();
     }
     nektar.flm.set_delay(Duration::ZERO);
-    (nektar, runpod)
+    (nektar, others)
 }
 
 /// The skills a turn may have: what each is, as it is saved, and whether the user chose it.
@@ -183,7 +187,7 @@ async fn skills(nektar: &Nektar) -> Vec<(&'static str, Option<Value>, bool)> {
 /// The turns of one server: each skill's, with each model.
 async fn turns(has: Has) -> Vec<Turn> {
     let dir = tempfile::tempdir().unwrap();
-    let (nektar, _runpod) = started(dir.path(), has).await;
+    let (nektar, _others) = started(dir.path(), has).await;
     let mut all = Vec::new();
     set(&nektar, with(limits(), json!({"memories": has.more}))).await;
     if has.more {

@@ -21,7 +21,6 @@
 //! permission away, and each request's method and path are kept.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -31,8 +30,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+
+use crate::serve::{Record, Served, serve};
 
 /// The key it takes.
 pub const RUNPOD_KEY: &str = "rpa_fake_key";
@@ -41,11 +40,11 @@ pub const RUNPOD_TEMPLATE: &str = "fake1template";
 
 #[derive(Default)]
 struct Account {
-    /// each request's method and path, with its query
-    requests: Vec<String>,
     /// the beginnings of the paths the key may not ask for
     refused: Vec<String>,
     pods: Vec<FakePod>,
+    /// the pod each `Idempotency-Key` made, by its id
+    keys: BTreeMap<String, String>,
     /// how many were ever made, for their ids
     made: usize,
     creates: VecDeque<Create>,
@@ -142,17 +141,16 @@ type Shared = Arc<Mutex<Account>>;
 
 /// The stand-in, answering in the background until dropped.
 pub struct FakeRunPod {
-    pub addr: SocketAddr,
     state: Shared,
-    task: JoinHandle<()>,
+    requests: Record,
+    served: Served,
 }
 
 impl FakeRunPod {
     /// Starts on `port` (0: a free one).
     pub async fn start(port: u16) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-        let addr = listener.local_addr()?;
         let state = Shared::default();
+        let requests = Record::default();
         let app = Router::new()
             .route("/v2/billing/balance", get(balance))
             .route("/v2/templates/{id}", get(template))
@@ -165,22 +163,23 @@ impl FakeRunPod {
             .fallback(|| async { problem(StatusCode::NOT_FOUND, "Not Found", "no such route") })
             .layer(middleware::from_fn_with_state(state.clone(), check))
             .with_state(state.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("the stand-in RunPod serves");
-        });
-        Ok(Self { addr, state, task })
+        let served = serve(port, requests.of(app)).await?;
+        Ok(Self {
+            state,
+            requests,
+            served,
+        })
     }
 
     /// Its address, as RunPod's own is given.
     pub fn url(&self) -> String {
-        format!("http://{}/v2", self.addr)
+        format!("{}/v2", self.served.url())
     }
 
     /// The requests received, in order: `GET /v2/billing/balance`.
     pub fn requests(&self) -> Vec<String> {
-        self.state.lock().unwrap().requests.clone()
+        self.requests
+            .each(|asked| Some(format!("{} {}", asked.method, asked.path)))
     }
 
     /// Answers 403 from now on to requests whose path begins with `path`: `/templates/`.
@@ -281,25 +280,17 @@ impl FakeRunPod {
     }
 }
 
-impl Drop for FakeRunPod {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 /// An error, as RunPod words one.
 fn problem(status: StatusCode, title: &str, detail: &str) -> Response {
     let error = json!({"title": title, "status": status.as_u16(), "detail": detail});
     (status, axum::Json(error)).into_response()
 }
 
-/// Keeps the request, and refuses one without the key, or without the permission.
+/// Refuses a request without the key, or without the permission.
 async fn check(State(state): State<Shared>, request: Request, next: Next) -> Response {
     let path = request.uri().path().to_owned();
-    let asked = format!("{} {}", request.method(), request.uri());
     let refused = {
-        let mut account = state.lock().unwrap();
-        account.requests.push(asked);
+        let account = state.lock().unwrap();
         account.refused.iter().any(|start| path.starts_with(start))
     };
     let given = request
@@ -425,10 +416,19 @@ async fn pods(State(state): State<Shared>) -> axum::Json<Value> {
     axum::Json(json!({"pods": pods, "pagination": {"nextCursor": null, "hasNextPage": false}}))
 }
 
-/// Makes a pod, or does what the test said would come of it. A request RunPod itself would take
-/// but Nektar must never send is refused: the Community Cloud, no `stopAt`, or no password.
-async fn create(State(state): State<Shared>, body: axum::Json<Value>) -> Response {
-    let sane = body["cloud"] == "SECURE"
+/// Makes a pod, or does what the test said would come of it. A request that comes again, by its
+/// `Idempotency-Key`, makes no other. One RunPod itself would take but Nektar must never send is
+/// refused: the Community Cloud, no `stopAt`, no password, or no key of its own.
+async fn create(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    body: axum::Json<Value>,
+) -> Response {
+    let key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok());
+    let key = key.unwrap_or_default().to_owned();
+    let sane = !key.is_empty()
+        && body["name"] == key
+        && body["cloud"] == "SECURE"
         && body["stopAt"].is_string()
         && body["env"]["AI_TOOLKIT_AUTH"].is_string()
         && body["templateId"] == RUNPOD_TEMPLATE;
@@ -442,9 +442,19 @@ async fn create(State(state): State<Shared>, body: axum::Json<Value>) -> Respons
     let own_error = || problem(StatusCode::BAD_GATEWAY, "Bad Gateway", "try again");
     let (what, made) = {
         let mut account = state.lock().unwrap();
+        if let Some(before) = account.keys.get(&key).cloned() {
+            return match account.pod(&before) {
+                Some(pod) => (StatusCode::CREATED, axum::Json(pod.json())).into_response(),
+                None => no_pod(),
+            };
+        }
         let what = account.creates.pop_front().unwrap_or(Create::Made);
         let made = !matches!(what, Create::Refused(..) | Create::Lost);
-        (what, made.then(|| account.make(&body)))
+        let made = made.then(|| account.make(&body));
+        if let Some(pod) = &made {
+            account.keys.insert(key, pod.id.clone());
+        }
+        (what, made)
     };
     match (what, made) {
         (Create::Made, Some(pod)) => (StatusCode::CREATED, axum::Json(pod.json())).into_response(),

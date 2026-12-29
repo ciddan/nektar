@@ -27,6 +27,7 @@ mod llama;
 mod openai;
 mod ports;
 mod runpod;
+mod serve;
 
 pub use broken::{Broken, BrokenService};
 pub use hf::{FakeHf, HF_COMMIT};
@@ -40,8 +41,8 @@ pub use ports::held_port;
 pub use runpod::{Create, FakeJob, FakePod, FakeRunPod, FakeToolkit, RUNPOD_KEY, RUNPOD_TEMPLATE};
 
 use hold::Held;
+pub use serve::{Asked, Record, Served, serve};
 
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,9 +54,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+
+/// Where FLM and llama-server are asked for replies.
+const CHAT: &str = "/v1/chat/completions";
 
 /// The models FLM lists: hauhau reads images, qwen3:0.6b doesn't, and the 27b runs on the GPU.
 pub fn models() -> Value {
@@ -166,11 +168,6 @@ struct Shared {
 }
 
 struct Recorded {
-    requests: Vec<Value>,
-    /// each chat request's Authorization header, if it had one
-    authorizations: Vec<Option<String>>,
-    /// each chat request's traceparent header, if it had one
-    traceparents: Vec<Option<String>>,
     disconnects: u32,
     loaded: Option<String>,
     npu_active: u64,
@@ -224,27 +221,11 @@ impl Recorded {
             _ => None,
         }
     }
-
-    /// The headers of a chat request the tests look at.
-    fn record_headers(&mut self, headers: &axum::http::HeaderMap) {
-        let header = |name: &str| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-        };
-        self.authorizations
-            .push(header(header::AUTHORIZATION.as_str()));
-        self.traceparents.push(header("traceparent"));
-    }
 }
 
 impl Default for Recorded {
     fn default() -> Self {
         Self {
-            requests: Vec::new(),
-            authorizations: Vec::new(),
-            traceparents: Vec::new(),
             disconnects: 0,
             loaded: None,
             npu_active: 0,
@@ -262,17 +243,16 @@ impl Default for Recorded {
 
 /// The stand-in, answering in the background until dropped.
 pub struct FakeFlm {
-    pub addr: SocketAddr,
     shared: Arc<Shared>,
-    task: JoinHandle<()>,
+    requests: Record,
+    served: Served,
 }
 
 impl FakeFlm {
     /// Starts on `port` (0: a free one).
     pub async fn start(port: u16) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-        let addr = listener.local_addr()?;
         let shared = Arc::new(Shared::default());
+        let requests = Record::default();
         let app = Router::new()
             .route(
                 "/v1/version",
@@ -284,7 +264,7 @@ impl FakeFlm {
             )
             .route("/api/ps", get(loaded_model))
             .route("/api/npu/status", get(npu_status))
-            .route("/v1/chat/completions", post(chat))
+            .route(CHAT, post(chat))
             .fallback(|| async {
                 (
                     StatusCode::NOT_FOUND,
@@ -292,40 +272,45 @@ impl FakeFlm {
                 )
             })
             .with_state(shared.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("the stand-in FLM serves");
-        });
-        Ok(Self { addr, shared, task })
+        let served = serve(port, requests.of(app)).await?;
+        Ok(Self {
+            shared,
+            requests,
+            served,
+        })
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.served.url()
     }
 
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.shared.state.lock().unwrap().requests.clone()
+        self.requests.posted(CHAT, |_, body| body)
     }
 
     /// Forgets the chat requests it got so far, and answers them: for a test with many turns.
     pub fn take_requests(&self) -> Vec<Value> {
-        std::mem::take(&mut self.shared.state.lock().unwrap().requests)
+        self.requests.take().posted(CHAT, |_, body| body)
     }
 
     /// Each chat request's Authorization header, in order: `None` where it had none.
     pub fn authorizations(&self) -> Vec<Option<String>> {
-        self.shared.state.lock().unwrap().authorizations.clone()
+        self.chat_headers("authorization")
     }
 
     /// Each chat request's `traceparent` header, in order: `None` where it had none.
     pub fn traceparents(&self) -> Vec<Option<String>> {
-        self.shared.state.lock().unwrap().traceparents.clone()
+        self.chat_headers("traceparent")
+    }
+
+    fn chat_headers(&self, name: &str) -> Vec<Option<String>> {
+        self.requests
+            .posted(CHAT, |asked, _| asked.header(name).map(str::to_owned))
     }
 
     pub fn last(&self) -> Option<Value> {
-        self.shared.state.lock().unwrap().requests.last().cloned()
+        self.requests().pop()
     }
 
     /// Streams the client left before they ended.
@@ -443,12 +428,6 @@ impl FakeFlm {
     }
 }
 
-impl Drop for FakeFlm {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 async fn loaded_model(State(shared): State<Arc<Shared>>) -> axum::Json<Value> {
     let loaded = shared.state.lock().unwrap().loaded.clone();
     let models: Vec<Value> = loaded
@@ -463,11 +442,7 @@ async fn npu_status(State(shared): State<Arc<Shared>>) -> axum::Json<Value> {
     axum::Json(json!({"active_requests": active}))
 }
 
-async fn chat(
-    State(shared): State<Arc<Shared>>,
-    headers: axum::http::HeaderMap,
-    body: Bytes,
-) -> Response {
+async fn chat(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return (
             StatusCode::BAD_REQUEST,
@@ -478,8 +453,6 @@ async fn chat(
     let model = request.get("model").cloned().unwrap_or(Value::Null);
     let (delay, calls, counting, fault) = {
         let mut state = shared.state.lock().unwrap();
-        state.requests.push(request.clone());
-        state.record_headers(&headers);
         let fault = state.faults.pop_front();
         if let Some(Fault::Status(status, after)) = fault {
             return refused(status, after);

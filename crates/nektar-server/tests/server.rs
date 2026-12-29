@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use fake_flm::{
     Create, FakeFlm, FakeHf, FakeLlama, FakeOpenAi, FakeRunPod, FakeToolkit, Fault, HF_COMMIT,
-    OPENAI_KEY, RUNPOD_KEY, RUNPOD_TEMPLATE, prompt_count,
+    OPENAI_KEY, RUNPOD_KEY, RUNPOD_TEMPLATE, Served, prompt_count, serve,
 };
 use nektar_server::{Config, FlmPaths, Running};
 use serde_json::{Value, json};
@@ -40,6 +40,8 @@ mod one_download;
 mod packages_later;
 #[path = "server/pictures_handed_on.rs"]
 mod pictures_handed_on;
+#[path = "../src/commands/testing.rs"]
+mod programs;
 #[path = "server/queue_kept.rs"]
 mod queue_kept;
 #[path = "server/round_limits.rs"]
@@ -60,6 +62,8 @@ mod service_errors;
 mod settings_merge;
 #[path = "server/spent_tools.rs"]
 mod spent_tools;
+#[path = "server/stand_ins.rs"]
+mod stand_ins;
 #[path = "server/starts.rs"]
 mod starts;
 #[path = "server/steered_outside.rs"]
@@ -1185,7 +1189,7 @@ async fn static_files_cannot_escape_their_folder() {
 #[derive(Clone, Default)]
 struct FakeComfy {
     state: std::sync::Arc<std::sync::Mutex<ComfyState>>,
-    url: String,
+    served: Option<std::sync::Arc<Served>>,
 }
 
 #[derive(Default)]
@@ -1301,14 +1305,10 @@ fn large_picture() -> Vec<u8> {
 }
 
 impl FakeComfy {
-    async fn start() -> (Self, tokio::task::JoinHandle<()>) {
+    async fn start() -> Self {
         use axum::extract::State;
         use axum::routing::{get, post};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let comfy = Self {
-            url: format!("http://{}", listener.local_addr().unwrap()),
-            ..Self::default()
-        };
+        let comfy = Self::default();
         let app = axum::Router::new()
             .route(
                 "/queue",
@@ -1452,10 +1452,11 @@ impl FakeComfy {
                 }),
             )
             .with_state(comfy.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        (comfy, task)
+        let served = serve(0, app).await.unwrap();
+        Self {
+            served: Some(served.into()),
+            ..comfy
+        }
     }
 
     /// Once `progress` is set and a job is queued: that the job is on node 6, and 3 of its 20
@@ -1491,6 +1492,10 @@ impl FakeComfy {
         self.state.lock().unwrap().frees
     }
 
+    fn url(&self) -> String {
+        self.served.as_ref().unwrap().url()
+    }
+
     /// How often it was asked for its queue.
     fn asked(&self) -> usize {
         self.state.lock().unwrap().asked
@@ -1499,8 +1504,8 @@ impl FakeComfy {
 
 /// A nektar with llama.cpp and ComfyUI sharing the GPU, as `sharing` (the config's lines) says.
 async fn nektar_sharing_the_gpu(sharing: &str) -> (Nektar, FakeLlama, FakeComfy) {
-    let (comfy, _task) = FakeComfy::start().await;
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n{sharing}", comfy.url);
+    let comfy = FakeComfy::start().await;
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n{sharing}", comfy.url());
     let (nektar, llama) = nektar_with_llama(Options {
         config_file: Some(Box::leak(config.into_boxed_str())),
         ..Options::default()
@@ -1653,7 +1658,7 @@ async fn saves_of_one_entry_are_made_in_the_order_they_came() {
 /// doesn't answer.
 async fn fake_searx() -> (
     String,
-    tokio::task::JoinHandle<()>,
+    Served,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) {
     use axum::routing::get;
@@ -1763,19 +1768,15 @@ async fn fake_searx() -> (
                 }))
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, task, searches)
+    let served = serve(0, app).await.unwrap();
+    (served.url(), served, searches)
 }
 
 /// A stand-in SearXNG whose thumbnails are at `pics.test`, and Nektar asking it: its address
 /// and the searches it was sent.
 async fn searching_pictures() -> (
     Nektar,
-    tokio::task::JoinHandle<()>,
+    Served,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) {
     let (searx, task, searches) = fake_searx().await;
@@ -2419,7 +2420,7 @@ async fn fake_duckduckgo(
 ) -> (
     Vec<String>,
     std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    tokio::task::JoinHandle<()>,
+    Served,
 ) {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2448,16 +2449,9 @@ async fn fake_duckduckgo(
     let app = axum::Router::new()
         .route("/html/", post(answer.clone()))
         .route("/lite/", post(answer));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (
-        vec![format!("{url}/html/"), format!("{url}/lite/")],
-        searches,
-        task,
-    )
+    let served = serve(0, app).await.unwrap();
+    let pages = ["html", "lite"].map(|page| format!("{}/{page}/", served.url()));
+    (pages.to_vec(), searches, served)
 }
 
 #[tokio::test]
@@ -6373,22 +6367,7 @@ async fn a_draft_is_kept_for_the_page_only() {
 
 /// The stand-in podman (tests/fake-podman), its state in `state`: a script to run in its place.
 fn fake_podman(dir: &Path) -> PathBuf {
-    let state = dir.join("podman");
-    fs::create_dir_all(&state).unwrap();
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
-    let script = dir.join("podman.sh");
-    fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
-            state.display(),
-            fake.display()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    script
+    programs::stand_in_podman(dir, &dir.join("podman"))
 }
 
 /// Waits until the stand-in podman, its state in `dir`, was called with arguments that begin so.
@@ -7198,7 +7177,7 @@ const MAP_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR a map";
 
 /// A stand-in web server for files, its address: a CSV file, a picture at a link without an
 /// extension that redirects, a file of 2 MB, and a link that redirects to this machine.
-async fn fake_files() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+async fn fake_files() -> (std::net::SocketAddr, Served) {
     use axum::http::header;
     use axum::response::Redirect;
     use axum::routing::get;
@@ -7364,12 +7343,8 @@ async fn fake_files() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
                 axum::body::Body::from_stream(pieces)
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (address, task)
+    let served = serve(0, app).await.unwrap();
+    (served.addr, served)
 }
 
 #[tokio::test]
@@ -7796,7 +7771,7 @@ fn long_table() -> String {
 }
 
 /// Nektar with web search and running code, its pages and files fetched from `fake_files`.
-async fn fetching(dir: &Path) -> (Nektar, u16, tokio::task::JoinHandle<()>) {
+async fn fetching(dir: &Path) -> (Nektar, u16, Served) {
     let (address, files) = fake_files().await;
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
@@ -7868,7 +7843,7 @@ async fn the_next_turn_reads_a_reply_in_the_rounds_it_was_written_in() {
 async fn fake_places() -> (
     std::net::SocketAddr,
     std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
-    tokio::task::JoinHandle<()>,
+    Served,
 ) {
     use axum::extract::{Path as UrlPath, Query};
     use axum::http::{HeaderMap, StatusCode, header};
@@ -7977,12 +7952,8 @@ async fn fake_places() -> (
             "/thumb/kalmar.png",
             get(|| async { ([(header::CONTENT_TYPE, "image/png")], MAP_PNG) }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (address, asked, task)
+    let served = serve(0, app).await.unwrap();
+    (served.addr, asked, served)
 }
 
 #[tokio::test]
@@ -12461,16 +12432,9 @@ async fn send_stops_the_reply_being_written_and_goes_first() {
 /// Web pages at `gated.test` that answer once let: each needs a permit. Counts the pages asked
 /// for.
 struct SlowPages {
-    address: std::net::SocketAddr,
+    served: Served,
     let_go: std::sync::Arc<tokio::sync::Semaphore>,
     asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for SlowPages {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
 }
 
 impl SlowPages {
@@ -12492,14 +12456,10 @@ impl SlowPages {
             }
         };
         let app = axum::Router::new().route("/{name}", axum::routing::get(page));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         SlowPages {
-            address,
+            served: serve(0, app).await.unwrap(),
             let_go,
             asked,
-            task,
         }
     }
 
@@ -12520,7 +12480,7 @@ impl SlowPages {
 async fn steerable() -> (Nektar, SlowPages) {
     let pages = SlowPages::start().await;
     let nektar = nektar_with(Options {
-        web_resolve: vec![("gated.test".to_owned(), pages.address)],
+        web_resolve: vec![("gated.test".to_owned(), pages.served.addr)],
         ..Options::default()
     })
     .await;
@@ -12665,7 +12625,7 @@ async fn two_slow_hosts() -> (Nektar, SlowPages, SlowPages) {
     let hosts = [("gated.test", &gated), ("other.test", &other)];
     let nektar = nektar_with(Options {
         web_resolve: hosts
-            .map(|(name, pages)| (name.to_owned(), pages.address))
+            .map(|(name, pages)| (name.to_owned(), pages.served.addr))
             .to_vec(),
         ..Options::default()
     })
@@ -12878,7 +12838,7 @@ async fn what_the_user_wrote_joins_the_pictures_the_round_shows_the_model() {
         searx: Some(searx),
         web_resolve: vec![
             ("pics.test".to_owned(), pictures),
-            ("gated.test".to_owned(), pages.address),
+            ("gated.test".to_owned(), pages.served.addr),
         ],
         ..Options::default()
     })
@@ -12982,7 +12942,7 @@ async fn the_code_a_steered_reply_runs_has_the_files_that_came_with_the_message(
     let dir = tempfile::tempdir().unwrap();
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir.path())),
-        web_resolve: vec![("gated.test".to_owned(), pages.address)],
+        web_resolve: vec![("gated.test".to_owned(), pages.served.addr)],
         ..Options::default()
     })
     .await;
@@ -15582,8 +15542,8 @@ async fn nektar_with_workflow_of(graph: Value) -> (Nektar, FakeComfy) {
 /// nektar with the stand-in ComfyUI, and the skill Portraits carrying `graph` as portrait.json,
 /// which `description` describes.
 async fn nektar_with_workflow_described(graph: Value, description: &str) -> (Nektar, FakeComfy) {
-    let (comfy, _task) = FakeComfy::start().await;
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let comfy = FakeComfy::start().await;
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
     let nektar = nektar_with(Options {
         config_file: Some(Box::leak(config.into_boxed_str())),
         ..Options::default()
@@ -16225,9 +16185,9 @@ async fn the_model_hands_a_workflow_the_user_s_picture_which_comfyui_is_sent() {
 
 #[tokio::test]
 async fn a_picture_code_wrote_goes_to_a_workflow_s_picture_slot_by_its_file_name() {
-    let (comfy, _task) = FakeComfy::start().await;
+    let comfy = FakeComfy::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
     let nektar = nektar_with(Options {
         config_file: Some(Box::leak(config.into_boxed_str())),
         podman: Some(fake_podman(dir.path())),
@@ -16285,9 +16245,9 @@ async fn a_picture_code_wrote_goes_to_a_workflow_s_picture_slot_by_its_file_name
 #[tokio::test]
 async fn the_scratch_folder_feeds_a_workflow_without_reaching_the_reply_and_goes_with_the_chat() {
     use base64::Engine as _;
-    let (comfy, _task) = FakeComfy::start().await;
+    let comfy = FakeComfy::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
     let nektar = nektar_with(Options {
         config_file: Some(Box::leak(config.into_boxed_str())),
         podman: Some(fake_podman(dir.path())),
@@ -16471,9 +16431,9 @@ async fn turn_with_calls(nektar: &Nektar) {
 
 #[tokio::test]
 async fn code_run_after_a_picture_in_the_same_answer_finds_it_in_work_in() {
-    let (comfy, _task) = FakeComfy::start().await;
+    let comfy = FakeComfy::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
     let nektar = nektar_with(Options {
         config_file: Some(Box::leak(config.into_boxed_str())),
         podman: Some(fake_podman(dir.path())),

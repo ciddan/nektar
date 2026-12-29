@@ -32,11 +32,11 @@ fn load() -> (&'static str, Value) {
 #[tokio::test]
 async fn a_workflow_is_handed_a_picture_that_came_with_the_message_that_steered() {
     let pages = SlowPages::start().await;
-    let (comfy, _task) = FakeComfy::start().await;
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let comfy = FakeComfy::start().await;
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
     let nektar = nektar_with(Options {
         config_file: Some(Box::leak(config.into_boxed_str())),
-        web_resolve: vec![("gated.test".to_owned(), pages.address)],
+        web_resolve: vec![("gated.test".to_owned(), pages.served.addr)],
         ..Options::default()
     })
     .await;

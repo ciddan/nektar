@@ -10,19 +10,15 @@
 //! "gpt-fake" the sampling fields OpenAI doesn't have (`top_k`, `min_p`, `repetition_penalty`),
 //! as OpenAI does. Each chat request is kept, with its headers.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
 use serde_json::{Map, Value, json};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+
+use crate::serve::{Record, Served, serve};
 
 /// The key it takes.
 pub const OPENAI_KEY: &str = "sk-fake-key";
@@ -40,69 +36,49 @@ pub const OPENAI_MODELS: [&str; 4] = [
 /// The reply's words.
 pub const OPENAI_REPLY: [&str; 3] = ["Hello", " from", " far away"];
 
-#[derive(Default)]
-struct Recorded {
-    /// each chat request's body, and its headers by name
-    requests: Vec<(Value, Map<String, Value>)>,
-}
-
-type Shared = Arc<Mutex<Recorded>>;
+/// Where it is asked for replies.
+const CHAT: &str = "/api/v1/chat/completions";
 
 /// The stand-in, answering in the background until dropped.
 pub struct FakeOpenAi {
-    pub addr: SocketAddr,
-    state: Shared,
-    task: JoinHandle<()>,
+    requests: Record,
+    served: Served,
 }
 
 impl FakeOpenAi {
     /// Starts on `port` (0: a free one).
     pub async fn start(port: u16) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-        let addr = listener.local_addr()?;
-        let state = Shared::default();
+        let requests = Record::default();
         let app = Router::new()
             .route("/api/v1/models", get(list))
-            .route("/api/v1/chat/completions", post(chat))
+            .route(CHAT, post(chat))
             .fallback(|| async {
                 let error =
                     json!({"error": {"message": "Not found", "type": "invalid_request_error"}});
                 (StatusCode::NOT_FOUND, axum::Json(error))
-            })
-            .with_state(state.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("the stand-in API serves");
-        });
-        Ok(Self { addr, state, task })
+            });
+        let served = serve(port, requests.of(app)).await?;
+        Ok(Self { requests, served })
     }
 
     /// Its address, as its documentation would give it.
     pub fn url(&self) -> String {
-        format!("http://{}/api/v1", self.addr)
+        format!("{}/api/v1", self.served.url())
     }
 
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
-        let state = self.state.lock().unwrap();
-        state
-            .requests
-            .iter()
-            .map(|(body, _)| body.clone())
-            .collect()
+        self.requests.posted(CHAT, |_, body| body)
     }
 
     /// The headers of the chat requests received, by name, in order.
     pub fn headers(&self) -> Vec<Map<String, Value>> {
-        let state = self.state.lock().unwrap();
-        state.requests.iter().map(|(_, h)| h.clone()).collect()
-    }
-}
-
-impl Drop for FakeOpenAi {
-    fn drop(&mut self) {
-        self.task.abort();
+        self.requests.posted(CHAT, |asked, _| {
+            let named = asked.headers.iter();
+            named
+                .map(|(name, value)| (name.to_string(), json!(value.to_str().unwrap_or_default())))
+                .collect()
+        })
     }
 }
 
@@ -145,7 +121,7 @@ async fn list(headers: HeaderMap) -> Response {
     axum::Json(json!({"object": "list", "data": models})).into_response()
 }
 
-async fn chat(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+async fn chat(headers: HeaderMap, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return error(
             StatusCode::BAD_REQUEST,
@@ -154,15 +130,6 @@ async fn chat(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> R
             "bad_json",
         );
     };
-    let named: Map<String, Value> = headers
-        .iter()
-        .map(|(name, value)| (name.to_string(), json!(value.to_str().unwrap_or_default())))
-        .collect();
-    state
-        .lock()
-        .unwrap()
-        .requests
-        .push((request.clone(), named));
     if let Some(refusal) = without_key(&headers) {
         return refusal;
     }

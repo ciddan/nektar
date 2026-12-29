@@ -10,7 +10,6 @@
 //! Each request body is kept, with when it came, and how many it was making at once, at most. A
 //! test holds what is being made with [`FakeKokoro::hold`].
 
-use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,21 +20,20 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use bytes::Bytes;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
 use crate::hold::{Held, Hold, hold};
+use crate::serve::{Record, Served, serve};
 
 /// The voices it has.
 pub const KOKORO_VOICES: [&str; 4] = ["af_heart", "af_nicole", "am_michael", "bm_george"];
 /// The audio made for each character of the input.
 pub const AUDIO_PER_CHAR: Duration = Duration::from_millis(10);
 
+/// Where speech is asked for.
+const SPEECH: &str = "/v1/audio/speech";
+
 #[derive(Default)]
 struct Recorded {
-    requests: Vec<Value>,
-    /// when each of them came
-    came: Vec<Instant>,
     /// until when nothing is made (see `FakeKokoro::hold`)
     held: Option<Held>,
     delay: Duration,
@@ -46,9 +44,9 @@ struct Recorded {
 }
 
 pub struct FakeKokoro {
-    pub addr: SocketAddr,
     state: Arc<Mutex<Recorded>>,
-    task: JoinHandle<()>,
+    requests: Record,
+    served: Served,
 }
 
 impl FakeKokoro {
@@ -59,24 +57,25 @@ impl FakeKokoro {
 
     /// Starts on `port` (0: a free one), its voice list answering after `wait`.
     pub async fn start_ready_after(port: u16, wait: Duration) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-        let addr = listener.local_addr()?;
         let state = Arc::new(Mutex::new(Recorded {
             ready_at: Some(Instant::now() + wait),
             ..Recorded::default()
         }));
+        let requests = Record::default();
         let app = Router::new()
             .route("/v1/audio/voices", get(voices))
-            .route("/v1/audio/speech", post(speech))
+            .route(SPEECH, post(speech))
             .with_state(state.clone());
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-        Ok(Self { addr, state, task })
+        let served = serve(port, requests.of(app)).await?;
+        Ok(Self {
+            state,
+            requests,
+            served,
+        })
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.served.url()
     }
 
     /// How long it takes over each piece.
@@ -86,12 +85,12 @@ impl FakeKokoro {
 
     /// The speech requests' bodies, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.lock().requests.clone()
+        self.requests.posted(SPEECH, |_, body| body)
     }
 
     /// When each speech request came, in order.
     pub fn came(&self) -> Vec<Instant> {
-        self.lock().came.clone()
+        self.requests.posted(SPEECH, |asked, _| asked.at)
     }
 
     /// Has it make nothing, whatever it is asked, until what this answers is dropped.
@@ -116,12 +115,6 @@ impl FakeKokoro {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Recorded> {
         self.state.lock().expect("the fake's state")
-    }
-}
-
-impl Drop for FakeKokoro {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 
@@ -164,9 +157,7 @@ async fn speech(State(state): State<Shared>, body: Bytes) -> Response {
         return (StatusCode::UNPROCESSABLE_ENTITY, "not JSON").into_response();
     };
     let (delay, held) = {
-        let mut recorded = state.lock().expect("the fake's state");
-        recorded.requests.push(request.clone());
-        recorded.came.push(Instant::now());
+        let recorded = state.lock().expect("the fake's state");
         (recorded.delay, recorded.held.clone())
     };
     let voice = request["voice"].as_str().unwrap_or("af_heart");

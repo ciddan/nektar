@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::commands::testing::script;
+use crate::commands::testing::stand_in_podman;
 use crate::fetch::{Fetcher, Installer, Registries, Room};
 use crate::sandbox::Sandbox;
 
@@ -19,17 +19,8 @@ const KEPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/podman_calls.txt");
 async fn podman_is_called_as_it_was() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("podman");
-    std::fs::create_dir(&state).unwrap();
-    let podman = dir.path().join("podman.sh");
-    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
-    script(
-        &podman,
-        &format!(
-            "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
-            state.display(),
-            fake.display()
-        ),
-    );
+    let podman = stand_in_podman(dir.path(), &state);
+    std::fs::write(dir.path().join("ca.pem"), "").unwrap();
     // no install ends by itself, whatever package managers this machine has
     std::fs::write(state.join("hang"), "").unwrap();
     std::fs::write(state.join("leftovers"), "one\ntwo\n").unwrap();

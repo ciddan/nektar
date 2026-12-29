@@ -30,6 +30,17 @@ kernel_script="$here/../../../deploy/sandbox/nektar-kernel.py"
 fetch_script="$here/../../../deploy/sandbox/nektar-fetch"
 echo "$*" >> "$dir/log"
 
+# what the real one says to a call it can't take, and to one that can't be done
+unknown() {
+  echo "Error: unknown flag: $2" >&2
+  echo "See 'podman $1 --help'" >&2
+  exit 125
+}
+refuse() {
+  echo "Error: $1" >&2
+  exit 125
+}
+
 case "${1:-}" in
   image)
     case "${3:-}" in
@@ -69,7 +80,8 @@ case "${1:-}" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --time) shift 2; continue ;;
-        -*) shift; continue ;;
+        --force) shift; continue ;;
+        -*) unknown "rm" "$1" ;;
       esac
       name="$1"
       shift
@@ -96,14 +108,15 @@ case "${1:-}" in
     while [ $# -gt 0 ]; do
       case "$1" in
         -e) environment="$environment$2$newline"; shift 2 ;;
-        -*) shift ;;
+        --interactive) shift ;;
+        -*) unknown exec "$1" ;;
         *) break ;;
       esac
     done
     name="$1"
     shift 2 # the name, and nektar-run's path in the image
     container="$dir/containers/$name"
-    [ -d "$container" ] || { echo "Error: no container with name or ID \"$name\" found" >&2; exit 125; }
+    [ -d "$container" ] || refuse "no container with name or ID \"$name\" found"
     echo $$ > "$dir/$name.pid"
     [ -e "$dir/hang" ] && exec sleep 600
     # a /tmp with no room: nektar-run can't write there
@@ -139,7 +152,19 @@ case "${1:-}" in
     ;;
 esac
 
-# run: the options, the image, then the command
+# run: the options, the image, then the command. An option the real one doesn't have, or a value it
+# can't read, is refused as it refuses it, and so is any that nektar has never given: the tests
+# that need Podman are to say first that it does what it is for.
+size() { # an option, and its value: a number and its unit
+  case "${2%[bkmg]}" in
+    '' | *[!0-9]*) refuse "invalid argument \"$2\" for \"$1\" flag: invalid size: '$2'" ;;
+  esac
+}
+number() {
+  case "$2" in
+    '' | *[!0-9]*) refuse "invalid argument \"$2\" for \"$1\" flag: parsing \"$2\": invalid syntax" ;;
+  esac
+}
 name="" in_dir="" prev_dir="" scratch_dir="" entrypoint="" image="" detach=""
 packages=""
 project="" out="" cache="" ca="" environment=""
@@ -150,6 +175,11 @@ while [ $# -gt 0 ]; do
     --name) name="$2"; shift 2 ;;
     -v)
       source="${2%%:*}"
+      [ -e "$source" ] || refuse "statfs $source: no such file or directory"
+      case "$2" in
+        *:ro,z | *:rw,z) ;;
+        *) refuse "invalid option type \"${2##*:}\"" ;;
+      esac
       case "$2" in
         *:/work/in:*) in_dir="$source" ;;
         *:/work/prev:*) prev_dir="$source" ;;
@@ -159,6 +189,7 @@ while [ $# -gt 0 ]; do
         *:/fetch/out:*) out="$source" ;;
         *:/fetch/cache:*) cache="$source" ;;
         *:/fetch/ca.pem:*) ca="$source" ;;
+        *) refuse "nektar mounts nothing there: $2" ;;
       esac
       shift 2
       ;;
@@ -168,10 +199,34 @@ while [ $# -gt 0 ]; do
       ;;
     --entrypoint) entrypoint="$2"; shift 2 ;;
     --detach) detach=1; shift ;;
+    --rm | --init | --read-only) shift ;;
+    --network=none | --cap-drop=all | --userns=keep-id) shift ;;
+    --label=?*=?*) shift ;;
+    --memory=* | --memory-swap=*) size "${1%%=*}" "${1#*=}"; shift ;;
+    --preserve-fds=* | --timeout=* | --cpus=* | --pids-limit=*)
+      number "${1%%=*}" "${1#*=}"
+      shift
+      ;;
+    --tmpfs)
+      case "$2" in
+        /*:rw,size=[1-9]*[mg],mode=1777) ;;
+        *) refuse "invalid tmpfs option: $2" ;;
+      esac
+      shift 2
+      ;;
+    --security-opt)
+      [ "$2" = no-new-privileges ] || refuse "invalid --security-opt 2: \"$2\""
+      shift 2
+      ;;
     localhost/nektar-sandbox:* | localhost/nektar-fetch:*) image="$1"; shift; break ;;
-    *) shift ;;
+    -*) unknown run "$1" ;;
+    *) refuse "$1: image not known" ;;
   esac
 done
+[ -n "$image" ] || refuse "requires at least 1 arg(s), only received 0"
+if [ -n "$name" ] && [ -d "$dir/containers/$name" ]; then
+  refuse "creating container storage: the container name \"$name\" is already in use"
+fi
 
 case "$image" in
   localhost/nektar-fetch:*)

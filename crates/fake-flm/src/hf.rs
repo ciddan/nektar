@@ -14,7 +14,6 @@
 //! enough to watch.
 
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -26,8 +25,8 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+
+use crate::serve::{Served, serve as serve_app};
 
 /// The commit every repository is at.
 pub const HF_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -46,16 +45,13 @@ struct Shared {
 
 /// The stand-in, answering in the background until dropped.
 pub struct FakeHf {
-    pub addr: SocketAddr,
     state: Arc<Mutex<Shared>>,
-    task: JoinHandle<()>,
+    served: Served,
 }
 
 impl FakeHf {
     /// Starts on `port` (0: a free one), with the repositories in `root`.
     pub async fn start(port: u16, root: PathBuf) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-        let addr = listener.local_addr()?;
         let state = Arc::new(Mutex::new(Shared {
             root,
             break_after: None,
@@ -65,16 +61,12 @@ impl FakeHf {
             downloads: Vec::new(),
         }));
         let app = Router::new().fallback(answer).with_state(state.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("the stand-in Hugging Face serves");
-        });
-        Ok(Self { addr, state, task })
+        let served = serve_app(port, app).await?;
+        Ok(Self { state, served })
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.served.url()
     }
 
     /// Each file's first transfer stops after `bytes`.
@@ -95,12 +87,6 @@ impl FakeHf {
     /// The files asked for, as `owner/name/path`, each with the byte its range started at.
     pub fn downloads(&self) -> Vec<(String, u64)> {
         self.state.lock().unwrap().downloads.clone()
-    }
-}
-
-impl Drop for FakeHf {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 

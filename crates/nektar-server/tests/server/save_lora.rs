@@ -13,7 +13,7 @@ use super::*;
 
 #[derive(Clone)]
 pub struct FakeLoraManager {
-    url: String,
+    served: Arc<Served>,
     state: Arc<Mutex<Manager>>,
 }
 
@@ -71,10 +71,8 @@ impl FakeLoraManager {
             .route("/api/lm/loras/save-metadata", post(Self::describe))
             .route("/api/lm/loras/replace-preview", post(Self::preview))
             .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { url, state }
+        let served = Arc::new(serve(0, app).await.unwrap());
+        Self { served, state }
     }
 
     async fn roots(State(state): State<Arc<Mutex<Manager>>>) -> Json<Value> {
@@ -141,7 +139,7 @@ impl FakeLoraManager {
 /// Nektar with that LoraManager and a sandbox, and mira trained, all of it here.
 pub async fn with_mira(dir: &Path, manager: &FakeLoraManager) -> (Nektar, FakeRunPod, Value) {
     let runpod = FakeRunPod::start(0).await.unwrap();
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", manager.url);
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", manager.served.url());
     let nektar = nektar_with(Options {
         podman: Some(fake_podman(dir)),
         runpod_url: Some(runpod.url()),

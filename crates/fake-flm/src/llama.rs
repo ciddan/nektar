@@ -22,7 +22,6 @@
 //!   many tokens as its messages have characters
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -36,8 +35,8 @@ use axum::routing::{get, post};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+
+use crate::serve::{Record, Served, serve};
 
 /// The models the router lists by default: gemma reads pictures and runs with an 8192 context,
 /// qwen3-4b reads text, and broken can't load.
@@ -164,7 +163,6 @@ enum Status {
 struct Recorded {
     /// the models it lists, in order, each with its preset
     models: Vec<(String, String)>,
-    requests: Vec<Value>,
     loads: Vec<String>,
     unloads: Vec<String>,
     status: HashMap<String, Status>,
@@ -197,9 +195,9 @@ struct Recorded {
 
 /// The stand-in, answering in the background until dropped.
 pub struct FakeLlama {
-    pub addr: SocketAddr,
     state: Arc<Mutex<Recorded>>,
-    task: JoinHandle<()>,
+    requests: Record,
+    served: Served,
 }
 
 impl FakeLlama {
@@ -210,15 +208,12 @@ impl FakeLlama {
 
     /// Starts on `port` (0: a free one), listing `models`, each with its preset.
     pub async fn start_with(port: u16, models: Vec<(String, String)>) -> std::io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
-        let addr = listener.local_addr()?;
         let state = Arc::new(Mutex::new(Recorded {
             status: models
                 .iter()
                 .map(|(id, _)| (id.clone(), Status::Unloaded))
                 .collect(),
             models,
-            requests: Vec::new(),
             loads: Vec::new(),
             unloads: Vec::new(),
             load_time: Duration::from_millis(300),
@@ -235,13 +230,14 @@ impl FakeLlama {
             template_caps: HashMap::new(),
             props_asked: Vec::new(),
         }));
+        let requests = Record::default();
         let app = Router::new()
             .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
             .route("/v1/models", get(list))
             .route("/models", get(list))
             .route("/models/load", post(load))
             .route("/models/unload", post(unload))
-            .route("/v1/chat/completions", post(chat))
+            .route(crate::CHAT, post(chat))
             .route("/tokenize", post(tokenize))
             .route("/props", get(props))
             .route("/apply-template", post(apply_template))
@@ -253,21 +249,21 @@ impl FakeLlama {
                 (StatusCode::NOT_FOUND, axum::Json(error))
             })
             .with_state(state.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("the stand-in llama-server serves");
-        });
-        Ok(Self { addr, state, task })
+        let served = serve(port, requests.of(app)).await?;
+        Ok(Self {
+            state,
+            requests,
+            served,
+        })
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.served.url()
     }
 
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
-        self.state.lock().unwrap().requests.clone()
+        self.requests.posted(crate::CHAT, |_, body| body)
     }
 
     /// The texts `/tokenize` counted, in order.
@@ -388,12 +384,6 @@ impl FakeLlama {
     /// How many times it read its preset file again.
     pub fn reloads(&self) -> usize {
         self.state.lock().unwrap().reloads
-    }
-}
-
-impl Drop for FakeLlama {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 
@@ -755,7 +745,6 @@ async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
     let model = request["model"].as_str().unwrap_or_default().to_owned();
     {
         let mut state = state.lock().unwrap();
-        state.requests.push(request.clone());
         match state.status.get(&model) {
             None => return refuse(&format!("model '{model}' not found")),
             Some(Status::Loaded) => {}

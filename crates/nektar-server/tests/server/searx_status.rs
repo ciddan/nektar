@@ -5,7 +5,7 @@ use super::*;
 
 /// A stand-in SearXNG that is up, and answers a search for "busy" with 429 and one for "broken"
 /// with 500, each with a page of its own in place of results.
-async fn refusing_searx() -> (String, tokio::task::JoinHandle<()>) {
+async fn refusing_searx() -> (String, Served) {
     use axum::http::StatusCode;
     use axum::response::{Html, IntoResponse};
     use axum::routing::get;
@@ -31,12 +31,8 @@ async fn refusing_searx() -> (String, tokio::task::JoinHandle<()>) {
                 .into_response()
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (url, task)
+    let served = serve(0, app).await.unwrap();
+    (served.url(), served)
 }
 
 #[tokio::test]

@@ -1606,7 +1606,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::commands::testing::script;
+    use crate::commands::testing::stand_in_podman;
 
     /// A sandbox run by the stand-in podman (tests/fake-podman), with its state in a folder of
     /// its own.
@@ -1625,18 +1625,8 @@ mod tests {
         /// A stand-in whose state, its containers' folders with it, is at `state` in its folder.
         fn with_state(state: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
             let state = dir.path().join(state);
-            fs::create_dir_all(&state).unwrap();
-            let podman = dir.path().join("podman.sh");
-            script(
-                &podman,
-                &format!(
-                    "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
-                    state.display(),
-                    fake.display()
-                ),
-            );
+            let podman = stand_in_podman(dir.path(), &state);
             let sandbox = Sandbox::new(Some(podman), dir.path().join("sandbox"));
             Fake {
                 dir,

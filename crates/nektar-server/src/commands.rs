@@ -59,22 +59,7 @@ fn runnable(path: &Path) -> bool {
 
 /// Programs written by tests, here and elsewhere.
 #[cfg(test)]
-pub mod testing {
-    use std::path::Path;
-    use std::process::Command;
-
-    /// Writes a script to run at `path`. It is put in place by a program of its own: a file this
-    /// process has open for writing is open in whatever another test starts at that moment too,
-    /// and until that has begun the script can't be run ("Text file busy").
-    pub fn script(path: &Path, text: &str) {
-        let written = path.with_extension("written");
-        std::fs::write(&written, text).unwrap();
-        let mut install = Command::new("install");
-        install.args(["-m", "755"]).args([&*written, path]);
-        assert!(install.status().unwrap().success());
-        std::fs::remove_file(&written).unwrap();
-    }
-}
+pub mod testing;
 
 #[cfg(test)]
 mod tests {

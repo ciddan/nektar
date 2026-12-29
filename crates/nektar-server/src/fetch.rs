@@ -577,7 +577,7 @@ pub(crate) mod tests {
     use std::io::BufRead;
 
     use super::*;
-    use crate::commands::testing::script;
+    use crate::commands::testing::{script, stand_in_podman};
     use crate::sandbox::folder_size;
 
     /// Room for a set of `set` bytes, with a cache of 20 GB.
@@ -671,18 +671,7 @@ pub(crate) mod tests {
 
         fn with(registry: Registry, limit: Duration) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-podman");
-            let state = dir.path().join("podman");
-            fs::create_dir(&state).unwrap();
-            let podman = dir.path().join("podman.sh");
-            script(
-                &podman,
-                &format!(
-                    "#!/bin/sh\nFAKE_PODMAN_DIR='{}' exec '{}' \"$@\"\n",
-                    state.display(),
-                    fake.display()
-                ),
-            );
+            let podman = stand_in_podman(dir.path(), &dir.path().join("podman"));
             let fetcher = Fetcher::new(
                 Some(podman),
                 "nektar-sandbox=test".into(),

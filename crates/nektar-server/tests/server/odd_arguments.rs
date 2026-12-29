@@ -77,6 +77,7 @@ pub(super) struct Served {
     host: Option<GitHost>,
     _registry: Option<Registry>,
     _runpod: Option<FakeRunPod>,
+    _others: Vec<Box<dyn std::any::Any>>,
     /// the files a question comes with
     pub(super) files: Value,
     files_port: u16,
@@ -92,13 +93,13 @@ pub(super) async fn set(nektar: &Nektar, settings: Value) {
 /// while and only `tool` needs.
 pub(super) async fn served(dir: &Path, tool: &str) -> Served {
     let trains = ["training_samples", "training_status", "stop_training"].contains(&tool);
-    let (searx, _task, _searches) = fake_searx().await;
+    let (searx, searches, _searches) = fake_searx().await;
     let pictures: SocketAddr = searx.trim_start_matches("http://").parse().unwrap();
-    let (files, _task) = fake_files().await;
-    let (places, _asked, _task) = fake_places().await;
-    let (comfy, _task) = FakeComfy::start().await;
+    let (files, downloads) = fake_files().await;
+    let (places, _asked, maps) = fake_places().await;
+    let comfy = FakeComfy::start().await;
     comfy.state.lock().unwrap().loras = Some(lora_manager_list());
-    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url);
+    let config = format!("[llama_server]\ncomfyui = \"{}\"\n", comfy.url());
     let runpod = FakeRunPod::start(0).await.unwrap();
     let host = (tool == "clone_repo").then(|| GitHost::start(dir));
     let registry = (tool == "install_packages").then(Registry::start);
@@ -159,6 +160,7 @@ pub(super) async fn served(dir: &Path, tool: &str) -> Served {
         host,
         _registry: registry,
         _runpod: Some(runpod),
+        _others: vec![Box::new([searches, downloads, maps]), Box::new(comfy)],
         files: files_with,
         files_port: files.port(),
         loras: None,
@@ -204,6 +206,7 @@ async fn saving(dir: &Path) -> Served {
         host: None,
         _registry: None,
         _runpod: Some(runpod),
+        _others: vec![Box::new(manager)],
         files: json!([]),
         files_port: 0,
         loras: Some(root),
