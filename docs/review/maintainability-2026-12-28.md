@@ -320,6 +320,10 @@ immediate transaction (`src/store/conversations.rs`, `tests/server/turn_start.rs
 `stored_for` in `src/turns/mod.rs` saves and then calls `stored_from`; if that fails, a reply stays
 saved as being written.
 
+**Finished on `long-tail`** (`28eb457a`). What a turn is written with is read before it saves
+anything (`stored_for`, `src/turns/begin.rs`), so a read that fails leaves neither a question nor an
+empty reply behind, whether the turn is a page's, a queued message's or a note's.
+
 ### C5. A queued message is deleted on any failure to send it
 
 Brittleness · medium · S · confirmed · re-read
@@ -444,6 +448,13 @@ and the bytes sent grow with the square of the number of steps.
 **Change.** Emit `TurnEvent::Step { at, step }`, as jobs do (`src/turns/jobs.rs:157`), and hold
 the steps typed in `Reply`.
 
+**Done on `long-tail`** (`8152d892`). A step's change goes out alone (`TurnEvent::Step`, as a job's
+did), and the page puts it in its place; a newer step of a background picture is told by itself too.
+A step that isn't there is an error in the log and no longer a panic. Two things differ from the
+proposal. The steps stay JSON in the reply, as a kept step may have fields this Nektar doesn't know.
+And the log isn't trimmed: it grows with the number of changes now, not with the square of the
+steps.
+
 ### C10. `/v1/responses` is a second, older path to the runner beside `chat::Call`
 
 Duplication · medium · S–M · the structure confirmed; what a user sees of it is suspected
@@ -461,6 +472,13 @@ Duplication · medium · S–M · the structure confirmed; what a user sees of i
 
 **Change.** Translate with `to_chat`, send through `chat::ask` (it already serves the turn loop),
 and translate its stream back.
+
+**Done on `long-tail`** (`81c41e41`). `/v1/responses` asks through `chat::forwarded`
+(`src/chat.rs`), the way of any other chat request, and translates what comes back. Its replies are
+on the Monitor, in the profile and in the traces; a remote API that refuses a field is asked again
+without it, and the field is left out from then on; llama.cpp's cache is told of the request. The
+header is put right. The limit on the answer still goes to a remote API as `max_tokens`: a model
+that takes only `max_completion_tokens` answered 400 before, and answers without the limit now.
 
 ### C11. Hard-coded limits a user can run into
 
@@ -557,6 +575,11 @@ the pod above); and the `cargo build`s in the harness: Cargo gives a test the pa
 package's programs only, and at a path guessed instead there may be one built earlier, which would
 be tested unnoticed.
 
+**Followed up on `long-tail`.** A server whose port is taken before it starts tries one other
+(`d6924f38`, E6), which leaves the moment between finding a port free and the server binding it. The
+waits in the unit tests of the download cache and of Kokoro have the two minutes of `eventually`
+(`d96552dc`), and a stand-in for Kokoro ends with its test also when that fails (`1b70f569`).
+
 ### C13. `App` is the only seam, and layers reach across it
 
 Factoring · low-medium · M, piecemeal · confirmed
@@ -578,6 +601,13 @@ why `turns/mod.rs`, `queue.rs`, `reply.rs`, `steer.rs`, `jobs.rs`, `answer.rs`, 
 **Change.** Group the fields into four or five structs. A typed `ModelFacts` shared by the routes
 and the turns (T2).
 
+**Partly done on `long-tail`** (`6513b19b`). A workflow is filled in `src/workflow_fill.rs`, for the
+model and for another app, which was written twice, so `apps.rs` no longer imports from
+`turns::tools`. `ModelFacts` (`src/model_facts.rs`) is a type. What starts at launch goes through
+`src/launch.rs`, which logs a panic, and does what is swept now and then the next time all the same.
+Still standing: `App`'s fields are as they were; and `ModelFacts` reads the JSON of the list of
+models, in one function, as the list passes on what the runners say.
+
 ### C14. The loop that follows a ComfyUI run exists twice
 
 Duplication · low-medium · S · confirmed
@@ -590,6 +620,11 @@ Duplication · low-medium · S · confirmed
 **Why it matters.** A fix to one won't reach the other.
 
 **Change.** A third sink, or a callback, for an app's runs.
+
+**Done on `long-tail`** (`458c758d`). `src/comfy/run.rs` puts the queue's word and the websocket's
+together, and gives a run's news one after another; a chat's reply, a job in the background and an
+app's run each show them. It is neither a third sink nor a callback, so that each caller keeps its
+own way to stop.
 
 ### C15. Small repeats and positional row mapping in the store
 
@@ -609,6 +644,13 @@ Duplication · low · S, piecemeal · confirmed
 
 **Change.** `kv_get` and `kv_set`, one shared check of a file list, and mappers beside their
 column lists.
+
+**Done on `long-tail`** where it was a repeat (`0a1cc25e`). A setting is read and kept by `kept` and
+`keep` (`src/store/mod.rs`), the files a skill or a document carries are checked in
+`src/store/carried.rs`, a conversation's columns are listed once (with `28eb457a`), and a queued
+message is read by its columns' names. The store's writers wait in line, and what only reads can't
+write ("Found while fixing"). Left: the other reads by position, whose lists stand beside their
+mappers.
 
 ### Splitting `tests/server.rs` (X6): where it would come apart
 
@@ -806,6 +848,11 @@ Rust tests (`src/commands/testing.rs`). The waits are C12's. Still standing: the
 the real Podman, the services faked in Rust and in TypeScript, the control route, the ways to
 inject a failure, which each stand-in still has of its own, and the wrapper in `e2e/backend.ts`.
 
+**Looked at again on `long-tail`.** Only the crate's header changed: it says what all the stand-ins
+are (`c39fd32d`). Hugging Face's stand-in keeps one list, of what it served by file and offset,
+where `Record` keeps what was asked, so it is no copy. The ways to inject a failure stay each
+stand-in's own, as they break different things.
+
 ### E5. Limits a user can run into are still constants
 
 The settings rule · medium · S each once E2 is done · confirmed unless marked
@@ -878,6 +925,11 @@ each of the three gives its command line, its own card and what counts as "runs 
 send is held by `tests/server/runner_cards.txt`. Left as they are: the three `Status` structs, whose
 types are the page's and differ in their fields, and the routes, which differ in what they do before
 a restart.
+
+**Followed up on `long-tail`.** The wait for a start, that at launch included, is one for the
+runners (`Managed::wait_ready`, `7b8dc6f9`). `Managed` also has where the server is: when something
+else answers on the port Nektar picked, it takes one other (`d6924f38`), and the requests to
+llama.cpp's router ask it at each request where to go and whether the router runs (`55f6b743`).
 
 ### E7. Two download mechanisms that exclude each other by asking, with a gap
 
@@ -966,6 +1018,21 @@ Duplication · medium · S · confirmed. The first point is also for the securit
 **Change.** `net::is_public`, with both tests' tables together, and a `paths` module with two
 functions.
 
+**Done on `long-tail`.** `is_public` (`src/net.rs`) is the one judge of an address, with a test over
+every range (`28643c9b`). It refuses what either of the two did, but for NAT64's well-known prefix,
+`64:ff9b::/96`, of which the caller says what it wants (`da18e144`): installs go by the IPv4 address
+inside, as a network with IPv6 alone needs, and pages, downloads and the map's services refuse it,
+both as before. Which is right for both is for the security review. What is refused now and wasn't
+is [listed below](#what-a-user-or-a-client-would-notice-of-the-long-tail). `is_near` in
+`src/telemetry/http.rs` asks something else, whether a trace goes to this machine or its network,
+and stays.
+
+`src/paths.rs` has the checks of a path, three and not two, as they differ in whether `./` and
+leading up are taken (`7cef74f8`; the chat's tools, `68bec113`). They take and refuse what they did.
+Two keep a loop of their own, as they answer the path they work out: `normal_path` in
+`src/manifests/npm.rs` and `in_folder` in `src/sandbox/result.rs`. A message's id is checked by the
+check of a chat's, with its length (`f1ece8aa`).
+
 ### E10. HTTP plumbing is redone per module, and only RunPod tolerates a missed poll
 
 Duplication and brittleness · medium · M, piecemeal; the fix to `wait` is S · confirmed · re-read
@@ -1008,6 +1075,9 @@ through one client for as long as the server runs. Still standing: Hugging Face'
 clients and the upstream's read their answers themselves, as each looks at the status or the stream
 in a way of its own; there is no one `get_json` with an error type, as the texts differ by service.
 
+**Left on `long-tail`** as it stands: Kokoro's two clients and Hugging Face's list each look at the
+status or the stream in a way of their own.
+
 ### E11. Running a child under a time and size limit is written per module
 
 Duplication and brittleness · medium · M, piecemeal · a sub-reviewer's reading unless marked
@@ -1044,6 +1114,11 @@ image is built in the first install, with no time limit and no progress; `Runnin
 purpose, as its folders are removed when it returns; `flm pull` has no parent-death signal; and
 `git` is never probed.
 
+**Followed up on `long-tail`.** An install that can't start no longer holds a worker of the runtime
+while it gives the download cache back (`c360ed6e`). The rest is left. A parent-death signal for
+`flm pull` would be tied to the thread that started it, and could end a pull that is well; and a
+`git` that isn't there is told by the run that wants it.
+
 ### E12. `sandbox.rs` and `web/mod.rs` are each several modules, with shared helpers inside
 
 Factoring · medium · S each, mechanical · confirmed (`web` by a sub-reviewer)
@@ -1066,6 +1141,14 @@ Factoring · medium · S each, mechanical · confirmed (`web` by a sub-reviewer)
 
 **Change.** `sandbox/{mod,image,container,folder,result,label}.rs` and `fs_util.rs`;
 `web/fetch.rs` and `web/search/…`.
+
+**Done on `long-tail`.** `sandbox.rs` is `src/sandbox/{mod,image,container,folder,result,label}.rs`
+(`0d4c948c`), and `web/mod.rs` is `src/web/{mod,fetch}.rs` and
+`src/web/search/{mod,engines,found,searxng,duckduckgo}.rs` (`356a665e`), each a move alone. The
+helpers others import are in `src/fs_util.rs`, but for `read_at_most`, in `child.rs`, and `spoken`,
+in `num.rs` (`6a90414f`, `e3a172a8`). The three sizes of a folder aren't the same and stay:
+`library.rs` answers none when a part can't be read, and `disk_use.rs` counts blocks on the disk, a
+hard link once. `run_in` is still one long function under its `#[expect]`.
 
 ### E13. A package ecosystem has no shared shape
 
@@ -1095,6 +1178,9 @@ are gone: a new package manager has to say its language. Keeping or dropping a l
 standing: the registries each reaches (`Registries::environment`, `src/fetch_proxy.rs`), the names a
 model may give a language, and the sandbox's own scripts are lists of their own; and the policy on a
 lockfile's version is as it was, bun's included.
+
+**Left on `long-tail`** as it stands. A registry isn't a package manager's, as four share npm's, so
+it doesn't belong in that table; and the sandbox's scripts are part of its image.
 
 ### E14. Errors are strings, and callers classify them by text
 
@@ -1126,6 +1212,10 @@ given up (`tests/server/unknown_statuses.rs`). Still standing: the look for `--n
 output, which has no other sign of it; RunPod's nested `Done`; and the signatures with a `String`
 that no caller branches on.
 
+**Partly done on `long-tail`** (`a508e812`). RunPod's nested `Done` is one error with two cases
+(`Undone`, `src/runpod/watch.rs`). `Trainer::look` still nests, as its callers look at the status
+inside. The look for `--no-build` and the `String` errors no caller branches on stay.
+
 ### E15. Smaller points
 
 Residue · low · S each
@@ -1146,6 +1236,18 @@ Residue · low · S each
 - `/web/search` and `/web/page` have no caller in the product, and limits that differ from the
   tool's (`src/routes.rs:694-711`, a sub-reviewer).
 - The crate `fake-flm` now holds six services under a header that describes one.
+
+**Done on `long-tail`**, but for what is named. What Nektar knows of a base model is one table
+(`src/training/base_models.rs`, `4085a7ef`). A step of the pods' watcher that panics is one that
+failed: the log and the card say it, and the next step comes (`a17d955a`, `b17f3741`). Speech is set
+up in one place for both callers (`851031b0`), and a spoken reply's events are read by the reader
+the Responses API has (`bef3284a`). `take_file` is async (`8a6ca50a`; the desktop app's tests were
+not run). The trainings' and the pods' routes read what they are sent in one call (`201be389`), and
+`fake-flm`'s header describes all its stand-ins (`c39fd32d`). Left: "$0.13 a day", which is in the
+code once, and which to work out would change what the model is sent; `/web/search` and `/web/page`,
+which tests use; the gating by platform in the desktop app, as the server inside it runs on Linux
+alone and the finished gates couldn't be tried; and `flm.rs`, which still splits events itself, as
+it also reads one the stream broke off in.
 
 ## P. The page's state, data and API layer, and its tests
 
@@ -1183,6 +1285,10 @@ when its window gets focus (`lib/settings-sync.ts`, `lib/settings-sync.svelte.ts
 `e2e/settings-sync.spec.ts`). Still standing: the per-device state kept in the shared settings
 (`recentChats`, `openProjects`, the fold flags), which now also follows from one device to the next
 on focus; and skills and prompts are still written whole.
+
+**Followed up on `long-tail`.** A page that comes to the front while its own change is on its way
+reads the settings once that is saved (`a1417c17`), and of two such reads the later one's answer
+stays (`10b8308f`).
 
 ### P2. Every limit lives in about six places across two languages, joined by a string key
 
@@ -1262,6 +1368,15 @@ three times.
 timeout, waking on visibility, a 404 meaning gone), used by all three; one `followPull` for the
 two downloads.
 
+**Done on `long-tail`** (`58111499`). `followStream` (`lib/follow-stream.ts`, a module of its own
+and not in `http.ts`) follows a turn, a job and a download as the turn's loop did: it goes on after
+the last event with a number, waits longer after each try, lets go of a connection silent for 25
+seconds, doesn't wait once the page is shown again, and takes a 404 for gone. The two downloads are
+followed by `pullFollower` (`lib/pulls.ts`). The server's comments that keep a stream open count as
+a sign of it now; a stream that has said only that it is there, and had no event yet, is asked for
+again (`e10a62f0`), as the server may have forgotten the turn. A download the server lists but has
+no stream of is asked for once a second (`10b8308f`).
+
 ### P5. Hand-written wire types: none retired, more added, no exhaustiveness on unions
 
 Brittleness · medium · M, piecemeal · confirmed
@@ -1296,6 +1411,10 @@ its facts, `KvCache`, `ModelRemoval`, `Sampling` and `Voices`. Still standing in
 `Model`, `LlamaModel`, `LlamaListing`, `LlamaRunOptions`, `LibraryModel`, `ModelLibrary`, `Turn`,
 `PromptParts`, `SamplingListing`, `PodApproval`, `ArrivedNote` and `WebProviders`, most of which
 the server builds as JSON by hand; `Msg` and the conversations' types; and `getJson<T>`.
+
+**Added on `long-tail`.** A new kind of event of a turn's or a job's is a type error where the page
+takes them up (`47e6f36b`); one from a newer server is passed over as before. What the note above
+lists in `lib/api.ts` is as it was, in the modules that file was split into (P13).
 
 ### P6. Browser tests pace "while it answers" by wall clock
 
@@ -1339,6 +1458,11 @@ never its last. And the page's clock was moved until a text showed, so a page th
 once a minute passed: `learns` now fails when two of the page's pauses go by without a look, and a
 rented pod's line, and the answer to ending it, are checked with the clock stopped.
 
+**Followed up on `long-tail`.** Four tests of `projects.spec.ts` and `skills.spec.ts` read a reply,
+or loaded the page again, before what they were after was there, and failed on a busy machine; they
+wait for it (`1de49177`, `a69cd207`, `c8c3ac3f`). The test of the settings read again no longer
+comes back until the page reads (`a1417c17`).
+
 ### P7. `convs.svelte.ts` does four jobs and keeps four copies of a conversation in step
 
 Factoring · medium · S–M, piecemeal · confirmed
@@ -1360,6 +1484,12 @@ In `lib/convs.svelte.ts`:
 **Change.** Split it into `conv-types.ts`, `conv-tree.ts` (pure) and the store; one
 `setChatOption`; one `summaryOf(ConvSummary)` used everywhere.
 
+**Done on `long-tail`.** The types are in `lib/conv-types.ts` (`284da16d`) and what is done to a
+conversation's branches in `lib/conv-tree.ts` (`4dc7c27d`), tested in `7c4ea956`. A chat's options
+are set in one place, and `summaryOf` is the one list of what a summary holds (`3ae36917`), but for
+a rename from the list, which leaves out the options another page may have changed since the list
+was read (`522a236a`). `copiesOf` stays: the copies are the store's design, not the module's size.
+
 ### P8. `chat`, `queue` and `jobs` import each other and coordinate by polling `chat.busy`
 
 Factoring and brittleness · medium · S–M · confirmed; the failure a user would see is suspected
@@ -1379,6 +1509,20 @@ the reply looks stuck until the chat is opened again.
 `turnStarted()`, `lib/chat.svelte.ts:84-85`); a `goToChat(id)` that answers `openConv`'s promise;
 move `place`, `known` and `catchUp` into a module both sides import.
 
+**Done on `long-tail`** (`96618ef8`, `5bd445ac`). `lib/turn-state.svelte.ts` holds what the page is
+busy with, and `turnOver()` settles when that ends. A queued message's reply and a note's answer
+wait for it without a budget, and each turn is followed once. A turn listed before its question is
+saved is followed at its first event. The watch on the queue (`lib/queue-watch.svelte.ts`) and that
+on the pictures made in the background are effects of the state they are about, so nothing has to
+start them. `goToChat` answers when the chat is open. `chat`, `queue` and `jobs` no longer import
+each other in a circle, nor does any other module of `lib`, but for the two components that draw
+JSON within each other. The failure that was suspected is confirmed: the tests of the order of
+events (`lib/chat.test.ts`) fail on the polls.
+
+The defects of the queue found on the way are under "Found while fixing". Left: the queue's look at
+the server each second, as the server tells a page nothing of a queue; and the 3 seconds
+`afterSaves` gives the saves, which bound a wait for a server that doesn't answer.
+
 ### P9. The stores that matter most have no unit tests
 
 Tests · medium · S each · confirmed
@@ -1393,6 +1537,12 @@ Tests · medium · S each · confirmed
   migrating the settings (`lib/settings.svelte.ts:286-354`).
 
 **Change.** It follows from P7: once taken out, these are table tests.
+
+**Done on `long-tail`** (`7c4ea956`, `5bd445ac`, `63abb18e`). There are tests for the tree of a
+conversation, a turn's events, the queue's order and what steers, the drafts, the sidebar's list,
+and the settings as stored. Not tested by themselves: the stores that only ask and show (`memories`,
+`skills`, `runpod`, `bin`, `web-providers`), whose tests would restate them, and which the browser
+tests cover.
 
 ### P10. About fifteen load stores re-implement the same shape, with drift
 
@@ -1416,6 +1566,17 @@ Duplication · medium-low · S, piecemeal · confirmed; the flicker in projects 
 
 **Change.** `errorMessage(e)` in `util.ts`, which is mechanical; a
 `serveStore({ status, save, restart, afterStart })`; a small `latest()` guard.
+
+**Done on `long-tail`.** `errorMessage`, `sleep` and `latest` are in `lib/util.ts` (`73f231dd`,
+`9cf92640`), and the list of projects has the guard it lacked. The three servers' stores are uses of
+`serveStore` (`lib/serve-store.ts`, `94627665`), which sends one save after another; what waits is
+sent as the page is left, and isn't sent at all once a newer save overwrites it (`c8112821`). A save
+whose predecessor left no status is sent, or says why not, and a save clears only the errors the
+user had seen when they made it (`0f1f09cd`). The Monitor's poll has no guard: with one, a server
+slower than a second would show nothing, as each answer would be overtaken, and an old answer there
+is replaced within a second. Five places say nothing where an error isn't an `Error`, and keep doing
+so. The stores' other differences are kept, in a table
+[below](#left-for-the-round-on-the-components).
 
 ### P11. The browser-test harness copies its stand-in starter five times, with gaps
 
@@ -1504,6 +1665,14 @@ Factoring · low-medium · S, mechanical, after P5 · confirmed; the keepalive l
 
 **Change.** Split it by area, beside each store; `getJson` and `postJson` throughout.
 
+**Done on `long-tail`** (`3d3c2d00`, `7991db8d`). `api.ts` is gone, for ten modules by area:
+`models-api`, `flm-models-api`, `llama-models-api`, `servers-api`, `speech-api`, `runpod-api`,
+`trainings-api`, `monitor-api`, `web-api` and `sandbox-api`. `store-api.ts` asks through `getJson`,
+`sendJson`, `postJson` and `postFile`, and takes the documents' types from the server's; `Prompt`,
+`Project`, `Skill` and `Settings` are still the stores' own, imported as types only. Left:
+`store-api.ts` is one file; the components that call the API themselves (U5); and the limit on
+`keepalive` bodies, which is still only suspected.
+
 ### P14. Two thirds of the non-null assertions do nothing
 
 Residue · low · S · confirmed that the flag is off; the cost of turning it on is suspected small
@@ -1513,6 +1682,9 @@ Residue · low · S · confirmed that the flag is off; the cost of turning it on
 
 **Change.** Turn the flag on: the code is already written for it, and the assertions would then
 mean something.
+
+**Done on `long-tail`** (`aed24253`). The flag is on, for the browser tests too. It found one place
+in the page and 28 in the tests, all fixed without an assertion.
 
 ### P15. Small residue
 
@@ -1529,6 +1701,13 @@ Residue · low · confirmed
   `lib/skills.svelte.ts:34, 154, 166`.
 - Two ways to make an id: `lib/prompts.svelte.ts:45, 61` against `randomUUID` elsewhere.
 - `storeRequest` and the PNG writer are in both `web/scripts/seed.ts:5-61` and `e2e/helpers.ts`.
+
+**Done on `long-tail`**, but for two things. The time of day, and which day it is, are told in
+`lib/dates.ts` (`dca73ceb`); the two dead functions, a dozen exports and the stale comments are gone
+(`2f194367`); an id is made one way (`ed0ef6b4`); and the PNG writer and the requests to the store
+from outside the page are written once for the scripts and the tests (`10865735`). RunPod's decimal
+GB stays, as changing it changes the numbers a user sees: that is Mikael's to say. Types used only
+in their own file stay exported where an exported function names them.
 
 ## U. Components, views and styling
 
@@ -1733,6 +1912,10 @@ one `run(action)` helper that owns busy and problem. Move the Documents editor's
 Checked and fine: 19 components read `store.cur` themselves and 3 take `conv` as a prop
 (`lib/ContextMeter.svelte:9`, `lib/ExportMenu.svelte:9`, `lib/ChatSheet.svelte:20`). It is mixed,
 but there are no chains of props handed down.
+
+**Touched on `long-tail`.** An error is turned into text by `errorMessage` (`73f231dd`), but where
+nothing is said of what isn't an `Error`, as in `views/Skills.svelte`. The calls still made in the
+components are for the round on them.
 
 ### U6. Parents restyle children's internals through `:global`
 
@@ -1946,6 +2129,9 @@ Duplication · low · S, piecemeal · confirmed
 **Change.** `plural()`, `reason()` and `timeOfDay()` in `util.ts`, and one shared `now` clock
 store.
 
+**Partly done on `long-tail`.** The time of day (`dca73ceb`) and the error in words (`73f231dd`) are
+each written once. The rest stands.
+
 ### U15. Residue
 
 Residue · low · confirmed
@@ -2035,9 +2221,11 @@ they were outside the change at hand. None is fixed unless it says so.
 - **A stopped search for pictures stays "running".** `search` runs both kinds of search, and
   `stopping` in `src/turns/tools/searching.rs` marks the step of a call the user stopped only when
   it is a search of the web's pages (`WebKind::Search`). Read in the code, not run.
+  **Fixed on `long-tail`** (`b275d614`).
 - **Deleting a file leaves a training's sample pictures on its step.** `forget` in
   `src/store/files.rs` takes a deleted picture off the `pictures` of an image step, and a training
   step keeps its own under `samples`. Read in the code, not run.
+  **Fixed on `long-tail`** (`d83d35ac`).
 
 Found while the tools were given their shape (`tool-shape`). The first six were read in the code
 by the review after the agent reported them, and none was run:
@@ -2048,22 +2236,28 @@ by the review after the agent reported them, and none was run:
   the sandbox) before the turn's task is started. A handler whose page has gone is dropped where it
   waits, and nothing frees the runner then, so no turn could begin until the server is restarted.
   Starting the turn in a task of its own, which the handler waits for, would close it.
+  **Fixed on `long-tail`** (`28eb457a`) in that way.
 - **A reply stays "being written" when its turn can't be read.** `Begun::save` in
   `src/turns/mod.rs` saves the question and the empty reply, and then reads the prompt, the
   settings and the skills. When that read fails the runner is freed and the two messages stay, the
   reply as running until the server next starts. The same holds for a queued message and for a
   note; a training's note is tried again, and can then go in twice.
+  **Fixed on `long-tail`** (`28eb457a`): it is read before anything is saved.
 - **A store failure loses a training's note.** `put_in_chat` in `src/turns/notes.rs` takes any
   failure to find the note's place for the chat being gone (`let Ok(Some(end)) = end else`), and
   answers `Posted::Nowhere`, on which the note counts as posted (`notes.rs:208`).
+  **Fixed on `long-tail`** (`a0446f6f`): a failure is no longer taken for the chat being gone.
 - **A picture's note isn't tried again.** `src/turns/jobs.rs:310` ends the job on `Posted::Failed`
   as on `Posted::Nowhere`, where a training's note is kept and tried later (`notes.rs:207`).
+  **Fixed on `long-tail`** (`a0446f6f`).
 - **`open` tells the model two lengths that are settings.** Its description says a page is cut to
   "a few thousand characters" and a text file to "about 12,000" (`open_tool` in
   `src/turns/tools/searching.rs`), whatever "webPageChars" and "webTextChars" are set to. Putting
   the numbers in changes what the model is sent, so it was left.
+  **Fixed on `long-tail`** (`b275d614`): the model is told the lengths Settings has.
 - **A map with no places uses up a map.** `Maps::call` in `src/turns/tools/maps.rs` counts the map
   before `show_map` finds that the call names no place, and the call leaves no step.
+  **Fixed on `long-tail`** (`b275d614`).
 - **How tools take what they are given differs from tool to tool.** By the agent's reading, and
   held as it is by `tests/server/odd_arguments.txt`: `run` doesn't trim its language's name or fold
   its case, and refuses `py`; a search whose `kind` is "Images" or " images" searches pages;
@@ -2071,10 +2265,14 @@ by the review after the agent reported them, and none was run:
   top-level `name` into its step; and a number written as text is taken by `search` (its page and
   count) and by a map's `lat` and `lon`, and by no other field. Each is now one word on a field in
   the tool's struct of arguments.
+  **Partly fixed on `long-tail`** (`41ecc7e2`, point 8 below): every numeric field takes a number
+  written as text. The other differences stand.
 - **Four tools answer though they aren't offered.** `generate_image`, `view_image`, `save_lora`
   and `propose_document` each say why they can't do what was asked, where any other tool that isn't
   offered is answered "There is no tool named" (`answers_unoffered` in each family). Meant, by
   their comments; whether "no such tool" would serve a model better is open.
+  **Settled on `long-tail`** (`16a601a1`, point 9 below): `generate_image` is "There is no tool
+  named generate_image." when it isn't offered. The other three stay.
 
 Found while the page's shared components were built (`shared-components`). Each was read in the
 code by the review after the agent reported it. The agent saw the first three on a page; the
@@ -2086,6 +2284,7 @@ others were not run:
   one that changed. A save sent before the one before it is answered carries that one's old value,
   and whichever is answered last stands; a late success also clears a newer error. The agent saw
   it once in 24 runs of Kokoro's card. It is P1 again, a card at a time.
+  **Fixed on `long-tail`** (`94627665`, `c8112821`, `0f1f09cd`; P10).
 - **A stopped map reads "Showed a map of 0 places".** `mapShown` in `web/src/lib/WorkPanel.svelte`
   says a stopped map as one that was shown, as the row did before it had a table of verbs.
 - **A stopped step says so in three ways.** A picture says nothing (`ending` in
@@ -2101,6 +2300,7 @@ others were not run:
   called from two places only, both in `web/src/lib/chat.svelte.ts`: when a step of a turn makes a
   picture in the background (289), and when a turn the page followed ends (379). A page opened
   while a job runs learns of it at the end of its next turn.
+  **Fixed on `long-tail`** (`71bf421f`).
 - **A number of Kokoro's left empty stays empty.** The field keeps what was typed
   (`after="typed"` in `NumberField.svelte`), and for an empty field the card saves the number
   there was (`numberOr`, `wholeOr`), which doesn't change, so nothing writes it back into the
@@ -2119,10 +2319,13 @@ them:
 - **Speech asked for while a Kokoro that answers is being restarted is given the old address.**
   `Supervisor::state` says a ready server runs until it has gone, a stop under way included, and
   `KokoroServe::ready` returns its address at once for one that runs.
+  **Fixed on `long-tail`** (`ce76b586`): it waits for the one started in its place.
 - **A reply that waits for llama.cpp as Nektar starts can miss the start.** `LlamaServe::wait_ready`
   waits for the lock (`Managed::settled`) and then for a start the supervisor knows of. A start at
   launch that hasn't taken the lock yet is neither. `Managed` counts the starts asked for, and
   Kokoro's wait reads the count; llama.cpp's doesn't.
+  **Fixed on `long-tail`** (`7b8dc6f9`). The wait for `flm serve` had the same gap, and has the same
+  wait now.
 - **A Hugging Face download that ends with the server keeps its phase.** `Downloads::close` sets
   its stop flag only, where a download of FastFlowLM's says it is being cancelled.
 - **Two installs that fill the download cache together can both be stopped.** Each counts the
@@ -2133,8 +2336,10 @@ them:
   cache (`InUse`) is dropped where `install` returns the error (`src/fetch.rs`, after
   `making_room`), and the drop waits for the cache's lock, which a pruning holds while it removes
   folders.
+  **Fixed on `long-tail`** (`c360ed6e`).
 - **"node, deno or python" is still written by hand** (`src/turns/tools/install.rs:110`), beside
   the table of languages.
+  **Fixed on `long-tail`** (`5174eec6`). The model reads the same words.
 
 Differences from the code before that the branch didn't mean to make, each small and left as it
 is:
@@ -2202,10 +2407,14 @@ fixed there; the others were read in the code and not run:
   Nektar could pick another port and try again. Holding the port until the server has it, as the
   tests do, needs a server that binds with `SO_REUSEADDR`: whether the real llama-server does is
   unchecked.
+  **Fixed on `long-tail`** (`d6924f38`, point 10 below): it tries one other port, and when that is
+  taken too the log and the card say why.
 - **A reply stopped right after it asked for a training may not say how to connect.** The note that
   the pod is up is marked as not to come once the tool has answered, before the model has passed
   the answer on (`tell_of_pod`). When the user stops the reply in between, neither tells the chat.
   The pod's card has the address and password all the same.
+  **Fixed on `long-tail`** (`9cc98dfc`, point 11 below): the mark is made when the reply ends, and
+  only when the reply said the password or ended as the model meant it to.
 
 Found while the browser tests were taken off the clock (`tests-off-the-clock`). The first two were
 seen; the third was read in the code and not run:
@@ -2217,22 +2426,81 @@ seen; the third was read in the code and not run:
   request." Seen while `files-paging.spec.ts` seeds its chats, when it is run over and over: in 21 of
   80 runs, in 24 of 80 with the spec as it was before the branch, and in 15 of 80 with two of
   Playwright's workers in place of eight. Not seen in a run of the whole suite.
+  **Fixed on `long-tail`** (`362b169e`). Two causes were measured, with six writers of a hundred
+  rows each: SQLite's waiting writers are in no order and pause ever longer, and the last connection
+  to close wrote the log back with the database locked, after nearly every write. The store's
+  writers wait in line (`src/store/writing.rs`), and one connection stays open. The longest wait
+  went from about a second to 14 ms.
 - **The end of a reply hides what went wrong while it was written.** The server's last event has the
   whole reply, and the page takes it over what it has (`applyEvent` in `web/src/lib/chat.svelte.ts`).
   With each piece of a reply made to lose the space before it, all of `chat.spec.ts`,
   `turns.spec.ts` and `queue.spec.ts` passed, as they compare the text once the reply is written.
   Pieces shown twice were caught, by two tests of `turns.spec.ts` that count them while the reply is
   held.
+  **Answered on `long-tail`** (`63abb18e`). The page takes the whole reply on purpose, as that mends
+  what was lost; `lib/chat.test.ts` now looks at the pieces before the end. That the server sends
+  each piece whole is still seen only at the end.
 - **A page that comes to the front while its own change is on its way keeps old settings.**
   `reloadSettings` in `web/src/lib/settings-sync.svelte.ts` doesn't read while a write is under way,
   and nothing reads again after it: what another page changed shows only the next time the page
   comes to the front. `settings-sync.spec.ts` failed now and then for it, most likely; it comes back
   until the page reads.
+  **Fixed on `long-tail`** (`a1417c17`).
+
+Found while the long tail was done (`long-tail`). Those with a hash are fixed there; the last four
+are left:
+
+- **What answered on the port picked for llama.cpp's router was taken for it while the router didn't
+  run.** With `start = false`, or after a start that failed, `/health` counted it, and its models
+  were listed and used. `55f6b743`: with no process of Nektar's running, nothing is sent.
+- **Two writes went around the store's line.** Keeping a summary, and moving a chat to another
+  project, each made two writes with no transaction around them, so the first was kept when the
+  second failed. `85c61efc`: each is one transaction, and the types keep others from it. What only
+  reads the store gets `Reads`, which has no way to write, and a helper that writes takes `Writing`.
+- **One chat whose note failed held up every other's.** Each round of notes began with the same one.
+  `658e9606`: that chat alone is passed over until the next round.
+- **A turn that couldn't start never ended its events**, so a page that read them already was told
+  every 15 seconds that it is there. `b0232b3d`: they close without an "end", and are a 404 from
+  then on.
+- **A queued message's reply, or a note's answer, wasn't followed by a page that was busy for longer
+  than it looked**, two seconds and five, and showed as empty until the page was loaded again.
+  `5bd445ac` (P8). A look at the queue that never returned ended the watch too; it is given up on
+  after 30 seconds (`e10a62f0`).
+- **A message sent by a Resume or a Send that the server was slow to hear of could go and never be
+  shown**, as the queue read meanwhile said it was held. `26f0194e`: what was asked is shown until
+  the server has heard of it.
+- **A question that couldn't be queued ended the turn the page followed by then.** `10b8308f`: it is
+  a branch beside what came meanwhile.
+- **The turn's stream was read again every 25 quiet seconds, though the server said it was there**,
+  as while a model loads: its comments weren't counted. `58111499`.
+- **A download from Hugging Face that took another's place was shown and not followed.** `58111499`.
+- **The list of projects could be put back by an older answer that came last**, which folded the
+  projects it didn't know. `9cf92640`.
+- **The chat list took yesterday to be 24 hours long**, so on the day after the clocks go back a
+  chat of yesterday's first hour was under Earlier. `dca73ceb`.
+- **A port can still be taken between finding it free and the server binding it.** By decision
+  (point 10). The server then ends, and its card says that it ended.
+- **The Monitor's poll can show an older answer**, for a second at most (P10).
+- **Which of the two ways to take NAT64's prefix is right** for the installs and for the pages is
+  open (E9).
+- **Two texts on the cards can no longer appear** (below).
+
+The reviews of the branch put right what it had itself brought: for a time NAT64's prefix was
+refused to installs too, which would have stopped them on a network with IPv6 alone (`da18e144`); a
+rename from the list sent options another page may have changed (`522a236a`); a save that waited was
+lost when the page was closed, or when the one before it left no status (`c8112821`, `0f1f09cd`); a
+stream with nothing but comments was kept for ever (`e10a62f0`); and a download without a stream was
+asked for without a pause (`10b8308f`).
+
+Nothing was run against a real ComfyUI, remote API, llama.cpp or Podman, and the desktop app's tests
+were not run.
 
 ## Decided on 29 December
 
-What the phases left for the owner to say, and what was said. Each was taken as recommended
-unless marked. None is built yet: they belong to the long tail.
+What the phases left for the owner to say, and what was said. Each was taken as recommended unless
+marked. Points 8 to 11 are built on `long-tail`: 8 in `41ecc7e2`, 9 in `16a601a1`, 10 in `d6924f38`
+(with `55f6b743`) and 11 in `9cc98dfc`. Points 1 to 7 wait for the round on the components. Points
+12 and 13 ask for nothing to be built, and stand.
 
 What a user sees:
 
@@ -2264,6 +2532,98 @@ What the server does:
     other; an install that finds the cache full of running installs is stopped; ComfyUI is given
     up on after five misses; the rounds keep their fields in Settings.
 
+## What a user or a client would notice of the long tail
+
+The store:
+
+- One connection to the database stays open, so `nektar.db-wal` stays beside `nektar.db` while
+  Nektar runs. A copy of `nektar.db` alone made meanwhile lacks the latest writes, as it could
+  before too (`362b169e`).
+- `docs/running.md` says how to back up: stop Nektar, then copy the whole data folder,
+  `nektar.db-wal` with it when it is there (`77309adf`).
+
+Addresses refused (`28643c9b`, `da18e144`):
+
+- Installs no longer reach the rest of `64:ff9b::/32`, outside `64:ff9b::/96` and `64:ff9b:1::/48`.
+- Pages, downloads and the map's services no longer reach `192.88.99.0/24`; `2002::/16` where the
+  IPv4 address inside isn't public; `::/96` (`::` and `::1` were refused already); `fec0::/10`; and
+  `2001::/32`.
+- NAT64's well-known prefix, `64:ff9b::/96`, is as it was for each: installs go by the IPv4 address
+  inside, and the others refuse it. Which is right is for the security review.
+
+A server's port:
+
+- When something else answers on the port Nektar picked for llama-server or Kokoro, the server
+  starts on one other, and the log says so. When that is taken too the start has failed, and the log
+  and the card say why (`d6924f38`).
+- A llama-server or a Kokoro that is Nektar's to start is never shown as started elsewhere: with
+  something else on its port, its card says that it is stopped. An `flm serve` found at its address
+  still is one started elsewhere.
+- llama.cpp's models are listed and asked only while Nektar runs its router, where the router is
+  Nektar's to start. A request made while it doesn't run fails with the words the Models page has
+  (`55f6b743`).
+- A reply asked for as Nektar starts waits for llama.cpp or FLM to be up (`7b8dc6f9`), and speech
+  asked for during a restart of Kokoro waits for the new one (`ce76b586`).
+
+Tools:
+
+- A number a model writes as text is taken by every numeric field. New are a map's zoom, where
+  `read_document` starts, and the steps, prompt and preview of a training's samples and LoRA
+  (`41ecc7e2`).
+- A call of `generate_image` that isn't offered is answered "There is no tool named generate_image."
+  (`16a601a1`).
+- A `show_map` that names no place no longer uses up one of the answer's maps, and `open` tells the
+  model the lengths Settings has (`b275d614`).
+- A chat whose reply was stopped right after it asked for a training is told how to connect to the
+  pod by a note (`9cc98dfc`).
+
+The Responses API (`81c41e41`):
+
+- Its replies are on the Monitor and in the profile.
+- A remote API that refuses a field, such as `temperature`, is asked again without it, where the
+  client got the refusal. A model that refuses `max_tokens` answers without the limit on its answer.
+
+Steps sent one at a time (`8152d892`):
+
+- A page left open from before the update doesn't know a step's event of a turn. Until it is loaded
+  again, it shows a reply's steps only once the reply has ended.
+
+The page:
+
+- Settings changed on another page show once this page's own change is saved, and not only the next
+  time it comes to the front (`a1417c17`).
+- Two quick changes to a server's settings are both kept. They are saved one after the other, and
+  what waits is sent as the page is left (`94627665`, `c8112821`).
+- A chat renamed from the list keeps its reasoning level as the server has it: the rename no longer
+  sends the list's copy (`522a236a`).
+- A file dated in the future is under Today, where it was under its date (`dca73ceb`).
+- A page that has just loaded follows the pictures being made in the background (`71bf421f`), and a
+  job or a download whose connection goes silent is taken up again (`58111499`).
+
+### Left for the round on the components
+
+- Points 1 to 7 of 29 December.
+- Two texts that can no longer appear, for a server "external" that Nektar starts: "Something else
+  answers on the port Nektar chose for llama-server. Restart Nektar to pick another." in
+  `lib/LlamaServeCard.svelte`, and the same of Kokoro in `lib/KokoroServeCard.svelte`.
+- What was found on the page and is in its components ("Found while fixing"): a stopped map's words,
+  the three ways a stopped step says so, the errors without a colour, Kokoro's number left empty,
+  and a document that can be deleted twice.
+- The components that call the API themselves (U5, P13).
+- Comments that still name `sandbox.rs`, which is a folder now: `deploy/sandbox/Containerfile`
+  (two), `deploy/sandbox/nektar-run`, `deploy/sandbox/inventory.py` and `lib/sandbox.svelte.ts`.
+- How the stores of Settings' cards differ, kept as it was for points 3 and 5:
+
+| | A save refused | The card while a save is under way | After a save |
+|---|---|---|---|
+| flm serve | says why; the status isn't read again | not marked busy (`restarting` is a restart's) | nothing more: it applies at the next start |
+| llama-server | says why, reads the status again | busy | reads the engine and the models again, also when refused; followed while it starts |
+| Kokoro | says why, reads the status again | busy | followed while it starts; the engine isn't read, the voices are once it answers |
+| the remote API | says why, reads the status again | busy | reads the engine again, also when refused |
+| RunPod | says why on the card, or beside the limits; the status isn't read again | busy | asks RunPod for the account again, also when refused |
+| web search | says why, reads the providers again | busy | reads the engine again, also when refused |
+| other apps | says why; the list is read again always | busy; the error before it is cleared as the change begins | |
+
 ## The 12 December actions
 
 Where each open action of [README.md](README.md) stands. The security actions (S1 to S6) were
@@ -2272,10 +2632,10 @@ not looked at.
 | # | Status | Note |
 |---|---|---|
 | T1 | Open, wider | Steps are typed on write only and `Message::body` is still a map (C2). On the page `Msg` went from 22 to 33 fields and is still written by hand with `Stats` (`lib/convs.svelte.ts:35-63, 110-174`). |
-| T2 | Open, worse | `Job::describe` (`src/turns/jobs.rs:172`), `Turn::describe` (`src/turns/mod.rs:317`) and the list of models (`src/routes.rs:276`) are JSON built by hand, and `turns::model_facts` now depends on that JSON. `suggested_id` is still patched into serialized values (`src/llama.rs:128, 478`). A download's snapshot is still a `Value`, with a second user (E7). All 20 interfaces in `api.ts` remain, 3 were added there and 11 more are in `doc-store.svelte.ts` (P5). `/models/sampling` was not checked. |
+| T2 | Open, worse | `Job::describe` (`src/turns/jobs.rs:172`), `Turn::describe` (`src/turns/mod.rs:317`) and the list of models (`src/routes.rs:276`) are JSON built by hand, and `turns::model_facts` now depends on that JSON (since `long-tail` a type, `ModelFacts`, read from it in one function: C13). `suggested_id` is still patched into serialized values (`src/llama.rs:128, 478`). A download's snapshot is still a `Value`, with a second user (E7). All 20 interfaces in `api.ts` remain, 3 were added there and 11 more are in `doc-store.svelte.ts`; what is retired since is under P5, and `api.ts` is split (P13). `/models/sampling` was not checked. |
 | T3 | Open | About 66 uses of the nested shape against 55 of the flat one, where it was 30 against 44. Six files use both: `chat.rs`, `guards.rs`, `remote.rs`, `responses.rs`, `routes.rs`, `runpod/mod.rs`. `lib/http.ts:19-27` still accepts both. |
 | T4 | Worse | About 40 keys read by name, where it was 3 (C6, E2, P2). |
-| T5 | Worse | `api.ts` went from 418 to 593 lines and from six areas to eleven (P13). |
+| T5 | Worse, then done | `api.ts` went from 418 to 593 lines and from six areas to eleven, and is ten modules by area since `long-tail` (P13). |
 | X1 | Not checked | It can't be told without running. |
 | X2 | Open | The skills test still races (`e2e/skills.spec.ts:62-65`), though the product's side was narrowed in `80f10f04`. The cause of the llama-serve one (`e2e/llama-serve.spec.ts:102-135`) isn't established: a restart during a start under way, under an expect of 5 seconds, is suspected. The Rust side's own dependence on timing is C12. |
 | X3 | Partly done | The search limit and the `"limit"` finish are tested (`tests/server.rs:8413-8457, 15129`). No test names a tool that doesn't exist, and none covers a turn's task that panics. |
@@ -2284,8 +2644,8 @@ not looked at.
 | X6 | Worse, then done | `tests/server.rs` went from 7,703 to 20,448 lines, and is split since: 227 lines at the root, 59 files by subject under `tests/server/`. See [above](#splitting-testsserverrs-x6-where-it-would-come-apart). |
 | X7 | Open | No unit tests in `turns/jobs.rs`, `turns/mod.rs`, `queue.rs`, `reply.rs`, `steer.rs`, `answer.rs`, `summary.rs`, `tools/mod.rs`, `tools/skills.rs`, `store/trainings.rs`, `store/training_asks.rs`, `store/training_files.rs`, `apps.rs`, `chat_bin.rs`, `routes.rs` or `store_routes.rs`. On the page, none for `lib/documents.ts`; `math.js` is covered only through `markdown.test.ts`. `src-tauri/src/exports.rs` was not checked. |
 | X8 | Unchanged | CI runs Chromium only, and coverage is a job run by hand (`.github/workflows/ci.yml:128-130, 142-183`). The `webkit` project is defined and not run. |
-| R1 | Partly done | `stop_a_loop` is gone from `run.rs`; finding loops is `src/turns/circles.rs`, with unit tests. `turns/jobs.rs` and the background path in `src/turns/tools/image.rs:418-478` (`run_job`) were read: the design is sound, they are untested, `IN_FLIGHT` is a constant and the follower is written twice (C11, C14). `sampling.rs` was not reviewed past its header. |
-| R2 | Mostly done | Every `*.rs` name in the conversation core's comments resolves to a file. Stale: the header of `responses.rs` (C10), and the comments at `src/web/mod.rs:458` and `src/comfy/workflow.rs:754`. Lossy casts are covered by the workspace's `cast_possible_truncation` lint, which is still the only one of its kind. |
+| R1 | Partly done | `stop_a_loop` is gone from `run.rs`; finding loops is `src/turns/circles.rs`, with unit tests. `turns/jobs.rs` and the background path in `src/turns/tools/image.rs:418-478` (`run_job`) were read: the design is sound, they are untested, `IN_FLIGHT` was a constant and the follower written twice, both put right since (C11, C14). `sampling.rs` was not reviewed past its header. |
+| R2 | Mostly done | Every `*.rs` name in the conversation core's comments resolves to a file. Stale: the header of `responses.rs`, put right since (C10), and the comments at `src/web/mod.rs:458` and `src/comfy/workflow.rs:754`. Lossy casts are covered by the workspace's `cast_possible_truncation` lint, which is still the only one of its kind. |
 
 ## Not covered
 
@@ -2330,6 +2690,9 @@ Noticed in passing and not judged.
 
 - The two tests of "is this address public" have drifted apart: `src/fetch_proxy.rs:580-644`
   knows ranges that `src/web/guard.rs:16-51` doesn't (E9).
+  They are one since `long-tail`, `is_public` in `src/net.rs`. What is left to judge is NAT64's
+  well-known prefix, `64:ff9b::/96`: installs go by the IPv4 address inside, and pages, downloads
+  and the map's services refuse it.
 - The map tool brings in Wikipedia's text and isn't in the store's `FROM_OUTSIDE` list
   (`src/store/conversations.rs:223-230`), which gates the approval of memories (C2). It may be
   meant.
