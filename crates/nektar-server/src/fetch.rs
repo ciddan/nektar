@@ -15,23 +15,26 @@
 //! the sandbox's are: a read-only system, no capabilities, and limits on memory, processes,
 //! time, and what it writes.
 //!
-//! The download cache holds public packages only, so every chat's fetches share it. When it
-//! passes its size, the cache of the package manager used longest ago goes first: the package
-//! managers' caches keep indexes of their own, which a file taken out from under them breaks.
+//! The download cache holds public packages only, so every chat's fetches share it
+//! (fetch_cache.rs).
 
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use crate::child::{Next, Watch};
+use crate::fetch_cache::{Cache, InUse};
 use crate::fetch_proxy::{self, Allowed, Blocked, Proxy};
+use crate::podman::{self, Build, Podman};
 use crate::repos::size_of;
-use crate::sandbox::{CONTEXT, folder_size};
+use crate::sandbox::CONTEXT;
 
 /// The image, its number raised when its stage of deploy/sandbox changes.
 pub const FETCH_IMAGE: &str = "localhost/nektar-fetch:4";
@@ -202,13 +205,11 @@ static COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// How installs run, and where the download cache is.
 pub struct Fetcher {
-    /// the podman command; none: Podman isn't installed
-    podman: Option<PathBuf>,
+    podman: Podman,
     /// the label of the sandbox's containers, which this one's have too, so those a server
     /// left are removed with the sandbox's (`Sandbox::clean_up`)
     label: String,
-    /// the download cache: a folder for each package manager's
-    cache: PathBuf,
+    cache: Arc<Cache>,
     registries: Registries,
     /// the hosts the container's proxy lets through: the registries'
     allowed: Vec<Allowed>,
@@ -245,9 +246,9 @@ impl Fetcher {
         registries: Registries,
     ) -> Self {
         Fetcher {
-            podman,
+            podman: Podman::new(podman, "packages are installed in it"),
             label,
-            cache,
+            cache: Arc::new(Cache::new(cache)),
             allowed: fetch_proxy::allowed(&registries),
             registries,
             ca: None,
@@ -269,51 +270,19 @@ impl Fetcher {
         self
     }
 
-    fn podman(&self) -> Result<Command, String> {
-        let path = self
-            .podman
-            .as_ref()
-            .ok_or("Podman isn't installed: packages are installed in it.")?;
-        let mut command = Command::new(path);
-        command.kill_on_drop(true).stdin(Stdio::null());
-        Ok(command)
-    }
-
-    async fn image_exists(&self) -> bool {
-        let Ok(mut command) = self.podman() else {
-            return false;
-        };
-        command
-            .args(["image", "exists", FETCH_IMAGE])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|status| status.success())
-    }
-
     /// Builds the image unless it is built: the first install waits for it. Answers why it
     /// couldn't be built.
     pub async fn ready(&self) -> Result<(), String> {
-        if self.image_exists().await {
+        if self.podman.has_image(FETCH_IMAGE).await {
             return Ok(());
         }
         let _one = self.building.lock().await;
-        if self.image_exists().await {
+        if self.podman.has_image(FETCH_IMAGE).await {
             return Ok(());
         }
-        let context = tempfile::tempdir().map_err(|e| format!("No folder to build in: {e}"))?;
-        for (name, text) in CONTEXT {
-            std::fs::write(context.path().join(name), text)
-                .map_err(|e| format!("Couldn't write {name} to build: {e}"))?;
-        }
-        let output = self
-            .podman()?
-            .arg("build")
-            .args(["--pull=missing", "--target", "fetch", "--tag", FETCH_IMAGE])
-            .arg("--file")
-            .arg(context.path().join("Containerfile"))
-            .arg(context.path())
+        let build = Build::of(&CONTEXT)?;
+        let output = build
+            .args(&mut self.podman.command()?, FETCH_IMAGE, Some("fetch"))
             .output()
             .await
             .map_err(|e| format!("Couldn't start podman: {e}"))?;
@@ -343,7 +312,7 @@ impl Fetcher {
         hashes: bool,
     ) -> Result<Fetched, String> {
         let (most, cache_most) = (room.set, room.cache);
-        std::fs::create_dir_all(&self.cache)
+        std::fs::create_dir_all(self.cache.folder())
             .map_err(|e| format!("Couldn't make the download cache: {e}"))?;
         let name = format!(
             "nektar-fetch-{}-{}",
@@ -352,16 +321,17 @@ impl Fetcher {
         );
         let mut command = self.run_command(&name, installer, project, out, hashes)?;
         // the cache within its size before this install adds to it: what the others take
-        let in_use = installer.caches();
-        let mut others = {
+        let own = installer.caches();
+        let making_room = {
             let cache = self.cache.clone();
             tokio::task::spawn_blocking(move || {
-                prune(&cache, cache_most, &[]);
-                prune(&cache, cache_most, in_use)
+                cache.prune(cache_most, &[]);
+                // from here on no other install's pruning takes them
+                let in_use = cache.use_folders(own);
+                (cache.prune(cache_most, own), in_use)
             })
-            .await
-            .unwrap_or_default()
         };
+        let (mut others, in_use) = making_room.await.map_err(|e| e.to_string())?;
         // its one way out, given to it as its file descriptor 3
         let (proxy, theirs) = Proxy::start(self.allowed.clone())
             .map_err(|e| format!("Couldn't start the installer's proxy: {e}"))?;
@@ -384,22 +354,23 @@ impl Fetcher {
         // stopped, if it hasn't ended, before what it writes to is removed; and the cache
         // pruned, however it ends
         let mut running = Running {
-            podman: self.podman.clone(),
+            podman: self.podman.path(),
             name: name.clone(),
-            cache: self.cache.clone(),
+            cache: Some(in_use),
             cache_most,
         };
         let stdout = tokio::spawn(read_end(child.stdout.take().expect("piped"), MAX_OUTPUT));
         let stderr = tokio::spawn(read_end(child.stderr.take().expect("piped"), MAX_OUTPUT));
-        let started = Instant::now();
+        let mut watch = Watch::new(CHECK_EVERY, Instant::now(), self.time_limit);
         let mut cache_checked = Instant::now();
         let status = loop {
-            tokio::select! {
-                status = child.wait() => break status.map_err(|e| e.to_string())?,
-                () = tokio::time::sleep(CHECK_EVERY) => {}
-            }
+            let in_time = match watch.next(&mut child).await {
+                Next::Ended(status) => break status.map_err(|e| e.to_string())?,
+                Next::OutOfTime => false,
+                Next::Look => true,
+            };
             let mut stop = None;
-            if started.elapsed() > self.time_limit {
+            if !in_time {
                 stop = Some(format!(
                     "The install took more than {} seconds, and was stopped.",
                     self.time_limit.as_secs()
@@ -408,7 +379,7 @@ impl Fetcher {
                 stop = Some(too_large(most));
             } else if cache_checked.elapsed() > CACHE_CHECK_EVERY {
                 cache_checked = Instant::now();
-                match self.cache_room(in_use, others, cache_most).await {
+                match self.cache_room(own, others, cache_most).await {
                     Ok(left) => others = left,
                     Err(why) => stop = Some(why),
                 }
@@ -456,7 +427,7 @@ impl Fetcher {
         out: &Path,
         hashes: bool,
     ) -> Result<Command, String> {
-        let mut command = self.podman()?;
+        let mut command = self.podman.command()?;
         let mount = |from: &Path, to: &str, mode: &str| format!("{}:{to}:{mode},z", from.display());
         command
             .args(["run", "--rm", "--name", name])
@@ -479,7 +450,7 @@ impl Fetcher {
             ])
             .args(["-v", &mount(project, "/fetch/project", "ro")])
             .args(["-v", &mount(out, "/fetch/out", "rw")])
-            .args(["-v", &mount(&self.cache, "/fetch/cache", "rw")]);
+            .args(["-v", &mount(self.cache.folder(), "/fetch/cache", "rw")]);
         if let Some(ca) = &self.ca {
             command.args(["-v", &mount(ca, "/fetch/ca.pem", "ro")]);
         }
@@ -496,22 +467,23 @@ impl Fetcher {
         Ok(command)
     }
 
-    /// Whether the download cache still has room while an install writes to its folders
-    /// `in_use`, the others taking `others`, in its `most` bytes: when it hasn't, the others
-    /// are pruned for it. Answers what the others take then, or why the install has to stop.
+    /// Whether the download cache still has room while an install writes to its `own` folders,
+    /// the others taking `others`, in its `most` bytes: when it hasn't, the others are pruned
+    /// for it, but those another install writes to. Answers what the others take then, or why
+    /// the install has to stop.
     async fn cache_room(
         &self,
-        in_use: &'static [&'static str],
+        own: &'static [&'static str],
         others: u64,
         most: u64,
     ) -> Result<u64, String> {
         let cache = self.cache.clone();
         tokio::task::spawn_blocking(move || {
-            let used: u64 = in_use.iter().map(|f| folder_size(&cache.join(f))).sum();
+            let used = cache.size_of(own);
             if others + used <= most {
                 return Ok(others);
             }
-            let others = prune(&cache, most.saturating_sub(used), in_use);
+            let others = cache.prune(most.saturating_sub(used), own);
             if others + used > most {
                 return Err(format!(
                     "The download cache took more than {}, the most it may take: the install \
@@ -585,42 +557,6 @@ async fn read_end(mut stream: impl AsyncRead + Unpin, most: usize) -> Vec<u8> {
     }
 }
 
-/// The download cache's folders but those `kept` within `most` bytes: while they take more,
-/// the cache of the package manager used longest ago goes, whole. nektar-fetch touches each
-/// one's folder as it uses it. Answers what they take then.
-fn prune(cache: &Path, most: u64, kept: &[&str]) -> u64 {
-    let Ok(entries) = std::fs::read_dir(cache) else {
-        return 0;
-    };
-    let mut caches: Vec<(SystemTime, u64, PathBuf)> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter(|e| !kept.iter().any(|k| e.file_name() == *k))
-        .map(|e| {
-            let used = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            (used, folder_size(&e.path()), e.path())
-        })
-        .collect();
-    caches.sort();
-    let mut total: u64 = caches.iter().map(|(_, size, _)| size).sum();
-    for (_, size, path) in caches {
-        if total <= most {
-            break;
-        }
-        match std::fs::remove_dir_all(&path) {
-            Ok(()) => total -= size,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => total -= size,
-            Err(error) => {
-                tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", path.display())
-            }
-        }
-    }
-    total
-}
-
 /// A container running. Stopped when this is dropped before the install ends (the reply was
 /// stopped), and gone before the drop returns, so the folders it wrote to can be removed
 /// after; the download cache is pruned however it ended.
@@ -628,22 +564,19 @@ struct Running {
     /// none once it has ended
     podman: Option<PathBuf>,
     name: String,
-    cache: PathBuf,
+    /// its use of the download cache, none once that is pruned
+    cache: Option<InUse>,
     cache_most: u64,
 }
 
 impl Running {
-    /// `podman rm --force` kills the container and removes it, and returns once it has.
-    fn remove_args(&self) -> [&str; 5] {
-        ["rm", "--force", "--time", "0", &self.name]
-    }
-
     /// Stops the container, and waits until it is gone, or `REMOVE_WAIT`. Until it has, the
     /// drop still removes it: this may be stopped itself, with the reply.
     async fn stop(&mut self) {
         if let Some(podman) = &self.podman {
             let removing = Command::new(podman)
-                .args(self.remove_args())
+                .args(podman::REMOVE)
+                .arg(&self.name)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -662,7 +595,8 @@ impl Drop for Running {
             // this returns, and a container still writing to them would leave them behind. At
             // most REMOVE_WAIT: past it, the container ends at its own --timeout
             let removing = std::process::Command::new(podman)
-                .args(self.remove_args())
+                .args(podman::REMOVE)
+                .arg(&self.name)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -679,9 +613,11 @@ impl Drop for Running {
                 }
             }
         }
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let (cache, most) = (std::mem::take(&mut self.cache), self.cache_most);
-            runtime.spawn_blocking(move || prune(&cache, most, &[]));
+        if let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && let Some(in_use) = self.cache.take()
+        {
+            let most = self.cache_most;
+            runtime.spawn_blocking(move || in_use.end().prune(most, &[]));
         }
     }
 }
@@ -693,6 +629,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::commands::testing::script;
+    use crate::sandbox::folder_size;
 
     /// Room for a set of `set` bytes, with a cache of 20 GB.
     fn room(set: u64) -> Room {
@@ -913,7 +850,10 @@ pub(crate) mod tests {
             [
                 format!("{}:/fetch/project:ro,z", project.display()),
                 format!("{}:/fetch/out:rw,z", out.display()),
-                format!("{}:/fetch/cache:rw,z", fake.fetcher.cache.display()),
+                format!(
+                    "{}:/fetch/cache:rw,z",
+                    fake.fetcher.cache.folder().display()
+                ),
                 format!("{}:/fetch/ca.pem:ro,z", fake._registry.ca().display()),
             ]
         );
@@ -1302,7 +1242,7 @@ pub(crate) mod tests {
         let mut running = Running {
             podman: Some(podman),
             name: "nektar-fetch-x".into(),
-            cache: dir.path().join("cache"),
+            cache: None,
             cache_most: 1,
         };
         // cut short once podman has begun, however long that takes on a busy machine
@@ -1328,34 +1268,6 @@ pub(crate) mod tests {
         assert_eq!(limit_text(2048 << 20), "2 GB");
         assert_eq!(limit_text(1 << 20), "1 MB");
         assert_eq!(limit_text(1500 << 20), "1500 MB");
-    }
-
-    #[test]
-    fn the_cache_keeps_to_its_size_the_one_used_longest_ago_going_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = SystemTime::now();
-        for (name, age) in [("npm", 30), ("uv", 10), ("pnpm", 20)] {
-            let folder = dir.path().join(name);
-            fs::create_dir_all(folder.join("deep")).unwrap();
-            fs::write(folder.join("deep/blob"), vec![0u8; 1000]).unwrap();
-            let used = now - Duration::from_secs(age * 60);
-            fs::File::open(&folder).unwrap().set_modified(used).unwrap();
-        }
-        assert_eq!(prune(dir.path(), 2500, &[]), 2000);
-        let mut left: Vec<String> = fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["pnpm", "uv"]);
-        prune(dir.path(), 1000, &[]);
-        assert!(dir.path().join("uv").exists() && !dir.path().join("pnpm").exists());
-        // the folders an install writes to stay, the others going for them
-        fs::create_dir_all(dir.path().join("npm")).unwrap();
-        fs::write(dir.path().join("npm/blob"), vec![0u8; 1000]).unwrap();
-        assert_eq!(prune(dir.path(), 0, &["uv"]), 0);
-        assert!(dir.path().join("uv").exists() && !dir.path().join("npm").exists());
     }
 
     #[tokio::test]

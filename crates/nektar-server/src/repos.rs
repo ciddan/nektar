@@ -27,6 +27,7 @@ use url::{Host, Url};
 
 pub use self::error::CloneError;
 use crate::chat_folders::{ChatFolders, ChatStore, Staging, give, sweep};
+use crate::child::{Next, Watch, signal_group};
 use crate::sandbox::{folder_size, link_tree, read_at_most};
 
 /// How long a clone may take.
@@ -702,15 +703,16 @@ impl Repos {
         // them all, as when the user stops the turn
         let mut group = Group(child.id());
         let errors = tokio::spawn(read_at_most(child.stderr.take().expect("piped"), MAX_ERROR));
+        let mut watch = Watch::new(CHECK_EVERY, started, TIME_LIMIT);
         let status = loop {
-            tokio::select! {
-                status = child.wait() => break status.map_err(|e| e.to_string())?,
-                () = tokio::time::sleep(CHECK_EVERY) => {}
-            }
-            if started.elapsed() > TIME_LIMIT {
-                let most = TIME_LIMIT.as_secs();
-                let why = format!("The clone took more than {most} seconds, and was stopped.");
-                return Err(why.into());
+            match watch.next(&mut child).await {
+                Next::Ended(status) => break status.map_err(|e| e.to_string())?,
+                Next::OutOfTime => {
+                    let most = TIME_LIMIT.as_secs();
+                    let why = format!("The clone took more than {most} seconds, and was stopped.");
+                    return Err(why.into());
+                }
+                Next::Look => {}
             }
             if size_of(staging).await > most {
                 return Err(CloneError::TooLarge(most >> 20));
@@ -891,11 +893,7 @@ struct Group(Option<u32>);
 impl Drop for Group {
     fn drop(&mut self) {
         if let Some(pid) = self.0.and_then(|pid| i32::try_from(pid).ok()) {
-            // SAFETY: kill with a negative pid signals the process group git leads; a group
-            // that has ended already is an error that changes nothing
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
+            signal_group(pid, libc::SIGKILL);
         }
     }
 }
@@ -903,6 +901,54 @@ impl Drop for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clone that goes on past its size or its time is stopped, and git's helpers with it.
+    #[tokio::test]
+    async fn a_clone_past_its_size_or_its_time_is_stopped_with_its_helpers() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos = Repos::new(dir.path().join("repos"), None);
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join("pack"), vec![0; 2 << 20]).unwrap();
+        let now = Instant::now();
+        let long_ago = now
+            .checked_sub(TIME_LIMIT + Duration::from_secs(1))
+            .unwrap();
+        for (started, most, said) in [
+            (now, 1 << 20, None),
+            (
+                long_ago,
+                1 << 30,
+                Some("The clone took more than 120 seconds, and was stopped."),
+            ),
+        ] {
+            // git's part, with a helper: its output ends once both are gone
+            let (mut output, end) = std::io::pipe().unwrap();
+            let mut git = Command::new("sh");
+            git.args(["-c", "sleep 60 & wait"])
+                .stdout(end)
+                .process_group(0)
+                .kill_on_drop(true);
+            let watched = repos.watched(git, &staging, started, most);
+            let stopped = tokio::time::timeout(Duration::from_secs(20), watched)
+                .await
+                .expect("it is stopped")
+                .unwrap_err();
+            match (said, stopped) {
+                (None, CloneError::TooLarge(mb)) => assert_eq!(mb, 1),
+                (Some(said), CloneError::Failed(why)) => assert_eq!(why, said),
+                (_, why) => panic!("{why:?}"),
+            }
+            let gone = tokio::task::spawn_blocking(move || {
+                std::io::Read::read_to_end(&mut output, &mut Vec::new())
+            });
+            tokio::time::timeout(Duration::from_secs(20), gone)
+                .await
+                .expect("its helper is gone")
+                .unwrap()
+                .unwrap();
+        }
+    }
 
     #[test]
     fn a_file_s_page_on_github_or_gitlab_gives_its_own_address() {

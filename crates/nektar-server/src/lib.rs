@@ -16,13 +16,15 @@ mod catalog;
 mod chat;
 mod chat_bin;
 mod chat_folders;
+mod child;
 mod comfy;
 mod commands;
 mod config_only;
 mod disk_use;
 mod downloads;
 mod fetch;
-pub(crate) mod fetch_proxy;
+pub(crate) mod fetch_cache;
+mod fetch_proxy;
 mod flm;
 mod flm_serve;
 mod gguf;
@@ -50,6 +52,9 @@ mod page_cache;
 mod page_limits;
 #[cfg(test)]
 mod page_types;
+mod podman;
+#[cfg(test)]
+mod podman_calls;
 mod preview;
 mod prompt_parts;
 mod pull_progress;

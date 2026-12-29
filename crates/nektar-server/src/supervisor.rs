@@ -22,6 +22,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
+use crate::child::signal_group;
+
 /// How long a server has to stop before it is killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a check that something answers on a port may take.
@@ -405,16 +407,6 @@ pub async fn answers(addresses: &[SocketAddr]) -> bool {
 pub fn free_port() -> std::io::Result<u16> {
     let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(probe.local_addr()?.port())
-}
-
-fn signal_group(group: i32, signal: i32) {
-    if group <= 0 {
-        return;
-    }
-    // SAFETY: killpg only sends a signal. A group that has already gone answers ESRCH.
-    unsafe {
-        libc::killpg(group, signal);
-    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use tokio::process::Child;
 use crate::App;
 use crate::catalog::BUILTIN_MODEL_LIST;
 use crate::catalog::default_models_dirs;
+use crate::child::signal_group;
 use crate::downloads::{self, Downloads, Job, ModelError, Pull, State};
 use crate::library::{ModelLibrary, is_installed};
 use crate::pull_progress::{PullProgress, strip_ansi};
@@ -220,13 +221,6 @@ fn spawn_pull(library: &ModelLibrary, tag: &str) -> std::io::Result<(Child, std:
         .process_group(0)
         .spawn()?;
     Ok((child, reader))
-}
-
-fn signal_group(group: i32, signal: i32) {
-    // SAFETY: killpg only sends a signal. A group that has already gone answers ESRCH.
-    unsafe {
-        libc::killpg(group, signal);
-    }
 }
 
 /// Follows download `id` to its end: reads the command's output for progress, measures the files

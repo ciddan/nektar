@@ -977,6 +977,16 @@ Duplication and brittleness · medium · M, piecemeal · a sub-reviewer's readin
 `watch(child, deadline, size_fn)` whose interval backs off, and a set of the cache folders in
 use.
 
+**Partly done on `server-components`.** `src/podman.rs` has the command, whether an image is there,
+its build and what removes a container, for the sandbox and the installs; how it is called is held
+by `src/podman_calls.txt`, with the stand-in and not the real Podman. `Watch` (`src/child.rs`) is
+the one loop: it waits four times as long as the last look took, two seconds at most, and never past
+the time limit. `signal_group` is there too, once. The download cache is `src/fetch_cache.rs`, which
+knows the folders installs are writing to and prunes none of them. Still standing: the installer's
+image is built in the first install, with no time limit and no progress; `Running::drop` blocks, on
+purpose, as its folders are removed when it returns; `flm pull` has no parent-death signal; and
+`git` is never probed.
+
 ### E12. `sandbox.rs` and `web/mod.rs` are each several modules, with shared helpers inside
 
 Factoring · medium · S each, mechanical · confirmed (`web` by a sub-reviewer)

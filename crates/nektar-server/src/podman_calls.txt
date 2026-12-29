@@ -1,0 +1,22 @@
+## the installer's image, built
+image exists localhost/nektar-fetch:4
+build --pull=missing --target fetch --tag localhost/nektar-fetch:4 --file BUILD/Containerfile BUILD
+
+## the installer's image, there already
+image exists localhost/nektar-fetch:4
+
+## an install, given up
+run --rm --name nektar-fetch-PID-N --label=nektar-sandbox=test --network=none --preserve-fds=1 --timeout=360 --read-only --tmpfs /tmp:rw,size=1g,mode=1777 --cap-drop=all --security-opt no-new-privileges --userns=keep-id --memory=2g --cpus=4 --pids-limit=1024 -v DIR/project:/fetch/project:ro,z -v DIR/out:/fetch/out:rw,z -v DIR/cache:/fetch/cache:rw,z -v DIR/ca.pem:/fetch/ca.pem:ro,z -e npm_config_registry=https://registry.npmjs.org/ -e npm_config_ignore_scripts=true -e npm_config_audit=false -e npm_config_fund=false -e npm_config_update_notifier=false -e npm_config_fetch_retries=1 -e npm_config_fetch_retry_mintimeout=1000 -e npm_config_fetch_retry_maxtimeout=2000 -e pnpm_config_fetch_retries=1 -e pnpm_config_fetch_retry_mintimeout=1000 -e pnpm_config_fetch_retry_maxtimeout=2000 -e YARN_HTTP_RETRY=1 -e UV_HTTP_RETRIES=1 -e pnpm_config_registry=https://registry.npmjs.org/ -e pnpm_config_ignore_scripts=true -e pnpm_config_node_linker=hoisted -e COREPACK_ENABLE_NETWORK=0 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -e COREPACK_ENABLE_AUTO_PIN=0 -e COREPACK_DEFAULT_TO_LATEST=0 -e YARN_NPM_REGISTRY_SERVER=https://registry.npmjs.org -e YARN_ENABLE_SCRIPTS=false -e YARN_NODE_LINKER=node-modules -e YARN_ENABLE_TELEMETRY=0 -e BUN_CONFIG_REGISTRY=https://registry.npmjs.org/ -e NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ -e JSR_URL=https://jsr.io/ -e DENO_NO_UPDATE_CHECK=1 -e DENO_NO_PROMPT=1 -e NEKTAR_JSR_NPM=https://npm.jsr.io/ -e UV_DEFAULT_INDEX=https://pypi.org/simple -e UV_NO_CONFIG=1 -e UV_NO_BUILD=1 -e NEKTAR_HASHES=1 localhost/nektar-fetch:4 uv
+rm --force --time 0 nektar-fetch-PID-N
+
+## the sandbox's image, not there
+image exists localhost/nektar-sandbox:4
+
+## the sandbox's image, built, beside `image exists`
+build --pull=missing --tag localhost/nektar-sandbox:4 --file BUILD/Containerfile BUILD
+run --rm --network=none --entrypoint cat localhost/nektar-sandbox:4 /etc/nektar-sandbox/inventory.txt
+
+## what a server left, removed
+ps --all --quiet --filter label=nektar-sandbox=16
+rm --force --time 0 one two
+

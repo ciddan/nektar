@@ -43,6 +43,7 @@ use tokio::sync::Semaphore;
 
 pub use self::error::RunError;
 use crate::packages::Mounts;
+use crate::podman::{self, Podman};
 
 /// The image, its number raised when deploy/sandbox changes.
 pub const IMAGE: &str = "localhost/nektar-sandbox:4";
@@ -179,8 +180,7 @@ impl Language {
 }
 
 pub struct Sandbox {
-    /// the podman command; none: Podman isn't installed
-    podman: Option<PathBuf>,
+    podman: Podman,
     /// where the turns' folders are
     root: PathBuf,
     /// what its containers are labelled with: `nektar-sandbox=<its folder's hash>`
@@ -285,7 +285,8 @@ impl Drop for Container {
 fn remove_container(podman: PathBuf, name: String) {
     std::thread::spawn(move || {
         let _ = std::process::Command::new(podman)
-            .args(["rm", "--force", "--time", "0", &name])
+            .args(podman::REMOVE)
+            .arg(name)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -559,7 +560,7 @@ pub(crate) fn label_for(root: &Path) -> String {
 impl Sandbox {
     pub fn new(podman: Option<PathBuf>, root: PathBuf) -> Self {
         Sandbox {
-            podman,
+            podman: Podman::new(podman, "the sandbox runs in it"),
             label: label_for(&root),
             root,
             build: Mutex::default(),
@@ -578,38 +579,19 @@ impl Sandbox {
         self
     }
 
-    fn podman(&self) -> Result<Command, String> {
-        let path = self
-            .podman
-            .as_ref()
-            .ok_or("Podman isn't installed: the sandbox runs in it.")?;
-        let mut command = Command::new(path);
-        command.kill_on_drop(true).stdin(Stdio::null());
-        Ok(command)
-    }
-
     /// Whether the image is built.
     pub async fn image_exists(&self) -> bool {
-        let Ok(mut command) = self.podman() else {
-            return false;
-        };
-        command
-            .args(["image", "exists", IMAGE])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|status| status.success())
+        self.podman.has_image(IMAGE).await
     }
 
     /// Whether Podman is installed, so that code can run once the image is built.
     pub fn installed(&self) -> bool {
-        self.podman.is_some()
+        self.podman.is_installed()
     }
 
     /// Whether code can run: Podman installed and the image built.
     pub async fn ready(&self) -> bool {
-        self.podman.is_some() && self.image_exists().await
+        self.podman.is_installed() && self.image_exists().await
     }
 
     /// Whether code can run, as for `ready`; when it can't only because the image isn't built,
@@ -620,7 +602,7 @@ impl Sandbox {
         if self.ready().await {
             return true;
         }
-        if self.podman.is_none() {
+        if !self.podman.is_installed() {
             return false;
         }
         let failed = self.build.lock().failed.is_some();
@@ -635,7 +617,7 @@ impl Sandbox {
         let inventory = if image { self.inventory().await } else { None };
         let build = self.build.lock();
         Status {
-            podman: self.podman.is_some(),
+            podman: self.podman.is_installed(),
             image,
             building: build.building,
             failed: build.failed.clone(),
@@ -649,7 +631,7 @@ impl Sandbox {
         if let Some(known) = self.inventory.lock().clone() {
             return Some(known);
         }
-        let mut command = self.podman().ok()?;
+        let mut command = self.podman.command().ok()?;
         let output = command
             .args([
                 "run",
@@ -674,7 +656,7 @@ impl Sandbox {
     /// Starts building the image, unless a build is under way. Its output is kept for
     /// `status`.
     pub fn build(self: &std::sync::Arc<Self>) -> Result<(), String> {
-        let command = self.podman()?;
+        let command = self.podman.command()?;
         {
             let mut build = self.build.lock();
             if build.building {
@@ -700,17 +682,9 @@ impl Sandbox {
     }
 
     async fn run_build(&self, mut command: Command) -> Result<(), String> {
-        let context = tempfile::tempdir().map_err(|e| format!("No folder to build in: {e}"))?;
-        for (name, text) in CONTEXT {
-            std::fs::write(context.path().join(name), text)
-                .map_err(|e| format!("Couldn't write {name} to build: {e}"))?;
-        }
-        let containerfile = context.path().join("Containerfile");
-        let mut child = command
-            .arg("build")
-            .args(["--pull=missing", "--tag", IMAGE, "--file"])
-            .arg(&containerfile)
-            .arg(context.path())
+        let build = podman::Build::of(&CONTEXT)?;
+        let mut child = build
+            .args(&mut command, IMAGE, None)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -770,7 +744,7 @@ impl Sandbox {
 
     /// Removes the containers labelled as this server's, whatever they run.
     async fn remove_containers(&self) {
-        let Ok(mut command) = self.podman() else {
+        let Ok(mut command) = self.podman.command() else {
             return;
         };
         let filter = format!("label={}", self.label);
@@ -788,9 +762,9 @@ impl Sandbox {
         if ids.is_empty() {
             return;
         }
-        if let Ok(mut command) = self.podman() {
+        if let Ok(mut command) = self.podman.command() {
             let _ = command
-                .args(["rm", "--force", "--time", "0"])
+                .args(podman::REMOVE)
                 .args(&ids)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -905,7 +879,7 @@ impl Sandbox {
         fresh: bool,
     ) -> Result<Run, RunError> {
         // Podman is there, before waiting for a turn
-        self.podman()?;
+        self.podman.command()?;
         // the turn's runs one at a time, then no more than RUNS_AT_ONCE over all turns
         let mut held = folder.container.lock().await;
         let _permit = self.runs.acquire().await.map_err(|e| e.to_string())?;
@@ -1073,8 +1047,8 @@ impl Sandbox {
     /// Starts the answer's container: the same confinement for every run in it, its main
     /// process waiting for them.
     async fn start(&self, folder: &TurnFolder) -> Result<Container, String> {
-        let mut command = self.podman()?;
-        let podman = self.podman.clone().expect("installed");
+        let mut command = self.podman.command()?;
+        let podman = self.podman.path().expect("installed");
         let name = format!(
             "{LABEL}-{}-{}",
             std::process::id(),
@@ -1198,7 +1172,7 @@ impl Sandbox {
         code_time: Duration,
         limit: Duration,
     ) -> Result<Option<(Vec<u8>, Vec<u8>, Option<i32>)>, String> {
-        let mut command = self.podman()?;
+        let mut command = self.podman.command()?;
         command
             .args(["exec", "--interactive"])
             .args(["-e", &format!("NEKTAR_TIME={}", code_time.as_secs())]);
@@ -1216,7 +1190,7 @@ impl Sandbox {
         // a run given up on (the reply stopped) takes the container with it: its state is half
         // made. The next run finds it gone, and starts another
         let mut running = Running {
-            podman: self.podman.clone(),
+            podman: self.podman.path(),
             name: name.to_owned(),
         };
         let mut stdin = child.stdin.take().expect("piped");
