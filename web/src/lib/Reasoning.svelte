@@ -31,7 +31,7 @@
 </script>
 
 <details class="thinking" {@attach opens(() => open)} {ontoggle}>
-  <summary>
+  <summary class="folds">
     <Icon name="bulb" size="sm" />
     <span class="tlabel">{streaming && !msg.content ? 'Thinking' : 'Reasoning'}</span>
     <small class="tcount">{nf(msg.reasoning?.length ?? 0)} characters</small>
@@ -49,36 +49,16 @@
     background: var(--surface);
   }
   .thinking > summary {
-    list-style: none;
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 9px 13px;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
     font-size: 13px;
     font-weight: 500;
     color: var(--ink-muted);
   }
-  .thinking > summary::-webkit-details-marker {
-    display: none;
-  }
   .thinking > summary:hover {
     color: var(--ink);
-  }
-  /* the chevron points right while the block is closed, and turns down as it opens */
-  .thinking > summary > :global(.ic:last-child) {
-    transform: rotate(-90deg);
-    transition: transform 0.2s ease;
-  }
-  .thinking[open] > summary > :global(.ic:last-child) {
-    transform: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .thinking > summary > :global(.ic:last-child) {
-      transition: none;
-    }
   }
   .tcount {
     margin-left: 6px;

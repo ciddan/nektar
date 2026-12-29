@@ -28,9 +28,11 @@
   import { speechSetUp } from './kokoro-serve.svelte'
   import SpeakButton from './SpeakButton.svelte'
   import { speaking } from './speech-player.svelte'
-  import { allSteps, phaseSaid, stepGoes, thoughtLength, took, turnFlow, turnParts } from './turn-work'
+  import StepLine from './StepLine.svelte'
+  import { phaseSaid, turnFlow, turnParts, workCounts } from './turn-work'
   import { byteSize, fmt, host, nf, webUrl } from './util'
   import WorkPanel from './WorkPanel.svelte'
+  import WorkSummary from './WorkSummary.svelte'
 
   let {
     msg,
@@ -89,15 +91,7 @@
   const between = $derived(hasWork && settings.workView === 'between' && !editing)
   const flow = $derived(between ? turnFlow(parts) : [])
   /** the whole turn's counts, under the answer once written, when the work is between the text */
-  const totals = $derived.by(() => {
-    const steps = allSteps(parts.work)
-    return {
-      rounds: parts.work.filter((r) => r.steps.length).length,
-      steps: steps.length,
-      failed: steps.filter(({ step }) => stepGoes(step) === 'err').length,
-      thought: thoughtLength(parts.work),
-    }
-  })
+  const totals = $derived(workCounts(parts.work))
   /** what it asked to train, each with its card; or, when it only looked at how that goes, the
    * last look */
   const trainings = $derived.by(() => {
@@ -131,11 +125,14 @@
   {#if msg.skills?.length}
     <div class="wsteps">
       {#each msg.skills as skill (skill.name)}
-        <div class="wstep is-ok used-skill">
-          <Icon name="spark2" size="sm" />
-          <span>Uses the skill <b>{skill.name}</b></span>
-          <small>{skill.chosen ? 'chosen by you' : 'chosen by the model'}</small>
-        </div>
+        <StepLine
+          kind="used-skill"
+          state="ok"
+          icon="spark2"
+          how={skill.chosen ? 'chosen by you' : 'chosen by the model'}
+        >
+          Uses the skill <b>{skill.name}</b>
+        </StepLine>
       {/each}
     </div>
   {/if}
@@ -160,7 +157,7 @@
     {/each}
     {#if streaming && chat.phase === 'calling' && flow.at(-1)?.kind === 'text'}
       <div class="status-line">
-        <span class="dots"><i></i><i></i><i></i></span>Writing the calls to its tools
+        <span class="dots"><i></i><i></i><i></i></span>{phaseSaid('calling')}
       </div>
     {/if}
   {:else if hasWork}
@@ -175,7 +172,7 @@
   {:else if streaming && chat.phase === 'calling'}
     <!-- the arguments stream unseen: a picture's prompt can take the model a minute to write -->
     <div class="status-line">
-      <span class="dots"><i></i><i></i><i></i></span>Writing the calls to its tools
+      <span class="dots"><i></i><i></i><i></i></span>{phaseSaid('calling')}
     </div>
   {:else if waiting}
     <div class="status-line">
@@ -272,7 +269,7 @@
 
   {#if msg.sources?.length}
     <details class="wsrc">
-      <summary><Icon name="link" size="sm" />Sources · {msg.sources.length}<Icon name="chev" size="sm" /></summary>
+      <summary class="folds"><Icon name="link" size="sm" />Sources · {msg.sources.length}<Icon name="chev" size="sm" /></summary>
       <ol>
         {#each msg.sources as src, i (i)}
           <li>
@@ -287,11 +284,7 @@
   {#if between && !streaming}
     <div class="work-totals">
       <Icon name="layers" size="xs" />
-      <span>Worked{#if s?.took != null}{' for '}<b>{took(s.took)}</b>{/if}</span>
-      {#if totals.rounds > 1}<span>{totals.rounds} rounds</span>{/if}
-      <span>{totals.steps} {totals.steps === 1 ? 'step' : 'steps'}</span>
-      {#if totals.failed}<span class="failed">{totals.failed} failed</span>{/if}
-      {#if totals.thought}<span>{nf(totals.thought)} characters of thought</span>{/if}
+      <WorkSummary counts={totals} turn={{ working: false, seconds: s?.took ?? null }} />
     </div>
   {/if}
 
@@ -377,29 +370,6 @@
     flex-direction: column;
     gap: 6px;
   }
-  .wstep {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--ink-muted);
-    min-width: 0;
-  }
-  .wstep span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .wstep b {
-    color: var(--ink-soft);
-    font-weight: 600;
-  }
-  .wstep small {
-    margin-left: auto;
-    flex: none;
-    font-size: 11.5px;
-  }
   /* the sources of a reply that searched the web */
   .wsrc {
     border: 1px solid var(--line-soft);
@@ -412,28 +382,8 @@
     align-items: center;
     gap: 8px;
     padding: 9px 0;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-    list-style: none;
     color: var(--ink-muted);
     font-weight: 600;
-  }
-  .wsrc > summary::-webkit-details-marker {
-    display: none;
-  }
-  /* the chevron points right while the list is closed, and turns down as it opens */
-  .wsrc > summary > :global(.ic:last-child) {
-    transform: rotate(-90deg);
-    transition: transform 0.2s ease;
-  }
-  .wsrc[open] > summary > :global(.ic:last-child) {
-    transform: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .wsrc > summary > :global(.ic:last-child) {
-      transition: none;
-    }
   }
   .wsrc ol {
     margin: 0 0 10px;
@@ -612,14 +562,6 @@
     font-size: 12px;
     color: var(--ink-muted);
     font-variant-numeric: tabular-nums;
-  }
-  .work-totals b {
-    color: var(--ink-soft);
-    font-weight: 600;
-  }
-  .work-totals .failed {
-    color: var(--del);
-    font-weight: 600;
   }
   .msg-stats {
     display: flex;

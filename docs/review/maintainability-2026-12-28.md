@@ -1478,6 +1478,16 @@ or to a state has to be made in five or six places.
 in `turn-work.ts`, and one `Disclosure` shell for Run, Install and Image. Keep the class names
 `.wstep`, `.run` and `.img`: the browser tests select them 23, 11 and 6 times.
 
+**Fixed on `shared-components`.** A step that is a line is one use of `lib/StepLine.svelte`, which
+says for all of them that a step goes on, why it failed and that the user stopped it; a step that
+opens is one use of `lib/StepDetails.svelte`. Their verbs go through `stepVerb`, which wants one for
+each way a step can go. The turning chevron is the class `folds` in `styles/controls.css`, and the
+work in a line is `lib/WorkSummary.svelte`, counted by `workCounts`. A phase's words for the reply,
+the top bar and the Monitor are one table, `lib/turn-phases.ts`, where a phase left out is a type
+error. `TurnStep` still has a branch for each kind of step, now only with what is its own: its icon,
+its words and what it came to. A run keeps its two verbs, as how it ended is said beside them, and
+the map's row in the panel keeps its own markup.
+
 ### U4. No shared dialog or confirm: 13 dialogs style themselves
 
 Duplication · medium · M, a dialog at a time · confirmed

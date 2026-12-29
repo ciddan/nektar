@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import type { Msg, Step } from './convs.svelte'
-import { phaseSaid, stepDetail, stepGoes, took, turnFlow, turnParts } from './turn-work'
+import {
+  phaseSaid,
+  stepDetail,
+  stepGoes,
+  stepVerb,
+  took,
+  turnFlow,
+  turnParts,
+  workCounts,
+} from './turn-work'
 
 const run = (code: string, state: 'run' | 'ok' | 'err' = 'ok'): Step => ({
   kind: 'run',
@@ -184,6 +193,27 @@ describe('what the panel says', () => {
     expect(stepGoes({ ...run('x'), state: 'queued' })).toBe('going')
     expect(stepGoes(run('x', 'err'))).toBe('err')
     expect(stepGoes(run('x'))).toBe('ok')
+  })
+
+  test('a step says what it does, did, could not do or was stopped at', () => {
+    const verbs = { going: 'Clones', ok: 'Cloned', err: "Couldn't clone", stopped: 'Stopped' }
+    const said = (['run', 'queued', 'running', 'ok', 'err', 'stopped'] as const).map((state) =>
+      stepVerb({ state }, verbs),
+    )
+    expect(said).toEqual(['Clones', 'Clones', 'Clones', 'Cloned', "Couldn't clone", 'Stopped'])
+  })
+
+  test('what the work comes to: only rounds that took steps count, and only steps that failed', () => {
+    const stopped = { ...run('c'), state: 'stopped' } as Step
+    const steps = [run('a'), run('b', 'err'), stopped, run('d', 'run')]
+    const placed = steps.map((step, at) => ({ step, at }))
+    const work = [
+      { thought: 'four', said: '', steps: placed.slice(0, 1) },
+      { thought: 'two', said: 'So.', steps: placed.slice(1) },
+      { thought: 'last', said: '', steps: [] },
+    ]
+    expect(workCounts(work)).toEqual({ rounds: 2, steps: 4, failed: 1, thought: 11 })
+    expect(workCounts([])).toEqual({ rounds: 0, steps: 0, failed: 0, thought: 0 })
   })
 
   test('the time it took, in seconds, minutes or hours', () => {

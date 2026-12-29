@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answeringHere, chat, type Phase } from './chat.svelte'
+  import { answeringHere, chat } from './chat.svelte'
   import { clock, writingSeconds } from './turn-clock.svelte'
   import ChatSheet from './ChatSheet.svelte'
   import { modelName, modelRunner } from './engine.svelte'
@@ -17,6 +17,7 @@
   import { pathOfChat } from './projects.svelte'
   import ModelMenu from './ModelMenu.svelte'
   import { shortModelName } from './model-short-name'
+  import { PHASES } from './turn-phases'
   import PromptPicker from './PromptPicker.svelte'
   import { tokensAtEnd } from './reply-tokens'
   import { route } from './router.svelte'
@@ -42,27 +43,7 @@
   const TITLES = { chat: '', files: 'Files', prompts: 'Prompts', skills: 'Skills', documents: 'Documents', models: 'Models', monitor: 'Monitor', settings: 'Settings' }
   const title = $derived(route.view === 'chat' ? (store.cur?.title ?? 'New chat') : TITLES[route.view])
 
-  const PILL: Record<Phase, { s: string; text: string }> = {
-    idle: { s: 'idle', text: 'Ready' },
-    waiting: { s: 'loading', text: 'Waiting for ComfyUI' },
-    loading: { s: 'loading', text: 'Loading the model' },
-    reading: { s: 'reading', text: 'Reading the prompt' },
-    retrying: { s: 'loading', text: 'Trying again' },
-    thinking: { s: 'tool', text: 'Thinking' },
-    writing: { s: 'gen', text: 'Writing' },
-    calling: { s: 'gen', text: 'Writing tool calls' },
-    searching: { s: 'tool', text: 'Searching the web' },
-    locating: { s: 'tool', text: 'Finding places' },
-    running: { s: 'tool', text: 'Running code' },
-    cloning: { s: 'tool', text: 'Cloning a repository' },
-    installing: { s: 'tool', text: 'Installing packages' },
-    downloading: { s: 'tool', text: 'Downloading a file' },
-    generating: { s: 'tool', text: 'Making a picture' },
-    summarizing: { s: 'tool', text: 'Summarizing' },
-    error: { s: 'idle', text: 'Error' },
-    stopped: { s: 'idle', text: 'Stopped' },
-  }
-  const pill = $derived(PILL[chat.phase])
+  const pill = $derived(PHASES[chat.phase].pill)
 
   /** what the model chip says: the model's family and size, coloured by the runner it is on */
   const RUNNERS = { flm: 'the NPU (FastFlowLM)', 'llama.cpp': 'llama.cpp', remote: 'a remote API' }

@@ -7,6 +7,8 @@
   import type { ImageStep } from './convs.svelte'
   import Icon from './Icon.svelte'
   import { jobFor } from './jobs.svelte'
+  import StepDetails from './StepDetails.svelte'
+  import { stepGoes, stepVerb } from './turn-work'
   import { stopJob } from './turns-api'
 
   let {
@@ -38,7 +40,7 @@
     void stopJob(job.job).catch(() => (stopping = false))
   }
 
-  const working = $derived(step.state === 'run' || step.state === 'queued' || step.state === 'running')
+  const working = $derived(stepGoes(step) === 'going')
 
   // the time so far, while ComfyUI has the job and the reply is being written
   let now = $state(Date.now())
@@ -54,13 +56,12 @@
   const count = $derived(step.pictures?.length ?? 0)
   const made = $derived(count === 1 ? 'a picture' : `${count} pictures`)
   const verb = $derived(
-    step.state === 'ok'
-      ? `Made ${made}`
-      : step.state === 'err'
-        ? "Couldn't make a picture"
-        : step.state === 'stopped'
-          ? 'Stopped making a picture'
-          : 'Makes a picture',
+    stepVerb(step, {
+      going: 'Makes a picture',
+      ok: `Made ${made}`,
+      err: "Couldn't make a picture",
+      stopped: 'Stopped making a picture',
+    }),
   )
   const ending = $derived(
     step.state === 'queued'
@@ -87,14 +88,9 @@
   }
 </script>
 
-<div class="img is-{step.state}" id="step-{reply}-{at}">
-<details>
-  <summary>
-    <Icon name="image" size="sm" />
-    <span>{verb} with <b>{step.file}</b> from {step.skill}</span>
-    {#if working && live}
-      <span class="dots"><i></i><i></i><i></i></span>
-    {/if}
+<StepDetails kind="img" state={step.state} icon="image" going={working && live} id="step-{reply}-{at}">
+  {#snippet said()}{verb} with <b>{step.file}</b> from {step.skill}{/snippet}
+  {#snippet rest()}
     {#if step.background && working}
       <span class="later" title="ComfyUI makes it while the chat goes on"
         ><Icon name="timer" size="xs" />in the background</span
@@ -123,60 +119,31 @@
         ><span style:width="{(100 * step.progress[0]) / Math.max(1, step.progress[1])}%"></span></span
       >
     {/if}
-    <Icon name="chev" size="sm" />
-  </summary>
-  <div class="img__body">
-    {#if step.err}
-      <p class="why">{step.err}</p>
-    {/if}
-    {#if slots.length}
-      <dl class="slots">
-        {#each slots as [name, value] (name)}
-          <dt>{name}</dt>
-          <dd>{shown(value)}</dd>
-        {/each}
-      </dl>
-    {:else}
-      <p class="quiet">No slots set: the workflow's own values.</p>
-    {/if}
-  </div>
-</details>
-  <!-- outside the details: shown while they're closed -->
-  {#if preview && live && step.state === 'running'}
-    <img class="preview" src={preview} alt="Preview so far" />
+  {/snippet}
+
+  {#if step.err}
+    <p class="why lines">{step.err}</p>
   {/if}
-</div>
+  {#if slots.length}
+    <dl class="slots">
+      {#each slots as [name, value] (name)}
+        <dt>{name}</dt>
+        <dd>{shown(value)}</dd>
+      {/each}
+    </dl>
+  {:else}
+    <p class="quiet">No slots set: the workflow's own values.</p>
+  {/if}
+
+  <!-- outside the details: shown while they're closed -->
+  {#snippet below()}
+    {#if preview && live && step.state === 'running'}
+      <img class="preview" src={preview} alt="Preview so far" />
+    {/if}
+  {/snippet}
+</StepDetails>
 
 <style>
-  .img {
-    min-width: 0;
-    max-width: 100%;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface);
-  }
-  .img.is-err {
-    border-color: color-mix(in srgb, var(--del) 45%, var(--line));
-  }
-  .img > details > summary {
-    position: relative;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 13px;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-    font-size: 13px;
-    color: var(--ink-muted);
-  }
-  .img > details > summary::-webkit-details-marker {
-    display: none;
-  }
-  .img > details > summary:hover {
-    color: var(--ink);
-  }
   /* the steps done, along the line's foot */
   .bar {
     position: absolute;
@@ -198,10 +165,6 @@
     .bar > span {
       transition: none;
     }
-  }
-  .img b {
-    color: var(--ink-soft);
-    font-weight: 600;
   }
   .later {
     display: inline-flex;
@@ -236,28 +199,6 @@
     color: var(--ink);
     border-color: var(--ink-muted);
   }
-  .img small {
-    font-size: 11.5px;
-    font-variant-numeric: tabular-nums;
-  }
-  .img.is-err > details > summary small {
-    color: var(--del);
-    font-weight: 600;
-  }
-  /* the chevron, at the end: right while closed, down when open */
-  .img > details > summary > :global(.ic:last-child) {
-    margin-left: auto;
-    transform: rotate(-90deg);
-    transition: transform 0.2s ease;
-  }
-  .img > details[open] > summary > :global(.ic:last-child) {
-    transform: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .img > details > summary > :global(.ic:last-child) {
-      transition: none;
-    }
-  }
   /* the newest preview, the size the finished picture is shown at */
   .preview {
     display: block;
@@ -266,12 +207,6 @@
     margin: 10px 13px 11px;
     border-radius: 10px;
     border: 1px solid var(--line);
-  }
-  .img__body {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 0 13px 11px;
   }
   .slots {
     display: grid;
@@ -290,15 +225,8 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .why {
-    margin: 0;
-    font-size: 13px;
-    color: var(--del);
+  /* ComfyUI's own words, in the lines it wrote them in */
+  .lines {
     white-space: pre-wrap;
-  }
-  .quiet {
-    margin: 0;
-    font-size: 12.5px;
-    color: var(--ink-muted);
   }
 </style>

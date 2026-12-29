@@ -2,9 +2,9 @@
   // A reply's step with the memories: what the model remembered, updated or forgot, with Undo, or
   // what it read or searched for. One that waits for the user has a card under the reply instead
   // (MemoryCards.svelte).
-  import Icon from '../Icon.svelte'
   import { memories, readChange, reason, undoChange } from '../memories.svelte'
   import type { MemoryStep } from '../server-types'
+  import StepLine from '../StepLine.svelte'
   import { nf } from '../util'
 
   let { step, live }: { step: MemoryStep; live: boolean } = $props()
@@ -30,7 +30,6 @@
   const what = $derived(step.did === 'find' ? step.query : step.line)
 
   const how = $derived.by(() => {
-    if (step.state === 'err') return step.err ?? 'it failed'
     if (step.did === 'find') return `${nf(step.found ?? 0)} found`
     if (change?.state === 'undone') return 'undone'
     if (change?.state === 'discarded') return 'discarded'
@@ -52,54 +51,25 @@
   }
 </script>
 
-<div class="wstep is-{step.state}">
-  <Icon name={step.did === 'find' ? 'search' : 'mem'} size="sm" />
-  <span title={what}>{said}{#if what}{step.did === 'find' || step.did === 'read' ? ' ' : ': '}<b>{what}</b>{/if}</span>
-  <small>{how}</small>
+{#snippet undoIt()}
   {#if done && !live && change?.state === 'made'}
     <button class="undo" disabled={busy} aria-label="Undo: {said} {what ?? ''}" onclick={undo}>Undo</button>
   {/if}
-</div>
+{/snippet}
+
+<StepLine
+  state={step.state}
+  icon={step.did === 'find' ? 'search' : 'mem'}
+  err={step.err ?? 'it failed'}
+  lines
+  {how}
+  end={undoIt}
+>
+  <span title={what}>{said}{#if what}{step.did === 'find' || step.did === 'read' ? ' ' : ': '}<b>{what}</b>{/if}</span>
+</StepLine>
 {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 
 <style>
-  .wstep {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    font-size: 13px;
-    color: var(--ink-muted);
-  }
-  .wstep span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .wstep b {
-    color: var(--ink-soft);
-    font-weight: 600;
-  }
-  .wstep small {
-    margin-left: auto;
-    flex: none;
-    font-size: 11.5px;
-  }
-  /* a refusal takes the line below, as long as it is */
-  .wstep.is-err {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-  .wstep.is-err span {
-    flex: 1 1 0;
-  }
-  .wstep.is-err small {
-    flex: 1 1 100%;
-    margin-left: 24px;
-    color: var(--del);
-    white-space: pre-line;
-  }
   .undo {
     flex: none;
     padding: 0;

@@ -603,6 +603,30 @@
   }
 }
 
+/* the line of a <details> that says by its last icon, a chevron, whether it is open: right
+   while closed, down when open */
+.folds {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.folds::-webkit-details-marker {
+  display: none;
+}
+.folds > .ic:last-child {
+  transform: rotate(-90deg);
+  transition: transform 0.2s ease;
+}
+[open] > .folds > .ic:last-child {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .folds > .ic:last-child {
+    transition: none;
+  }
+}
+
 /* a line saying what the model is doing, with dots that pulse */
 .status-line {
   display: flex;

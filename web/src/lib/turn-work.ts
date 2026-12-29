@@ -5,6 +5,7 @@
 import type { Msg, Step } from './convs.svelte'
 import type { Phase } from './chat.svelte'
 import type { RoundEnd, StepState } from './server-types'
+import { PHASES } from './turn-phases'
 
 /** A step, with its place among the reply's steps. */
 export interface PlacedStep {
@@ -114,18 +115,43 @@ export function turnFlow({ work, answer }: TurnParts): FlowPart[] {
   return flow
 }
 
-/** How a step is, for the work's summary: going, done, failed or stopped. */
-export function stepGoes(step: Step): 'going' | 'ok' | 'err' | 'stopped' {
-  const state: StepState = step.state
+/** How a step goes: on, done, failed or stopped. */
+export type StepGoes = 'going' | 'ok' | 'err' | 'stopped'
+
+export function stepGoes({ state }: { state: StepState }): StepGoes {
   if (state === 'run' || state === 'queued' || state === 'running') return 'going'
   return state
 }
+
+/** What a step says it does, or did, as it goes: a verb for each of the ways. */
+export const stepVerb = (step: { state: StepState }, verbs: Record<StepGoes, string>) =>
+  verbs[stepGoes(step)]
 
 /** The steps in all the rounds. */
 export const allSteps = (work: WorkRound[]) => work.flatMap((r) => r.steps)
 
 /** The characters the model thought in all the rounds. */
-export const thoughtLength = (work: WorkRound[]) => work.reduce((n, r) => n + r.thought.length, 0)
+const thoughtLength = (work: WorkRound[]) => work.reduce((n, r) => n + r.thought.length, 0)
+
+/** What a reply's work comes to, or a stretch of it. */
+export interface WorkCounts {
+  /** the rounds that took steps */
+  rounds: number
+  steps: number
+  failed: number
+  /** the characters the model thought */
+  thought: number
+}
+
+export function workCounts(work: WorkRound[]): WorkCounts {
+  const steps = allSteps(work)
+  return {
+    rounds: work.filter((r) => r.steps.length).length,
+    steps: steps.length,
+    failed: steps.filter(({ step }) => stepGoes(step) === 'err').length,
+    thought: thoughtLength(work),
+  }
+}
 
 /** A time in seconds as the work's summary says it: "8 s", "6 min 12 s", "1 h 4 min". */
 export function took(seconds: number): string {
@@ -137,40 +163,7 @@ export function took(seconds: number): string {
 }
 
 /** What a phase of the turn says the model does now. */
-export function phaseSaid(phase: Phase): string {
-  switch (phase) {
-    case 'calling':
-      return 'Writing the calls to its tools'
-    case 'thinking':
-      return 'Thinking'
-    case 'writing':
-      return 'Writing'
-    case 'searching':
-      return 'Searching the web'
-    case 'locating':
-      return 'Finding places'
-    case 'running':
-      return 'Running code'
-    case 'cloning':
-      return 'Cloning a repository'
-    case 'installing':
-      return 'Installing packages'
-    case 'downloading':
-      return 'Downloading a file'
-    case 'generating':
-      return 'Making a picture'
-    case 'summarizing':
-      return 'Summarizing the earlier messages'
-    case 'waiting':
-      return 'Waiting for ComfyUI to finish its images'
-    case 'loading':
-      return 'Loading the model'
-    case 'retrying':
-      return 'Trying again'
-    default:
-      return 'Reading the prompt'
-  }
-}
+export const phaseSaid = (phase: Phase): string => PHASES[phase].said
 
 /** What a step in progress is doing, in a few words beside the phase: the first line of the
  * code that runs, the query searched, the repository cloned. Empty for others. */

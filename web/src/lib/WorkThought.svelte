@@ -21,7 +21,7 @@
 </script>
 
 <details class="thought" {@attach opens(() => open)} {ontoggle}>
-  <summary>
+  <summary class="folds">
     <Icon name="bulb" size="xs" />
     <span>{live ? 'Thinking' : 'Thought'}</span>
     <small>{nf(text.length)} characters</small>
@@ -39,16 +39,9 @@
     color: var(--ink-muted);
   }
   .thought > summary {
-    list-style: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  .thought > summary::-webkit-details-marker {
-    display: none;
   }
   .thought > summary:hover {
     color: var(--ink);
@@ -57,19 +50,6 @@
     font-size: 11.5px;
     opacity: 0.85;
     font-variant-numeric: tabular-nums;
-  }
-  /* the chevron points right while the thought is closed, and turns down as it opens */
-  .thought > summary > :global(.ic:last-child) {
-    transform: rotate(-90deg);
-    transition: transform 0.2s ease;
-  }
-  .thought[open] > summary > :global(.ic:last-child) {
-    transform: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .thought > summary > :global(.ic:last-child) {
-      transition: none;
-    }
   }
   .thought__body {
     margin: 6px 0 2px 6px;

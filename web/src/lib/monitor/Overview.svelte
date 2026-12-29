@@ -1,8 +1,9 @@
 <script lang="ts">
   // The Monitor's overview: what the runner of the model in use is doing now, the last finished
   // turn, the context and the machine, and the recent turns.
-  import { chat, type Phase } from '../chat.svelte'
+  import { chat } from '../chat.svelte'
   import { clock, writingSeconds } from '../turn-clock.svelte'
+  import { PHASES, type PhaseActivity } from '../turn-phases'
   import Trend from '../charts/Trend.svelte'
   import { modelName } from '../engine.svelte'
   import { runnerInfo } from '../runners'
@@ -27,17 +28,7 @@
   const recentLabels = $derived(recent.map(turnLabel))
 
   // ---- now
-  type Activity =
-    | 'idle'
-    | 'loading'
-    | 'reading'
-    | 'thinking'
-    | 'writing'
-    | 'searching'
-    | 'running'
-    | 'generating'
-    | 'busy'
-    | 'error'
+  type Activity = PhaseActivity | 'busy'
   const BADGES: { key: Activity; text: string; tone: string }[] = [
     { key: 'idle', text: 'Idle', tone: '' },
     { key: 'loading', text: 'Loading', tone: '' },
@@ -49,36 +40,9 @@
     { key: 'generating', text: 'Making a picture', tone: 'badge--violet' },
     { key: 'error', text: 'Error', tone: '' },
   ]
-  const FROM_PHASE: Record<Phase, Activity> = {
-    idle: 'idle',
-    stopped: 'idle',
-    // ComfyUI has the GPU: the model is out of memory until it's done
-    waiting: 'loading',
-    loading: 'loading',
-    reading: 'reading',
-    // the model is about to be sent the prompt again
-    retrying: 'reading',
-    thinking: 'thinking',
-    writing: 'writing',
-    // the model writes its calls' arguments
-    calling: 'writing',
-    searching: 'searching',
-    // places looked up for a map, on the web
-    locating: 'searching',
-    running: 'running',
-    // the sandbox's work too: a repository cloned for the code, packages installed and files
-    // downloaded for it
-    cloning: 'running',
-    installing: 'running',
-    downloading: 'running',
-    generating: 'generating',
-    // the model writes the summary of a conversation's earlier messages
-    summarizing: 'writing',
-    error: 'error',
-  }
   // this page's own reply, else a request from another client that the runner is serving
   const activity = $derived<Activity>(
-    chat.busy ? FROM_PHASE[chat.phase] : sched?.active ? 'busy' : FROM_PHASE[chat.phase],
+    chat.busy ? PHASES[chat.phase].activity : sched?.active ? 'busy' : PHASES[chat.phase].activity,
   )
   const ACTIVITY_TEXT: Record<Activity, string> = {
     idle: 'Idle, waiting for a request',

@@ -21,13 +21,13 @@
     phaseSaid,
     stepDetail,
     stepGoes,
-    thoughtLength,
-    took,
+    stepVerb,
+    workCounts,
     type WorkRound,
   } from './turn-work'
   import TurnStep from './TurnStep.svelte'
+  import WorkSummary from './WorkSummary.svelte'
   import WorkThought from './WorkThought.svelte'
-  import { nf } from './util'
 
   let {
     msg,
@@ -45,15 +45,9 @@
   } = $props()
 
   const steps = $derived(allSteps(work))
-  const failed = $derived(steps.filter(({ step }) => stepGoes(step) === 'err').length)
-  const thought = $derived(thoughtLength(work))
-  /** the whole turn's counts, for the head */
-  const whole = $derived(turn ?? work)
-  const wholeSteps = $derived(allSteps(whole))
-  const wholeFailed = $derived(wholeSteps.filter(({ step }) => stepGoes(step) === 'err').length)
-  const rounds = $derived(whole.filter((r) => r.steps.length).length)
   /** the head says what this stretch holds, not the turn */
   const ownHead = $derived(!!turn && !streaming)
+  const counts = $derived(workCounts(ownHead ? work : (turn ?? work)))
   /** a step goes on: the reply is written, or a picture is made in the background */
   const busy = $derived(streaming || steps.some(({ step }) => stepGoes(step) === 'going'))
   /** the step going on now, the newest, for the foot */
@@ -93,11 +87,14 @@
     if (streaming) tail.grew()
   })
 
+  const mapShown = (places: number) =>
+    `Showed a map of ${places} ${places === 1 ? 'place' : 'places'}`
+
   const lastRound = $derived(work.length - 1)
 </script>
 
 <details class="work" class:busy class:stretch={!!turn} {@attach opens(() => open)} {ontoggle}>
-  <summary class="work__head">
+  <summary class="work__head folds">
     {#if streaming}
       <span class="dots live"><i></i><i></i><i></i></span>
     {:else if ownHead && !steps.length}
@@ -105,23 +102,7 @@
     {:else}
       <Icon name="layers" size="sm" />
     {/if}
-    {#if ownHead}
-      {#if steps.length}
-        <span>{steps.length} {steps.length === 1 ? 'step' : 'steps'}</span>
-        {#if failed}<span class="failed">{failed} failed</span>{/if}
-      {/if}
-      {#if thought}<span><b>{nf(thought)}</b> characters of thought</span>{/if}
-    {:else}
-      <span>
-        {streaming ? 'Working' : 'Worked'}{#if seconds !== null}{' for '}<b>{took(seconds)}</b>{/if}
-      </span>
-      {#if rounds > 1}<span>{rounds} rounds</span>{/if}
-      {#if wholeSteps.length}
-        <span>{wholeSteps.length} {wholeSteps.length === 1 ? 'step' : 'steps'}</span>
-      {/if}
-      {#if wholeFailed}<span class="failed">{wholeFailed} failed</span>{/if}
-      {#if thought && !streaming}<span>{nf(thought)} characters of thought</span>{/if}
-    {/if}
+    <WorkSummary {counts} turn={ownHead ? undefined : { working: streaming, seconds }} />
     <span class="pips" aria-hidden="true">
       {#each steps as { step, at } (at)}<i class="is-{stepGoes(step)}"></i>{/each}
     </span>
@@ -151,11 +132,12 @@
                   <div class="maprow is-{step.state}">
                     <Icon name="map" size="sm" />
                     <span>
-                      {step.state === 'run'
-                        ? 'Finds places for a map'
-                        : step.state === 'err'
-                          ? "Couldn't show a map"
-                          : `Showed a map of ${step.places.length} ${step.places.length === 1 ? 'place' : 'places'}`}
+                      {stepVerb(step, {
+                        going: 'Finds places for a map',
+                        ok: mapShown(step.places.length),
+                        err: "Couldn't show a map",
+                        stopped: mapShown(step.places.length),
+                      })}
                     </span>
                   </div>
                 {:else}
@@ -190,31 +172,16 @@
     overflow: hidden;
   }
   .work__head {
-    list-style: none;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 4px 10px;
     padding: 10px 14px;
-    cursor: pointer;
-    user-select: none;
-    -webkit-user-select: none;
     font-size: 13px;
     color: var(--ink-muted);
   }
-  .work__head::-webkit-details-marker {
-    display: none;
-  }
   .work__head:hover {
     color: var(--ink);
-  }
-  .work__head b {
-    color: var(--ink-soft);
-    font-weight: 600;
-  }
-  .failed {
-    color: var(--del);
-    font-weight: 600;
   }
   .live {
     color: var(--accent);
@@ -249,19 +216,8 @@
       animation: none;
     }
   }
-  /* the chevron, last: right while closed, down when open */
   .work__head > :global(.ic:last-child) {
     flex: none;
-    transform: rotate(-90deg);
-    transition: transform 0.2s ease;
-  }
-  .work[open] > .work__head > :global(.ic:last-child) {
-    transform: none;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .work__head > :global(.ic:last-child) {
-      transition: none;
-    }
   }
 
   /* one stretch of the work, between two texts: lighter, and its box lower */
