@@ -3,7 +3,8 @@
 //! schema.rs, and each of the rest has a file: conversations.rs (with their messages),
 //! conversation_export.rs (a conversation as a Markdown or JSON file),
 //! attachments.rs (the files, and when they go), files.rs (every chat's files, and deleting
-//! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs, and
+//! one from all of them), drafts.rs, queue.rs (messages waiting to be sent), skills.rs,
+//! carried.rs (the check of the files a skill or a document carries), and
 //! skill_export.rs and skill_import.rs (a skill as a zip file, and back), documents.rs (the
 //! documents the user keeps for the model to read), document_export.rs (a type's documents
 //! as a zip file, and back), memories.rs, memory_changes.rs and memory_snapshots.rs (what the
@@ -18,6 +19,7 @@ mod apps;
 mod attachments;
 mod bin;
 mod builtin_skills;
+mod carried;
 mod conversation_export;
 mod conversations;
 mod disk;
@@ -49,6 +51,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -251,68 +254,32 @@ impl Store {
     }
 
     pub fn settings(&self) -> Result<Map<String, Value>> {
-        let value: Option<String> = self
-            .connect()?
-            .query_row("SELECT value FROM settings WHERE key = 'page'", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(value
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default())
+        kept(&*self.connect()?, PAGE)
     }
 
     /// What Settings changed of the web search providers.
     pub fn search_choices(&self) -> Result<SearchChoices> {
-        let value: Option<String> = self
-            .connect()?
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'search'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(value
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default())
+        kept(&*self.connect()?, SEARCH)
     }
 
     pub fn save_search_choices(&self, choices: &SearchChoices) -> Result<()> {
-        self.connect()?.execute(
-            "INSERT INTO settings (key, value) VALUES ('search', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [serde_json::to_string(choices)?],
-        )?;
+        let mut db = self.connect()?;
+        let tx = db.write()?;
+        keep(&tx, SEARCH, choices)?;
+        tx.commit()?;
         Ok(())
     }
 
     /// Each model's sampling settings (see [`crate::sampling`]).
     pub fn sampling(&self) -> Result<crate::sampling::ByModel> {
-        let value: Option<String> = self
-            .connect()?
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'sampling'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(value
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default())
+        kept(&*self.connect()?, SAMPLING)
     }
 
     pub fn save_sampling(&self, by_model: &crate::sampling::ByModel) -> Result<()> {
-        self.connect()?.execute(
-            "INSERT INTO settings (key, value) VALUES ('sampling', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [serde_json::to_string(by_model)?],
-        )?;
+        let mut db = self.connect()?;
+        let tx = db.write()?;
+        keep(&tx, SAMPLING, by_model)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -338,16 +305,7 @@ impl Store {
     ) -> Result<()> {
         let mut db = self.connect()?;
         let tx = db.write()?;
-        let stored: Option<String> = tx
-            .query_row("SELECT value FROM settings WHERE key = 'page'", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        let before: Map<String, Value> = stored
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default();
+        let before: Map<String, Value> = kept(&tx, PAGE)?;
         let tokens = |settings: &Map<String, Value>| MemoryLimits::from_settings(settings).tokens;
         let tokens_before = tokens(&before);
         let settings = change(before);
@@ -355,14 +313,41 @@ impl Store {
             // how many of the memories a chat is given
             Self::drop_memory_snapshots(&tx)?;
         }
-        tx.execute(
-            "INSERT INTO settings (key, value) VALUES ('page', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [serde_json::to_string(&settings)?],
-        )?;
+        keep(&tx, PAGE, &settings)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// The settings the page keeps, by their key.
+const PAGE: &str = "page";
+/// What Settings changed of the web search providers.
+const SEARCH: &str = "search";
+/// The models' sampling settings.
+const SAMPLING: &str = "sampling";
+
+/// What the settings have under `key`; the default when there is nothing yet.
+fn kept<T: DeserializeOwned + Default>(db: &Connection, key: &str) -> Result<T> {
+    let value: Option<String> = db
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(value
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// Puts `value` under `key` in the settings.
+fn keep(db: &Connection, key: &str, value: &impl Serialize) -> Result<()> {
+    db.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, &serde_json::to_string(value)?],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

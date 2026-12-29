@@ -920,12 +920,7 @@ impl Store {
         Self::not_binned(&tx, id)?;
         let source = tx
             .query_row(
-                "SELECT id, title, created, updated, prompt_id, leaf_id,
-                 EXISTS(SELECT 1 FROM drafts AS d WHERE d.conversation_id = conversations.id),
-                 unread,
-                 (SELECT COUNT(*) FROM queued AS q WHERE q.conversation_id = conversations.id),
-                 reasoning, project_id, speak, memories
-                 FROM conversations WHERE id = ?1",
+                &format!("SELECT {COLUMNS} FROM conversations AS c WHERE id = ?1"),
                 [id],
                 conversation,
             )

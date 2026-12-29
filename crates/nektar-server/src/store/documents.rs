@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::attachments::valid_hash;
-use super::skills::{SKILL_FILE_DESCRIPTION, valid_file_name};
+use super::carried::{self, Carried, Rules};
+use super::skills::valid_file_name;
 use super::{Error, Result, Store, now_ms};
 use crate::page_limits::DocumentLimits;
 
@@ -706,51 +706,26 @@ pub(super) fn check_files(
     files: &mut [DocumentFile],
     limits: DocumentLimits,
 ) -> Result<()> {
-    if files.len() > limits.files {
-        return Err(Error::Invalid(
-            "A document carries more files than Settings allow (Documents, \"Files a document \
-             carries\").",
-        ));
-    }
-    let mut names: Vec<String> = Vec::new();
-    for file in files.iter_mut() {
-        if !valid_document_file_name(&file.name) {
-            return Err(Error::Invalid(
-                "A file's name can't be empty, start with a dot, hold a slash or a control \
-                 character, or be longer than 100 characters (200 bytes).",
-            ));
-        }
-        let lower = file.name.to_lowercase();
-        if names.contains(&lower) {
-            return Err(Error::Invalid(
-                "A document can't carry two files of the same name.",
-            ));
-        }
-        names.push(lower);
-        if file.description.chars().count() > SKILL_FILE_DESCRIPTION {
-            return Err(Error::Invalid(
-                "A file's description is at most 4000 characters.",
-            ));
-        }
-        let size: Option<i64> = if valid_hash(&file.hash) {
-            db.query_row(
-                "SELECT bytes FROM attachments WHERE hash = ?1",
-                [&file.hash],
-                |row| row.get(0),
-            )
-            .optional()?
-        } else {
-            None
-        };
-        let size = size.ok_or(Error::Invalid("A document's file wasn't uploaded."))?;
-        if size > limits.file_bytes() {
-            return Err(Error::Invalid(
-                "A document's file is larger than Settings allow (Documents, \"A file's size\").",
-            ));
-        }
-        file.size = size;
-    }
-    Ok(())
+    let rules = Rules {
+        most: limits.files,
+        too_many: "A document carries more files than Settings allow (Documents, \"Files a \
+                   document carries\").",
+        valid_name: valid_document_file_name,
+        bad_name: "A file's name can't be empty, start with a dot, hold a slash or a control \
+                   character, or be longer than 100 characters (200 bytes).",
+        same_name: "A document can't carry two files of the same name.",
+        not_uploaded: "A document's file wasn't uploaded.",
+        file_bytes: limits.file_bytes(),
+        too_large: "A document's file is larger than Settings allow (Documents, \"A file's \
+                    size\").",
+    };
+    let files = files.iter_mut().map(|file| Carried {
+        name: &file.name,
+        hash: &file.hash,
+        description: &file.description,
+        size: &mut file.size,
+    });
+    carried::check(db, files, &rules).map(drop)
 }
 
 #[cfg(test)]

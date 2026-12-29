@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::attachments::valid_hash;
 use super::builtin_skills::{builtin_file, builtins, is_builtin};
+use super::carried::{self, Carried, Rules};
 use super::documents::valid_type;
 use super::{Error, Result, Store};
 
@@ -242,47 +243,24 @@ impl Store {
 
     /// Refuses files a skill can't carry; sets each one's size from what the store has.
     fn check_skill_files(db: &Connection, files: &mut [SkillFile]) -> Result<()> {
-        if files.len() > SKILL_FILES {
-            return Err(Error::Invalid("A skill carries at most 10 files."));
-        }
-        let mut names: Vec<String> = Vec::new();
-        let mut total = 0;
-        for file in files.iter_mut() {
-            if !valid_file_name(&file.name) {
-                return Err(Error::Invalid(
-                    "A file's name can't be empty, start with a dot, hold a slash or a control \
-                     character, or be longer than 100 characters.",
-                ));
-            }
-            let lower = file.name.to_lowercase();
-            if names.contains(&lower) {
-                return Err(Error::Invalid(
-                    "A skill can't carry two files of the same name.",
-                ));
-            }
-            names.push(lower);
-            if file.description.chars().count() > SKILL_FILE_DESCRIPTION {
-                return Err(Error::Invalid(
-                    "A file's description is at most 4000 characters.",
-                ));
-            }
-            let size: Option<i64> = if valid_hash(&file.hash) {
-                db.query_row(
-                    "SELECT bytes FROM attachments WHERE hash = ?1",
-                    [&file.hash],
-                    |row| row.get(0),
-                )
-                .optional()?
-            } else {
-                None
-            };
-            let size = size.ok_or(Error::Invalid("A skill's file wasn't uploaded."))?;
-            if size > SKILL_FILE_BYTES {
-                return Err(Error::Invalid("A skill's file is at most 16 MB."));
-            }
-            total += size;
-            file.size = size;
-        }
+        let rules = Rules {
+            most: SKILL_FILES,
+            too_many: "A skill carries at most 10 files.",
+            valid_name: valid_file_name,
+            bad_name: "A file's name can't be empty, start with a dot, hold a slash or a control \
+                       character, or be longer than 100 characters.",
+            same_name: "A skill can't carry two files of the same name.",
+            not_uploaded: "A skill's file wasn't uploaded.",
+            file_bytes: SKILL_FILE_BYTES,
+            too_large: "A skill's file is at most 16 MB.",
+        };
+        let files = files.iter_mut().map(|file| Carried {
+            name: &file.name,
+            hash: &file.hash,
+            description: &file.description,
+            size: &mut file.size,
+        });
+        let total = carried::check(db, files, &rules)?;
         if total > SKILL_BYTES {
             return Err(Error::Invalid(
                 "A skill's files are at most 32 MB together.",

@@ -115,22 +115,22 @@ const COLUMNS: &str = "id, conversation_id, after_id, created, held, ahead, body
 const ORDER: &str = "ORDER BY ahead DESC, created, rowid";
 
 fn queued(row: &Row<'_>) -> rusqlite::Result<(Queued, String)> {
-    let ahead: i64 = row.get(5)?;
+    let ahead: i64 = row.get("ahead")?;
     let item = Queued {
-        id: row.get(0)?,
-        conversation: row.get(1)?,
-        after: row.get(2)?,
-        edits: row.get(7)?,
-        created: row.get(3)?,
-        held: row.get(4)?,
+        id: row.get("id")?,
+        conversation: row.get("conversation_id")?,
+        after: row.get("after_id")?,
+        edits: row.get("edits_id")?,
+        created: row.get("created")?,
+        held: row.get("held")?,
         ahead: ahead > 0,
-        steer: row.get(8)?,
+        steer: row.get("steer")?,
         content: String::new(),
         skill: None,
         settings: TurnSettings::default(),
         body: Map::new(),
     };
-    Ok((item, row.get(6)?))
+    Ok((item, row.get("body")?))
 }
 
 /// A queued message read from its row and the JSON its body was kept as.
@@ -406,8 +406,9 @@ impl Store {
     /// Whether message `id` steers the reply being written, or waits for it to end. Answers it as
     /// it is then: an edit always waits.
     pub fn set_steer(&self, id: &str, steer: bool) -> Result<Queued> {
-        let row = self
-            .connect()?
+        let mut db = self.connect()?;
+        let tx = db.write()?;
+        let row = tx
             .query_row(
                 &format!(
                     "UPDATE queued SET steer = (?1 AND edits_id IS NULL) WHERE id = ?2
@@ -418,6 +419,7 @@ impl Store {
             )
             .optional()?
             .ok_or(Error::Missing("No such queued message."))?;
+        tx.commit()?;
         filled(row)
     }
 
