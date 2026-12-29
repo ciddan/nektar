@@ -290,7 +290,7 @@ pub fn post_waiting(app: Arc<App>) -> futures_util::future::BoxFuture<'static, (
                 Went::Wrong => failed.push(job.feed.conversation.clone()),
             }
         }
-        post_training_notes(&app).await;
+        post_training_notes(&app, failed).await;
     })
 }
 

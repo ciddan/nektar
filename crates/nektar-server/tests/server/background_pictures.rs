@@ -234,17 +234,21 @@ async fn a_chat_whose_note_fails_holds_up_no_other_chat_s() {
     })
     .await;
 
+    let leaf = once_begun(&nektar, "one").await;
+    training_note_waits(&db, "one", &leaf);
+
     asks_for_a_picture("two").await;
     let messages = messages_when(&nektar, "two", 3).await;
     assert_eq!(messages[2]["event"], "picture", "{messages:?}");
     assert_eq!(all_messages(&nektar, "one").await.len(), 2);
 
-    // the first chat's comes as the next turn ends
+    // the first chat's come as the next turn ends, a training's after the picture's before it
     db.execute_batch("DROP TRIGGER full").unwrap();
     let queued = enqueue(&nektar, "three", "q", None).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
-    let messages = messages_when(&nektar, "one", 3).await;
-    assert_eq!(messages[2]["event"], "picture", "{messages:?}");
+    let messages = messages_when(&nektar, "one", 4).await;
+    let notes = [&messages[2]["event"], &messages[3]["event"]];
+    assert_eq!(notes, ["picture", "training"], "{messages:?}");
 }
 
 #[tokio::test]
