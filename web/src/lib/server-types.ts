@@ -2319,6 +2319,19 @@ export const LIMITS = {
   maps: { default: 3, least: 1, most: 50 },
   /** how many places one map shows: they are looked up one a second */
   mapPlaces: { default: 10, least: 1, most: 50 },
+  /** the fewest rounds of calls an answer has, whatever its tools give it: with the rounds of
+   * searches and pages in them, which come on top once they are more */
+  leastRounds: { default: 6, least: 1, most: 100 },
+  /** how many more rounds an answer has each time the user steers it, any of which may search
+   * the web: what is asked late in an answer may need some */
+  steerRounds: { default: 3, least: 0, most: 50 },
+  /** how many more rounds an answer that may make pictures has, to search LoRAs in */
+  loraRounds: { default: 2, least: 0, most: 50 },
+  /** how many more rounds an answer that may look up ComfyUI's nodes has, to look them up in */
+  nodeRounds: { default: 10, least: 0, most: 100 },
+  /** how many more rounds an answer that may train LoRAs has, to ask for them and look at them
+   * in */
+  trainingRounds: { default: 4, least: 0, most: 50 },
   /** how many times the model may run a ComfyUI workflow in one answer */
   imageRuns: { default: 4, least: 1, most: 100 },
   /** how long a workflow run may take, its wait in ComfyUI's queue included, in minutes: the

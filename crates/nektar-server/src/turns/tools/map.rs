@@ -13,13 +13,12 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 use url::Url;
 
-use super::Call;
 use super::outcome::{Failure, Outcome, failed};
 use super::pictures;
+use super::shared::Calling;
 use crate::App;
 use crate::num::counted;
 use crate::page_limits::WebLimits;
-use crate::turns::reply::Reply;
 use crate::turns::steps::{MapPlace, MapStep, State, Step};
 use crate::web::WebError;
 
@@ -70,13 +69,8 @@ struct Found {
 /// Shows the places a call names on a map, with a step in the reply for it. Answers what the
 /// model is given: what was found, what wasn't, and how many maps the answer has left
 /// (`left`, after this one, of Settings' `limits`).
-pub(super) async fn show_map(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    left: usize,
-    limits: WebLimits,
-) -> Outcome {
+pub(super) async fn show_map(at: Calling<'_>, left: usize, limits: WebLimits) -> Outcome {
+    let (app, call, reply) = (at.app, at.call, at.reply);
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut asked = asked_places(&args["places"]);
     let dropped = asked.len().saturating_sub(limits.places);

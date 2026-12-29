@@ -202,9 +202,16 @@ definition, the system text, the rounds and the answer to a call of a tool that 
 288 mixes of settings, skills and models (`tests/server/tools_offered.txt`), and what each tool
 makes of arguments of the wrong kind (`tests/server/odd_arguments.txt`). The block that fails a step
 and tells the model why is `failed` (`src/turns/tools/outcome.rs`), and the race between a tool and
-the user's stop is `until_stopped` (`src/turns/answer.rs`), with the step it was at marked by
-`or_stop_step` (`src/turns/tools/mod.rs`). "There is no tool named" is written once. Still standing:
-the shape itself, the definitions' two homes, and the untyped arguments.
+the user's stop is `until_stopped` (`src/turns/answer.rs`), with the step it was at marked in one
+place too (`answer` in `src/turns/tools/family.rs`). "There is no tool named" is written once.
+
+Then the shape: `Family` (`src/turns/tools/family.rs`) is the tools that share what they keep through
+an answer, with their names, definitions, system text, rounds, whether each is offered, what a stop
+does to a call of it, and the call. The ten families are listed once, in `src/turns/tools/mod.rs`,
+and the request's tools, the rounds, the system text and the dispatch all go through that list. What
+a new tool leaves out doesn't compile: a new tool is a file and its line. The definitions stand with
+their tools, `searching_tool` and the bundled tuples are gone, and `request.rs` went from about 2,000
+lines to 1,233. What several families use is `Shared`. Still standing: the untyped arguments.
 
 ### C2. Steps and the reply body are typed on write, read back by string key
 
@@ -470,6 +477,12 @@ then `CLONES`, `INSTALLS`, `MAPS`, `IN_FLIGHT`, `PAGE_CHARS` and `TEXT_CHARS`.
 the default, a field on its feature's card and a line in its document. `MAX_FILE` and the
 documents' own limit are one constant. Still constants: the skills' files and descriptions,
 `MAX_PICTURE` and `MAX_FILE`, the round budgets, and the notes a turn.
+
+**Partly done on `tool-shape`.** The round budgets are settings (`RoundLimits`), each at its old value:
+the fewest rounds and those a steering message adds on the Model card, those for LoRAs and ComfyUI's
+nodes on the ComfyUI card, those for training on the RunPod card. The 3 rounds kept for loading skills
+are still a constant, as the fewest rounds covers them. Still constants besides: the skills' files and
+descriptions, `MAX_PICTURE` and `MAX_FILE`, and the notes a turn.
 
 ### C12. Integration tests wait by wall clock in a dozen hand-rolled ways
 

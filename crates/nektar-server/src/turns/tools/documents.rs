@@ -9,13 +9,13 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::outcome::{Failure, Outcome, failed};
-use super::{Call, Offered};
+use super::shared::Calling;
+use super::{Call, IMAGE_TOOL, Offered, RUN_TOOL};
 use crate::App;
 use crate::page_limits::DocumentLimits;
 use crate::sandbox::DOCUMENTS_FOLDER;
 use crate::store::{Anchored, Document, DocumentFile, DocumentSummary};
-use crate::turns::reply::Reply;
-use crate::turns::request::{IMAGE_TOOL, RUN_TOOL, cut};
+use crate::turns::request::cut;
 use crate::turns::steps::{DocumentAction, DocumentStep, State, Step};
 
 pub const FIND_TOOL: &str = "find_documents";
@@ -28,8 +28,6 @@ pub(super) struct Documents {
     pub(super) limits: DocumentLimits,
     /// the searches and reads so far
     pub(super) used: usize,
-    /// those read, as they were then, latest last
-    pub(super) read: Vec<ReadDocument>,
 }
 
 /// A document the answer read: what the code and the workflows are given of it.
@@ -146,12 +144,8 @@ fn used_up(documents: &Documents) -> Option<String> {
 }
 
 /// Searches the documents, with a step in the reply for it. Answers what the model is given.
-pub(super) async fn find_documents(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    documents: &mut Documents,
-) -> Outcome {
+pub(super) async fn find_documents(at: Calling<'_>, documents: &mut Documents) -> Outcome {
+    let (app, call, reply) = (at.app, at.call, at.reply);
     let args = args_of(call);
     let query = text_arg(&args, "query");
     let document_type = Some(text_arg(&args, "document_type")).filter(|t| !t.is_empty());
@@ -266,14 +260,9 @@ fn summary_line(summary: &DocumentSummary, most_chars: usize) -> String {
 }
 
 /// Reads a document, with a step in the reply for it; a document read is added to
-/// `documents.read`, for the code and the workflows. Answers what the model is given.
-pub(super) async fn read_document(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    documents: &mut Documents,
-    (offered, workflows): (Offered, bool),
-) -> Outcome {
+/// those the answer read, for the code and the workflows. Answers what the model is given.
+pub(super) async fn read_document(at: Calling<'_>, documents: &mut Documents) -> Outcome {
+    let (app, call, reply, offered, shared) = (at.app, at.call, at.reply, at.offered, at.shared);
     let args = args_of(call);
     let document_type = text_arg(&args, "document_type");
     let topic = text_arg(&args, "topic");
@@ -319,7 +308,7 @@ pub(super) async fn read_document(
         step.version = Some(document.version);
         step.id = Some(document.id.clone());
         step.chars = Some(text.chars().count());
-        let files = files_text(&document, (offered, workflows), most / 2);
+        let files = files_text(&document, (offered, shared.workflows), most / 2);
         let shown = part_from(&text, start, most - files.chars().count())?;
         let given = ReadDocument {
             document_type: document.document_type.clone(),
@@ -330,7 +319,10 @@ pub(super) async fn read_document(
                 .map(|f| (f.name.clone(), f.hash.clone()))
                 .collect(),
         };
-        documents.read.push(given);
+        if let Some(coding) = &mut shared.coding {
+            coding.documents.push(given.clone());
+        }
+        shared.read.get_or_insert_default().push(given);
         let at = match &path {
             Some(path) => format!(", at {path}"),
             None => String::new(),

@@ -73,6 +73,27 @@
       >
     </LimitField>
     <LimitField
+      id="lora-rounds"
+      limit="loraRounds"
+      label="Rounds to search LoRAs in"
+      hint={({ most }) => `an answer, up to ${most}`}
+    >
+      <small class="sub"
+        >How many more rounds of calls an answer that makes pictures has, for the LoRAs its workflow may take.</small
+      >
+    </LimitField>
+    <LimitField
+      id="node-rounds"
+      limit="nodeRounds"
+      label="Rounds to look up nodes in"
+      hint={({ most }) => `an answer, up to ${most}`}
+    >
+      <small class="sub"
+        >How many more rounds of calls an answer has while its model may look up ComfyUI's nodes, as it does to write a
+        workflow.</small
+      >
+    </LimitField>
+    <LimitField
       id="image-minutes"
       limit="imageMinutes"
       label="Time a workflow run may take"

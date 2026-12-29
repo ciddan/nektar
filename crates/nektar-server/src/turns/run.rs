@@ -47,8 +47,8 @@ use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{
-    Call, ImageSearching, Outcome, Picturing, Sandboxed, Settled, Tools, memory_settled,
-    settled_notes, told,
+    Call, Given, ImageSearching, Outcome, Sandboxed, Settled, Tools, memory_settled, settled_notes,
+    told,
 };
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
@@ -407,29 +407,28 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         limits,
         image_search,
     } = asked;
-    let web = settings.web.then_some(limits.web);
     let end = branch.len();
     // Nektar's look at pictures stays one as it goes on
     let looked = going_on.is_some() && branch[end - 1].body.contains_key("event");
-    let picturing = Picturing {
-        comfy: app.comfy_address(),
-        settings: settings.clone(),
-        looking: kind == Kind::Event || looked,
-        limits: limits.images,
-        sees: pictures,
-        image_search,
-    };
     // the skill chosen for the message is loaded already in a reply that goes on
     let chosen = chosen.filter(|_| going_on.is_none());
-    let chosen_now = chosen.as_ref();
     // with what a reply that goes on loaded, made and found
     let known: Vec<Message> = branch.iter().chain(going_on).cloned().collect();
-    let mut tools = Tools::new(app, web, skills, chosen_now, sandboxed, picturing, &known).await;
-    tools.offer_documents(app).await;
-    tools.offer_training(app, &branch[end - 1].body);
-    tools
-        .offer_memories(app, memories.settings, &reply.conversation, &known)
-        .await;
+    let given = Given {
+        app,
+        settings,
+        limits,
+        image_search,
+        skills: &skills,
+        chosen: chosen.as_ref(),
+        sees: pictures,
+        looking: kind == Kind::Event || looked,
+        answered: &branch[end - 1].body,
+        memories: memories.settings,
+        conversation: &reply.conversation,
+        known: &known,
+    };
+    let mut tools = Tools::new(given, sandboxed).await;
 
     let from = sent_from(branch);
     let tool_system = tools.system().join("\n\n");
@@ -443,7 +442,7 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
     };
     let in_paths = tools.in_paths();
     let earlier = sent_history(app, history, &in_paths).await;
-    for (field, filled) in [("steps", tools.has_steps()), ("sources", web.is_some())] {
+    for (field, filled) in [("steps", tools.has_steps()), ("sources", settings.web)] {
         if filled && !reply.message.body.contains_key(field) {
             reply.set(field, json!([]));
         }

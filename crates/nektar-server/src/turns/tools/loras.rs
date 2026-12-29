@@ -4,12 +4,13 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::documents::Documents;
+use super::documents::{self, ReadDocument};
+use super::family::no_tool;
 use super::outcome::{Failure, Outcome};
+use super::shared::{Calling, Shared};
 use super::skills::{file_bytes, loaded_file};
-use super::{Call, with_lora_notes};
 use crate::App;
 use crate::comfy::{self, LoraInfo, NO_BASE_MODEL, Others, Workflow};
 use crate::turns::request::{UsedSkill, cut};
@@ -26,15 +27,55 @@ const NOTES_TEXT: usize = 400;
 /// workflow runs.
 const TRIGGER_WORD_NODE: &str = "TriggerWord Toggle (LoraManager)";
 
+/// The tool the model searches the LoRAs a workflow may take with.
+pub const LORAS_TOOL: &str = "find_loras";
+
+/// The tool that searches the LoRAs a loaded skill's workflow may take. It comes with
+/// `generate_image`, whether or not a workflow has a slot of LoRAs: the list of tools stays the
+/// same, and the call says when one hasn't.
+pub fn loras_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": LORAS_TOOL,
+            "description": "Search the LoRAs a workflow's slot of LoRAs takes: besides the \
+                            workflow's own, any that ComfyUI has for the workflow's base model. \
+                            Answers each one's name to give the slot, its base model, trigger \
+                            words, tags and the user's notes. Search by a few words of its name, \
+                            subject or style, as \"watercolor\" or \"jenny\": fewer words find \
+                            more, and none lists them all. A search answers at most 20; with \
+                            names_only it answers only their names, up to 200, to see what \
+                            there is before searching for a few.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill": {"type": "string", "description": "the skill's name"},
+                    "file": {"type": "string", "description": "the workflow file's name"},
+                    "query": {"type": "string", "description": "a few words to search by"},
+                    "names_only": {
+                        "type": "boolean",
+                        "description": "true: only the LoRAs' names, up to 200",
+                    },
+                },
+                "required": ["skill", "file"],
+            },
+        },
+    })
+}
+
 /// Searches the LoRAs a loaded skill's workflow may take, as a call asks. Answers what the model
 /// is given, with a note for each of the user's `documents` anchored on a LoRA it lists.
-pub(super) async fn find_loras(
-    app: &Arc<App>,
-    call: &Call,
-    loaded: &[UsedSkill],
-    base: &str,
-    documents: Option<&Documents>,
-) -> Outcome {
+pub(super) async fn find_loras(at: Calling<'_>) -> Outcome {
+    let (app, call, shared) = (at.app, at.call, at.shared);
+    let Shared {
+        loaded,
+        comfy: Some(base),
+        read,
+        ..
+    } = shared
+    else {
+        return no_tool(&call.name);
+    };
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -50,7 +91,43 @@ pub(super) async fn find_loras(
         Err(why) => return Failure::from(why).into(),
     };
     let names = listed(&answer);
-    with_lora_notes(app, answer.into(), &names, documents).await
+    with_lora_notes(app, answer.into(), &names, read.as_deref()).await
+}
+
+/// A tool's answer that came across LoRAs, with a note for each document anchored on one the
+/// answer hasn't read.
+pub(super) async fn with_lora_notes(
+    app: &Arc<App>,
+    answer: Outcome,
+    names: &[String],
+    read: Option<&[ReadDocument]>,
+) -> Outcome {
+    let Some(read) = read else {
+        return answer;
+    };
+    let notes = lora_notes(app, names, read).await;
+    notes
+        .into_iter()
+        .fold(answer, |answer, note| answer.and(&format!("\n\n{note}")))
+}
+
+/// The notes for the documents anchored on the LoRAs named, that the answer hasn't `read`.
+async fn lora_notes(app: &Arc<App>, names: &[String], read: &[ReadDocument]) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let anchors = match app.store.run(|store| store.anchored("lora:")).await {
+        Ok(anchors) => anchors,
+        Err(error) => {
+            tracing::warn!("the documents' anchors couldn't be read: {error}");
+            return Vec::new();
+        }
+    };
+    let keys: Vec<(String, String)> = names
+        .iter()
+        .map(|name| (format!("lora:{name}"), format!("the LoRA {name}")))
+        .collect();
+    documents::anchored_notes(&anchors, &keys, read)
 }
 
 /// The names an answer of `find_loras` may list LoRAs by: each line `- <name>`, then the end

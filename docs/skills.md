@@ -217,7 +217,8 @@ included, and answers each LoRA's name for the slot, its base model, folder, tri
 usage tips and your notes from LoraManager. A search answers at most 20. With `names_only`, it answers
 only the names of the LoRAs the slot takes, up to 200, sorted by name (or by how well they match
 the words given), for the model to see what there is before it searches for a few. The names come
-from the list Nektar keeps (below), not from a search of LoraManager's.
+from the list Nektar keeps (below), not from a search of LoraManager's. An answer has 2 more rounds of
+calls to search in; Settings → ComfyUI's "Rounds to search LoRAs in" sets how many.
 
 Only LoRAs of the workflow's base model are found and taken, as an SDXL LoRA on Krea 2 fails or
 makes noise. Nektar learns the base model from LoraManager, by the LoRAs the list names. A
@@ -258,7 +259,8 @@ none, the categories and how many nodes each has. With `node`, a class name, it 
 node's inputs in ComfyUI's order, each with its type, choices (the first 50), range, step,
 default and tooltip, and its outputs. The model uses it to see whether a custom node is
 installed and what each input takes, as when it writes a skill for a workflow you made: what an
-`@*` slot may be set to is there. It never gives the whole list, which is megabytes.
+`@*` slot may be set to is there. It never gives the whole list, which is megabytes. An answer has 10
+more rounds of calls for it; Settings → ComfyUI's "Rounds to look up nodes in" sets how many.
 
 ### Pictures from the chat
 

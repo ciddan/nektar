@@ -14,8 +14,8 @@
 use serde_json::{Value, json};
 
 use super::context::{IMAGE_TOKENS, guess_tokens};
-use super::request::SKILL_TOOL;
 use super::sent::Sent;
+use super::tools::SKILL_TOOL;
 use crate::num::{count, grouped};
 
 /// The least room a reply's answer is kept, when Settings sets no output limit.

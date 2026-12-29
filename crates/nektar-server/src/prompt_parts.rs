@@ -23,9 +23,9 @@ use serde_json::{Map, Value, json};
 
 use crate::App;
 use crate::runner::Runner;
+use crate::turns::tools::{SKILL_FILE_TOOL, SKILL_TOOL};
 
 use crate::turns::context::guess_tokens;
-use crate::turns::request::{SKILL_FILE_TOOL, SKILL_TOOL};
 
 /// About what a picture takes, where the model hasn't counted (as in turns::context).
 const PICTURE_TOKENS: u64 = 768;

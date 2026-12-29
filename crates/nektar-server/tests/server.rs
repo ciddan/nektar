@@ -30,8 +30,12 @@ mod memories;
 mod odd_arguments;
 #[path = "server/one_download.rs"]
 mod one_download;
+#[path = "server/pictures_handed_on.rs"]
+mod pictures_handed_on;
 #[path = "server/queue_kept.rs"]
 mod queue_kept;
+#[path = "server/round_limits.rs"]
+mod round_limits;
 #[path = "server/runpod_config.rs"]
 mod runpod_config;
 #[path = "server/runpod_limits.rs"]
@@ -44,6 +48,8 @@ mod searx_status;
 mod settings_merge;
 #[path = "server/spent_tools.rs"]
 mod spent_tools;
+#[path = "server/steered_outside.rs"]
+mod steered_outside;
 #[path = "server/tool_limits.rs"]
 mod tool_limits;
 #[path = "server/tool_rounds.rs"]

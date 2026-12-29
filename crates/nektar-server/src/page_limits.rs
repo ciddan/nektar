@@ -89,6 +89,25 @@ page_limits! {
         places: usize = "mapPlaces", 10, 1..=50;
     }
 
+    /// Settings' limits on the rounds of calls one answer has: each tool with a limit of its
+    /// own adds as many rounds as it may be called, and these come besides. Each is on the card of
+    /// what it is for: the Model, ComfyUI and RunPod cards.
+    pub struct RoundLimits {
+        /// the fewest rounds of calls an answer has, whatever its tools give it: with the rounds of
+        /// searches and pages in them, which come on top once they are more
+        least: usize = "leastRounds", 6, 1..=100;
+        /// how many more rounds an answer has each time the user steers it, any of which may search
+        /// the web: what is asked late in an answer may need some
+        steer: usize = "steerRounds", 3, 0..=50;
+        /// how many more rounds an answer that may make pictures has, to search LoRAs in
+        loras: usize = "loraRounds", 2, 0..=50;
+        /// how many more rounds an answer that may look up ComfyUI's nodes has, to look them up in
+        nodes: usize = "nodeRounds", 10, 0..=100;
+        /// how many more rounds an answer that may train LoRAs has, to ask for them and look at them
+        /// in
+        training: usize = "trainingRounds", 4, 0..=50;
+    }
+
     /// Settings' limits on making pictures (the ComfyUI card).
     pub struct ImageLimits {
         /// how many times the model may run a ComfyUI workflow in one answer
@@ -160,6 +179,7 @@ pub struct AnswerLimits {
     pub downloads: DownloadLimits,
     pub web: WebLimits,
     pub images: ImageLimits,
+    pub rounds: RoundLimits,
 }
 
 impl AnswerLimits {
@@ -169,6 +189,7 @@ impl AnswerLimits {
             downloads: DownloadLimits::from_settings(settings),
             web: WebLimits::from_settings(settings),
             images: ImageLimits::from_settings(settings),
+            rounds: RoundLimits::from_settings(settings),
         }
     }
 }

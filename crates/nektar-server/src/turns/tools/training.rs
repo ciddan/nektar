@@ -7,6 +7,7 @@
 //! approve it, or joins the pod they approved before, while it fits under that pod's cap. The
 //! model never waits for a training: notes come in the chat (`runpod/tell.rs`).
 
+mod offer;
 pub(super) mod samples;
 mod save;
 
@@ -16,19 +17,21 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+pub(super) use self::offer::Offer;
 pub use self::samples::SAMPLES_TOOL;
 pub use self::save::SAVE_TOOL;
+use super::RUN_TOOL;
 use super::code::{self, Coding};
+use super::family::no_tool;
 use super::outcome::{Outcome, failed};
-use super::{Call, UsedSkill};
+use super::shared::Calling;
 use crate::App;
 use crate::runpod::{More, Room, log_end, outlook, time_text, told_of_pod, up_key};
 use crate::serve_settings::RunPodLimits;
 use crate::store::{Ask, AskNews, Files, Pod, PodState, Rental, Training, TrainingState};
 use crate::training::{self, Asked, AskedTraining, NotAdded, too_large};
-use crate::turns::TurnSettings;
 use crate::turns::reply::Reply;
-use crate::turns::request::RUN_TOOL;
+use crate::turns::request::UsedSkill;
 use crate::turns::steps::{State, Step, TrainingAction, TrainingAsked, TrainingStep};
 
 pub const TRAIN_TOOL: &str = "train_loras";
@@ -38,127 +41,22 @@ pub const STOP_TOOL: &str = "stop_training";
 /// How many trainings that are over the status lists.
 const LISTED_OVER: usize = 10;
 
-/// What an answer may train with.
-pub(super) struct Offer {
-    /// the GPUs Settings names, by RunPod's ids
-    pub(super) gpus: Vec<String>,
-    pub(super) limits: RunPodLimits,
-    /// what the reply is written with: the answers to its notes are written with them too
-    pub(super) settings: TurnSettings,
-    /// the answer is one to a note of Nektar's, which no one asked for: it only looks
-    pub(super) looking: bool,
-    /// the training the note is of when it tells of a checkpoint: the user may have asked before to
-    /// have it stopped there
-    pub(super) may_stop: Option<String>,
-    /// there is a ComfyUI to save LoRAs in
-    pub(super) comfy: bool,
-}
-
-/// The tools, as the request describes them to the model.
-pub(super) fn tools(offer: &Offer) -> Vec<Value> {
-    let overrides = |of: &str| {
-        json!({
-            "type": "object",
-            "description": format!(
-                "settings to change in {of}, by their path in config.process[0], as \
-                 {{\"train.steps\": 1500, \"train.skip_first_sample\": true}}; only ones the config has"
-            ),
-        })
-    };
-    let mut tools = vec![
-        json!({
-            "type": "function",
-            "function": {
-                "name": TRAIN_TOOL,
-                "description": "Train LoRAs on a GPU rented from RunPod, with Ostris' AI Toolkit. \
-                    Each job is a zip in the sandbox with ostris_config.yml, and the pictures \
-                    with their captions in images/. All jobs of a call are checked first, and what \
-                    is wrong is answered. Renting costs the user money: the jobs wait on a card in \
-                    your reply until they approve it, or join the pod that runs already. It answers \
-                    at once: notes come in the chat later, with the pod's address and password and \
-                    when a training is over. Nektar fetches the checkpoints and sample pictures \
-                    itself. Give all the LoRAs of a request in one call.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "jobs": {
-                            "type": "array",
-                            "description": format!("the LoRAs to train, in order, at most {}", offer.limits.trainings_asked),
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "dataset": {"type": "string", "description": "the zip's path, as /work/out/mira.zip, or /work/in/mira.zip for one the user attached"},
-                                    "name": {"type": "string", "description": "the LoRA's name; left out, the config's"},
-                                    "overrides": overrides("this job's config, over those for all"),
-                                    "keep_optimizer": {"type": "boolean", "description": "true to fetch the optimizer's state too, which takes half as much again as a checkpoint: only when the user asks for it"},
-                                },
-                                "required": ["dataset"],
-                            },
-                        },
-                        "overrides": overrides("every job's config"),
-                        "gpu": {"type": "string", "enum": offer.gpus, "description": "the GPU, when the user asks for one: leave it out otherwise"},
-                    },
-                    "required": ["jobs"],
-                },
-            },
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": STATUS_TOOL,
-                "description": "How the LoRA trainings and the pod they run on are doing: steps, time left, \
-                    cost so far and likely, AI Toolkit's address and password. When the user asks; notes come by \
-                    themselves. With name, that training alone, with the end of its log if it \
-                    failed. The user can raise the pod's cap on the card this shows.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"name": {"type": "string", "description": "one training's name"}},
-                },
-            },
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": STOP_TOOL,
-                "description": "Stop a LoRA training, or end the pod. The checkpoints made by then \
-                    are kept. Only when the user asks for it.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": {"type": "string", "description": "the training to stop"},
-                        "pod": {"type": "boolean", "description": "true to end the pod instead"},
-                    },
-                },
-            },
-        }),
-        samples::tool(),
-    ];
-    if offer.comfy {
-        tools.push(save::tool());
-    }
-    tools
-}
-
 /// What the model is told when it does more than look in an answer to a note.
 const NOT_ASKED: &str =
     "no one asked for this: only tell the user what the note says, and what they could do.";
 
 /// Answers a call of one of the tools, but for the samples', with its step in the reply.
 pub(super) async fn training_call(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    coding: &mut Coding,
-    loaded: &[UsedSkill],
+    action: TrainingAction,
+    at: Calling<'_>,
     offer: &Offer,
 ) -> Outcome {
-    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
-    let action = match call.name.as_str() {
-        TRAIN_TOOL => TrainingAction::Train,
-        STOP_TOOL => TrainingAction::Stop,
-        SAVE_TOOL => TrainingAction::Save,
-        _ => TrainingAction::Status,
+    let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
+    let Some(coding) = &mut shared.coding else {
+        return no_tool(&call.name);
     };
+    let loaded = &shared.loaded;
+    let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut step = TrainingStep::new(action, named(&args, "name"));
     let answer = match step.action {
         TrainingAction::Stop if offer.looking => {

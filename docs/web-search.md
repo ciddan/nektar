@@ -116,6 +116,11 @@ pages", 10 by default, 1 to 100). A round is what the model asks for at once, so
 opened together take one. Each result tells the model how many are left. A call that couldn't be
 read, cut off or not JSON, takes none.
 
+An answer has more rounds than those, for its other tools: as many as each tool may be called, and
+3 for loading skills. Settings → Model's "Fewest rounds of tool calls" (6 by default, 1 to 100) sets
+how many it has at least, those of web search included, and "Rounds a message adds" (3 by default, up
+to 50) how many more it has each time you steer it, any of which may search.
+
 ## Reading pages and files
 
 The model's `open` tool reads what is at an address, whatever it is:

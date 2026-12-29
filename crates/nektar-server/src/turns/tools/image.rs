@@ -9,24 +9,24 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
-use super::Call;
 use super::documents;
+use super::family::no_tool;
 use super::loras;
 use super::outcome::{CanFail, Failure, Outcome, failed};
+use super::shared::Calling;
 use super::skills::{file_bytes, loaded_file};
-use crate::App;
+use super::{Call, RUN_TOOL};
 use crate::comfy::{self, JobState, Workflow};
 use crate::page_limits::{AppPictureLimits, ImageLimits};
-use crate::preview;
-use crate::sandbox;
 use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::jobs::{self, Job, Landed};
 use crate::turns::reply::Reply;
 use crate::turns::request::{
-    LABEL_LENGTH, Picture, QUEUED, RUN_TOOL, UsedFile, UsedSkill, count_pictures, picture_label,
+    LABEL_LENGTH, Picture, QUEUED, UsedFile, UsedSkill, count_pictures, picture_label,
 };
 use crate::turns::steps::{ImageStep, State, Step};
 use crate::turns::{Phase, TurnSettings};
+use crate::{App, preview, sandbox};
 
 impl ImageLimits {
     /// How long one workflow run may take.
@@ -45,14 +45,15 @@ const NO_PICTURES_NOW: &str = "Don't make pictures now: tell the user how those 
 /// and the model doesn't wait, ComfyUI makes them in the background, followed by a job, and the
 /// call answers at once.
 pub(super) async fn generate_image(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    loaded: &[UsedSkill],
-    base: &str,
-    stop: &mut Stop,
+    at: &mut Calling<'_>,
     images: &mut ImageRuns,
 ) -> Result<(Outcome, Vec<String>), Stopped> {
+    let (app, call, reply, stop) = (at.app, at.call, &mut *at.reply, &mut at.stop);
+    let shared = &mut *at.shared;
+    let (loaded, in_chat) = (&shared.loaded, &mut shared.in_chat);
+    let Some(base) = &shared.comfy else {
+        return Ok((no_tool(&call.name), Vec::new()));
+    };
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -78,7 +79,7 @@ pub(super) async fn generate_image(
     }
     let givable = Givable {
         conversation: &reply.conversation,
-        pictures: &images.in_chat,
+        pictures: in_chat,
     };
     let filled = match fill_workflow(app, base, loaded, (&skill, &file), &values, &givable).await {
         Ok(filled) => filled,
@@ -141,7 +142,7 @@ pub(super) async fn generate_image(
         tokio::spawn(run_job(app.clone(), job, comfy, step));
         return Ok((QUEUED.to_owned().into(), Vec::new()));
     }
-    make_in_reply(app, reply, comfy, (at, step), stop, images).await
+    make_in_reply(app, reply, comfy, (at, step), stop, in_chat).await
 }
 
 /// Follows a job ComfyUI has until its pictures are made, in the reply, and keeps them: what
@@ -152,7 +153,8 @@ async fn make_in_reply(
     mut comfy: Queued,
     (at, mut step): (usize, ImageStep),
     stop: &mut Stop,
-    images: &mut ImageRuns,
+    // the pictures in the conversation that a run may be handed
+    in_chat: &mut Vec<Picture>,
 ) -> Result<(Outcome, Vec<String>), Stopped> {
     let started = Instant::now();
     let made = follow_comfy(
@@ -174,12 +176,10 @@ async fn make_in_reply(
     files.extend(kept.files);
     reply.set("files", json!(files));
     // a later run in this answer may be handed them
-    images
-        .in_chat
-        .extend(kept.hashes.iter().map(|hash| Picture {
-            hash: hash.clone(),
-            name: None,
-        }));
+    in_chat.extend(kept.hashes.iter().map(|hash| Picture {
+        hash: hash.clone(),
+        name: None,
+    }));
     step.state = State::Ok;
     step.pictures = Some(kept.hashes.clone());
     step.seconds = Some((seconds * 10.0).round() / 10.0);
@@ -854,13 +854,11 @@ pub(super) fn find_picture<'a>(
     }
 }
 
-/// An answer's workflow runs: how many it has made, and the pictures in the conversation a run
-/// may be handed, the user's and those made, as it goes on.
+/// An answer's workflow runs: how many it has made, and how it makes them.
 pub(super) struct ImageRuns {
     pub(super) runs: usize,
     /// Settings' limits on making pictures
     pub(super) limits: ImageLimits,
-    pub(super) in_chat: Vec<Picture>,
     /// ComfyUI makes pictures in the background, unless the model waits for them: it shares the
     /// GPU side by side with the chat model
     pub(super) background: bool,

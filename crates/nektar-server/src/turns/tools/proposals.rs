@@ -9,18 +9,20 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use super::SKILL_TOOL;
 use super::documents::{Segment, document_file, path_segments};
 use super::image::{find_picture, scratch_file};
 use super::outcome::{Failure, Outcome, failed};
-use super::{Call, UsedSkill};
+use super::shared::Calling;
 use crate::App;
 use crate::page_limits::DocumentLimits;
 use crate::sandbox::mime_for;
 use crate::store::{
-    Document, DocumentFile, Message, NewProposal, Proposal, ProposalState, Role, changed_paths,
+    Document, DocumentFile, Message, NewProposal, Proposal, ProposalState, Role, Skill,
+    changed_paths,
 };
 use crate::turns::reply::Reply;
-use crate::turns::request::{Picture, SKILL_TOOL, picture_label};
+use crate::turns::request::{Picture, UsedSkill, picture_label};
 use crate::turns::steps::{ProposalStep, State, Step};
 
 pub const PROPOSE_TOOL: &str = "propose_document";
@@ -36,6 +38,25 @@ pub(super) struct Described {
     pub(super) skill: String,
     /// only the user chooses the skill: the model can't load it
     pub(super) manual: bool,
+}
+
+impl Described {
+    /// Those `skills` describe, each type by the first that does.
+    pub(super) fn by<'a>(skills: impl Iterator<Item = &'a Skill>) -> Vec<Self> {
+        let described = skills.filter_map(|s| {
+            Some(Described {
+                document_type: s.document_type.clone()?,
+                skill: s.name.trim().to_owned(),
+                manual: s.manual,
+            })
+        });
+        described.fold(Vec::new(), |mut all: Vec<Self>, d| {
+            if !all.iter().any(|a| a.document_type == d.document_type) {
+                all.push(d);
+            }
+            all
+        })
+    }
 }
 
 /// The documents an answer may propose, and how many it has.
@@ -164,13 +185,12 @@ pub(super) struct Sources<'a> {
 }
 
 /// Proposes a document, with a step in the reply for it. Answers what the model is given.
-pub(super) async fn propose_document(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    proposing: &mut Proposing,
-    sources: &Sources<'_>,
-) -> Outcome {
+pub(super) async fn propose_document(at: Calling<'_>, proposing: &mut Proposing) -> Outcome {
+    let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
+    let sources = &Sources {
+        loaded: &shared.loaded,
+        pictures: &shared.in_chat,
+    };
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {

@@ -6,9 +6,8 @@
 use serde_json::{Map, Value};
 
 use super::reply::Reply;
-use super::request::RUN_TOOL;
 use super::steps::{State, Step, UnreadStep};
-use super::tools::Call;
+use super::tools::{Call, RUN_TOOL};
 
 /// Why a call can't be read.
 #[derive(Debug, PartialEq, Eq)]

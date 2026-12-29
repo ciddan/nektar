@@ -17,9 +17,10 @@
 
 use serde_json::{Value, json};
 
-use super::request::{SKILL_TOOL, cut, join_neighbours};
+use super::request::{cut, join_neighbours};
 use super::room::{Measure, guess_sent_messages};
 use super::steps::{RoundEnd, Step, steps_of};
+use super::tools::SKILL_TOOL;
 use crate::reasoning;
 use crate::store::Message;
 

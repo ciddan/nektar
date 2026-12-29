@@ -2,6 +2,7 @@
   // Settings' "RunPod": the account Nektar rents GPUs from to train LoRAs. Its key goes to the
   // server and is never shown again.
   import { loraPlaces } from './api'
+  import LimitField from './LimitField.svelte'
   import LoraFolder from './LoraFolder.svelte'
   import { runpod, runpodReady, runpodText, saveRunPod } from './runpod.svelte'
   import { dollars, STOCK } from './runpod-rental'
@@ -223,6 +224,14 @@
       />
       <span>Let a chat's model ask to train LoRAs</span>
     </label>
+    {#if settings.in_chats}
+      <LimitField
+        id="training-rounds"
+        limit="trainingRounds"
+        label="Rounds to ask for trainings in"
+        hint={({ most }) => `how many more an answer that may train has, up to ${most}`}
+      />
+    {/if}
     <label class="row">
       <Switch
         on={settings.checkpoint_notes}

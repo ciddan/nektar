@@ -63,6 +63,9 @@ With RunPod set up and [running code](sandbox.md) on, the model has these tools:
 - `stop_training` stops one, or ends the pod. What was made by then is fetched first.
 - `save_lora`, with ComfyUI set, puts a checkpoint into it: see [Into ComfyUI](#into-comfyui).
 
+They give an answer 4 more rounds of calls: Settings → RunPod's "Rounds to ask for trainings in" sets
+how many.
+
 **Only you spend money.** What the model asks for waits on a card under its reply, with the pictures
 and steps of each, what was changed in the configs, and the hourly price. You choose the GPU and the
 most the pod may cost, and see how long it can run for that. Once a training has run on a GPU, the

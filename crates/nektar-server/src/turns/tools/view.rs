@@ -14,13 +14,14 @@ use image::{ImageFormat, ImageReader};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::Call;
 use super::code::{self, Coding};
 use super::outcome::{Failure, Outcome, failed};
+use super::shared::{Calling, Shared};
+use super::{Call, RUN_TOOL};
 use crate::App;
 use crate::preview::{self, PREVIEW_SIDE};
 use crate::turns::reply::Reply;
-use crate::turns::request::{RUN_TOOL, UsedSkill, size_text};
+use crate::turns::request::{UsedSkill, size_text};
 use crate::turns::steps::{FoundPicture, State, Step, ViewStep};
 
 /// The tool the model looks at a picture in the sandbox with.
@@ -168,18 +169,24 @@ fn asked(call: &Call) -> ViewStep {
 }
 
 /// Reads the picture a call names, with a step in the reply for it: one in the sandbox, when the
-/// answer runs code (`coding`), or one of the pictures image searches `found` in the chat, by
-/// its id. Answers what the model is told, and the picture to show it after the round, when
-/// there is one. `views` is how many it has looked at in the answer, of the `most` Settings
-/// allows.
-pub(super) async fn view_image(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    (coding, loaded): (Option<&mut Coding>, &[UsedSkill]),
-    found: &[FoundPicture],
-    (views, most): (&mut usize, usize),
-) -> (Outcome, Option<Viewed>) {
+/// answer runs code, or one of the pictures image searches `found` in the chat, by
+/// its id. Answers what the model is told; the picture is shown to it after the round, when
+/// there is one. It may look at `most` in the answer, as Settings says.
+pub(super) async fn view_image(at: Calling<'_>, found: &[FoundPicture], most: usize) -> Outcome {
+    let Calling {
+        app,
+        call,
+        reply,
+        shared:
+            Shared {
+                coding,
+                loaded,
+                views,
+                showing,
+                ..
+            },
+        ..
+    } = at;
     let mut step = asked(call);
     let at = reply.add_step(Step::View(step.clone()));
     let looked = match (&step.picture, coding) {
@@ -205,7 +212,7 @@ pub(super) async fn view_image(
             "Give the id of a picture an image search found, such as picture: \"a1b2c3d4\".".into(),
         ),
     };
-    let (answer, viewed) = match looked {
+    let answer = match looked {
         Ok((name, picture, kept)) => {
             *views += 1;
             if step.picture.is_none() {
@@ -224,17 +231,17 @@ pub(super) async fn view_image(
                  {most} views left in this answer.",
                 most.saturating_sub(*views),
             );
-            let viewed = Viewed {
+            showing.viewed.push(Viewed {
                 label,
                 url: picture.url,
-            };
-            (answer.into(), Some(viewed))
+            });
+            answer.into()
         }
-        Err(why) => (failed(&mut step, why), None),
+        Err(why) => failed(&mut step, why),
     };
     reply.set_step(at, Step::View(step.clone()));
     reply.save().await;
-    (answer, viewed)
+    answer
 }
 
 /// The picture of `found` the model names: by its id, or by more of its thumbnail's hash.

@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 
 use super::progress::note_on;
 use super::request::{
-    CLONE_TOOL, DOWNLOAD_TOOL, IMAGE_TOOL, INSTALL_TOOL, InPaths, MAP_TOOL, QUEUED, RUN_TOOL,
-    SKILL_FILE_TOOL, Sizes, count_pictures, cut, field_text, list, made_pictures, picture_label,
+    InPaths, QUEUED, Sizes, count_pictures, cut, field_text, list, made_pictures, picture_label,
     size_text,
 };
 use super::steps::{
@@ -25,7 +24,8 @@ use super::steps::{
     MapStep, ReadStep, RoundEnd, RunStep, State, Step, WebKind, WebStep, steps_of,
 };
 use super::tools::{
-    FIND_TOOL, PROPOSE_TOOL, READ_TOOL, VIEW_TOOL, earlier_memory, earlier_proposal,
+    CLONE_TOOL, DOWNLOAD_TOOL, FIND_TOOL, IMAGE_TOOL, INSTALL_TOOL, MAP_TOOL, PROPOSE_TOOL,
+    READ_TOOL, RUN_TOOL, SKILL_FILE_TOOL, VIEW_TOOL, earlier_memory, earlier_proposal,
     earlier_training, earlier_view, found_then, place_line,
 };
 use crate::store::Message;

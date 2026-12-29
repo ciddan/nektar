@@ -16,12 +16,14 @@ use crate::comfy::Made;
 use crate::store::{FileKind, Training, TrainingFile, TrainingState};
 use crate::training::files::{TrainingFiles, prompt_number, run_folder, whats_there};
 use crate::turns::reply::Reply;
+use crate::turns::request::Picture;
 use crate::turns::steps::{SamplesGot, Step, TrainingAction, TrainingStep};
-use crate::turns::tools::code::{self, Coding};
+use crate::turns::tools::code::{self};
+use crate::turns::tools::family::no_tool;
 use crate::turns::tools::image::keep_pictures;
 use crate::turns::tools::outcome::{Outcome, failed};
-use crate::turns::tools::view::Viewed;
-use crate::turns::tools::{Call, view};
+use crate::turns::tools::shared::Calling;
+use crate::turns::tools::view;
 
 pub const SAMPLES_TOOL: &str = "training_samples";
 
@@ -51,29 +53,27 @@ pub(super) fn tool() -> Value {
     })
 }
 
-/// The samples a call names, with a step in the reply for it. Answers what the model is told, the
-/// pictures' hashes, and those for a model that `sees` to look at: as many as Settings lets it view
-/// in one answer (`views`, of the `most`).
-pub(in crate::turns::tools) async fn training_samples(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    coding: &mut Coding,
-    (sees, views): (bool, &mut usize),
-) -> (Outcome, Vec<String>, Vec<Viewed>) {
+/// Gets the samples a call names, with a step in the reply for it. Answers what the model is told.
+/// The pictures are in the reply, in the sandbox, there for a workflow to be handed, and, as many
+/// as Settings lets a model look at in one answer, shown to one that reads pictures.
+pub(super) async fn training_samples(at: Calling<'_>) -> Outcome {
+    let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
+    let Some(coding) = &mut shared.coding else {
+        return no_tool(&call.name);
+    };
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let mut step = TrainingStep::new(TrainingAction::Samples, super::named(&args, "name"));
     let answered = match get(app, &args, reply, &mut step).await {
         Ok(got) => {
             let most = coding.sandboxed.limits.views;
             let mut answer = got.answer;
-            let mut viewed = Vec::new();
-            if sees {
-                let left = most.saturating_sub(*views);
+            if shared.sees {
+                let mut viewed = Vec::new();
+                let left = most.saturating_sub(shared.views);
                 for (label, bytes) in got.pictures.into_iter().take(left) {
                     viewed.extend(view::shown(label, bytes).await);
                 }
-                *views += viewed.len();
+                shared.views += viewed.len();
                 let seen = match viewed.len() {
                     0 => "You can't view more pictures in this answer.".to_owned(),
                     n if n == got.hashes.len() => "You see them in the next message.".to_owned(),
@@ -83,15 +83,19 @@ pub(in crate::turns::tools) async fn training_samples(
                     ),
                 };
                 let _ = write!(answer, "\n{seen}");
+                shared.showing.samples.extend(viewed);
             } else {
                 answer.push_str("\nYou can't see pictures: don't describe them.");
             }
             if let Some(given) = code::give_pictures(app, reply, coding, &got.hashes) {
                 let _ = write!(answer, "\n{given}");
             }
-            (answer.into(), got.hashes, viewed)
+            for hash in got.hashes {
+                shared.add_picture(Picture { hash, name: None });
+            }
+            answer.into()
         }
-        Err(why) => (failed(&mut step, why), Vec::new(), Vec::new()),
+        Err(why) => failed(&mut step, why),
     };
     reply.add_step(Step::Training(step.clone()));
     reply.save().await;

@@ -7,16 +7,16 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::Call;
+use super::family::no_tool;
 use super::outcome::{Outcome, failed};
+use super::shared::Calling;
+use super::{CLONE_TOOL, DOWNLOAD_TOOL, INSTALL_TOOL};
 use crate::App;
 use crate::fetch;
 use crate::page_limits::{CodeLimits, DownloadLimits};
 use crate::sandbox::{self, GivenDocument, Language, TurnFolder};
 use crate::turns::reply::Reply;
-use crate::turns::request::{
-    CLONE_TOOL, DOWNLOAD_TOOL, INSTALL_TOOL, Picture, UsedSkill, cut, loadable_picture, size_text,
-};
+use crate::turns::request::{Picture, UsedSkill, cut, loadable_picture, size_text};
 use crate::turns::steps::{RunStep, State, Step};
 
 impl CodeLimits {
@@ -89,6 +89,22 @@ pub(super) struct Coding {
 }
 
 impl Coding {
+    /// That of an answer, before it has done anything there.
+    pub(super) fn new(sandboxed: Sandboxed) -> Self {
+        Self {
+            sandboxed,
+            folder: None,
+            runs: 0,
+            clones: 0,
+            repos_given: false,
+            installs: 0,
+            packages_given: false,
+            downloads: 0,
+            failed_downloads: 0,
+            documents: Vec::new(),
+        }
+    }
+
     /// A file that came in the turn, `name` as the reply has it (a picture made, a file
     /// downloaded), given to the code that runs after it beside the conversation's files.
     /// Answers its name in `/work/in`.
@@ -134,16 +150,15 @@ pub(super) fn give_pictures(
 
 /// Runs the code a call gives in the sandbox, with a step in the reply for it; the files it writes
 /// are kept in the store and named on the reply (`files`). Answers what the model is given.
-pub(super) async fn run_code(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    coding: &mut Coding,
-    loaded: &[UsedSkill],
+pub(super) async fn run_code(at: Calling<'_>) -> Outcome {
+    let (app, call, reply, shared) = (at.app, at.call, at.reply, at.shared);
+    let Some(coding) = &mut shared.coding else {
+        return no_tool(&call.name);
+    };
+    let loaded = &shared.loaded;
     // the pictures a workflow may be handed, where the conversation runs workflows: the
     // pictures the code writes join them
-    pictures: Option<&mut Vec<Picture>>,
-) -> Outcome {
+    let pictures = shared.comfy.as_ref().map(|_| &mut shared.in_chat);
     let limits = coding.sandboxed.limits;
     if coding.runs >= limits.runs {
         let told = "Run limit reached for this answer: answer now with what you have.";
@@ -549,7 +564,8 @@ mod tests {
         CodeLimits, Written, no_network, reached_for_network, reply_name, run_answer, slot_pictures,
     };
     use crate::sandbox::{OutFile, Run};
-    use crate::turns::request::{Picture, cut, run_tool};
+    use crate::turns::request::{Picture, cut};
+    use crate::turns::tools::coding::run_tool;
     use serde_json::json;
 
     #[test]

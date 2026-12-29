@@ -13,10 +13,9 @@ use serde_json::{Value, json};
 use super::finish::Finish;
 use super::progress::{from_note, note_on};
 use super::replay::{Telling, replayed_as, round_ends};
-use super::request::{
-    InPaths, RUN_TOOL, Sizes, UsedSkill, field_text, list, skill_exchange, tell_files,
-};
+use super::request::{InPaths, Sizes, UsedSkill, field_text, list, skill_exchange, tell_files};
 use super::steps::{RoundEnd, State, Step, steps_of};
+use super::tools::RUN_TOOL;
 use crate::store::Message;
 
 /// Sent after a text that was cut off, to have it go on.

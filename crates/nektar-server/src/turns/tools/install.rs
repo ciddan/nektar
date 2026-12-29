@@ -5,11 +5,13 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::code::{self, Coding};
+use super::family::no_tool;
 use super::outcome::{CanFail, Outcome, failed};
-use super::{Call, Offered};
+use super::shared::Calling;
+use super::{CLONE_TOOL, DOWNLOAD_TOOL, Offered};
 use crate::App;
 use crate::fetch::{blocked_lines, blocked_note};
 use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
@@ -17,7 +19,7 @@ use crate::packages::{Installed, language_name, set_of};
 use crate::repos;
 use crate::sandbox::TurnFolder;
 use crate::turns::reply::Reply;
-use crate::turns::request::{CLONE_TOOL, DOWNLOAD_TOOL, UsedSkill, size_text};
+use crate::turns::request::{UsedSkill, size_text};
 use crate::turns::steps::{InstallStep, State, Step};
 
 /// The most of what a failed installer printed that the model is given, in characters: its
@@ -34,17 +36,51 @@ const MANIFESTS: [&str; 5] = [
     "requirements.txt",
 ];
 
+pub const INSTALL_TOOL: &str = "install_packages";
+
+/// The tool that installs packages for the code, each language's at most `most` bytes.
+pub fn install_tool(most: u64) -> Value {
+    let description = format!(
+        "Install packages for the code you run: npm's for node and bun, JSR's and npm's for \
+         deno, PyPI's for python. The server installs them outside the sandbox, from the public \
+         registries alone, without running any package's install scripts, and Python's from \
+         wheels alone; your runs in this conversation, now and in later answers, find them \
+         read-only. Give manifest, the path of a project's package.json, deno.json, \
+         pyproject.toml, uv.lock or requirements.txt in /work/in, /work/scratch or /work/out: \
+         its lockfile and \
+         workspace come with it, and a dependency that isn't on the registry by a version (git, \
+         a URL, a path) is left out. Or, for a script, give packages and their language: node \
+         takes name or name@range, deno jsr:@scope/name@range or npm:name@range, python \
+         requirements such as pandas>=2. Installing a language's packages again replaces them. \
+         At most {} of packages a language.",
+        crate::fetch::limit_text(most)
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": INSTALL_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "manifest": {"type": "string", "description": "the project's manifest, as /work/in/repos/<name>/package.json"},
+                    "packages": {"type": "array", "items": {"type": "string"}, "description": "packages for a script, without a manifest"},
+                    "language": {"type": "string", "enum": ["node", "deno", "python"], "description": "whose packages they are, with packages"},
+                },
+            },
+        },
+    })
+}
+
 /// Installs the packages a call asks for, with a step in the reply for it. Answers what the
 /// model is given: what was installed and where the code finds it, what the filter left out,
 /// or why nothing was installed.
-pub(super) async fn install_packages(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    coding: &mut Coding,
-    loaded: &[UsedSkill],
-    offered: Offered,
-) -> Outcome {
+pub(super) async fn install_packages(at: Calling<'_>) -> Outcome {
+    let (app, call, reply, offered, shared) = (at.app, at.call, at.reply, at.offered, at.shared);
+    let Some(coding) = &mut shared.coding else {
+        return no_tool(&call.name);
+    };
+    let loaded = &shared.loaded;
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let Asked {
         manifest,

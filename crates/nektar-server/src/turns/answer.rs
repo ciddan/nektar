@@ -47,6 +47,7 @@ impl From<Broken> for Stopped {
 
 /// What ends a turn's work before it is done: the user stopping the turn, or, for the work that
 /// gives way to that ([`Stop::or_steered`]), sending a message now to steer it.
+#[derive(Clone)]
 pub(super) struct Stop {
     signal: watch::Receiver<Signal>,
     steered: bool,

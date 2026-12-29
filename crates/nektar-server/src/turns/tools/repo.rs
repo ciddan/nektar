@@ -3,29 +3,60 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::code::Coding;
+use super::family::no_tool;
 use super::outcome::{Outcome, failed};
-use super::{Call, Offered};
+use super::shared::Calling;
+use super::{DOWNLOAD_TOOL, Offered};
 use crate::App;
 use crate::repos::{self, At, CloneError, Cloned, RepoPage, Source};
 use crate::sandbox::REPOS_FOLDER;
-use crate::turns::reply::Reply;
-use crate::turns::request::{DOWNLOAD_TOOL, size_text};
+use crate::turns::request::size_text;
 use crate::turns::steps::{CloneStep, State, Step};
+
+pub const CLONE_TOOL: &str = "clone_repo";
+
+/// The tool that clones a git repository for the code, at most `most_mb` large, from GitHub,
+/// GitLab or the user's `own_hosts`.
+pub fn clone_tool(most_mb: u64, own_hosts: &[String]) -> Value {
+    let mut hosts: Vec<&str> = crate::repos::HOSTS.to_vec();
+    hosts.extend(own_hosts.iter().map(String::as_str));
+    let last = hosts.pop().unwrap_or_default();
+    let description = format!(
+        "Clone a public git repository for the code you run: the server fetches its last commit, \
+         without history, submodules or LFS files, and your runs in this conversation, now and \
+         in later answers, find it read-only in /work/in/repos/<name>. Copy it to /tmp to change \
+         or build it. Only https URLs on {} and {last}, at most {most_mb} MB. Cloning the same \
+         URL again fetches it afresh.",
+        hosts.join(", ")
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": CLONE_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "the repository's https URL, as https://github.com/owner/repo"},
+                    "ref": {"type": "string", "description": "a branch or tag to clone; its default branch when left out"},
+                },
+                "required": ["url"],
+            },
+        },
+    })
+}
 
 /// Clones the repository a call names, with a step in the reply for it. Answers what the model
 /// is given: where the code finds it, and what is in it. A file's or folder's page in a
 /// repository is cloned at the branch its address names, and the answer says where the file
 /// is. A refusal names the tool that can do instead, among those `offered`.
-pub(super) async fn clone_repo(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    coding: &mut Coding,
-    offered: Offered,
-) -> Outcome {
+pub(super) async fn clone_repo(at: Calling<'_>) -> Outcome {
+    let (app, call, reply, offered, shared) = (at.app, at.call, at.reply, at.offered, at.shared);
+    let Some(coding) = &mut shared.coding else {
+        return no_tool(&call.name);
+    };
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();
     let own_hosts = &coding.sandboxed.git_hosts;

@@ -10,12 +10,12 @@ use futures_util::StreamExt;
 use serde_json::{Map, Value};
 use tokio::time::{Instant, timeout_at};
 
+use super::DOWNLOAD_TOOL;
 use super::pictures::keep_picture;
 use super::view::VIEW_TOOL;
 use super::web::Asked;
 use crate::App;
 use crate::page_limits::{CodeLimits, WebLimits};
-use crate::turns::request::DOWNLOAD_TOOL;
 use crate::turns::steps::{FoundPicture, ImageSearchStep};
 use crate::web::{PictureSearch, SafeSearch, WebError};
 

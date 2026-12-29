@@ -14,14 +14,16 @@ use tracing::{Instrument as _, Span};
 use super::download::{file_type, name_from};
 use super::image_search::{ImageSearching, Next, search_images};
 use super::outcome::{CanFail, Outcome, failed};
-use super::{Call, Offered};
+use super::searching::Searching;
+use super::shared::Calling;
+use super::{Call, DOWNLOAD_TOOL, Offered};
 use crate::App;
 use crate::page_limits::WebLimits;
 use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::reply::Reply;
-use crate::turns::request::{DOWNLOAD_TOOL, size_text};
+use crate::turns::request::size_text;
 use crate::turns::steps::{ImageSearchStep, PageLink, State, Step, WebKind, WebStep};
-use crate::web::{Page, Read, ReadLimits, SearchEngines, WebError};
+use crate::web::{Page, Read, ReadLimits, WebError};
 
 /// How many pages are fetched at once.
 pub(crate) const PAGES_AT_ONCE: usize = 4;
@@ -84,19 +86,21 @@ impl<'a> Asked<'a> {
 }
 
 /// Runs a web search, with a step in the reply for it, and the results cited by number among the
-/// reply's sources; answers what the model is given.
+/// reply's sources; answers what the model is given: with the rounds of searches and pages
+/// `left` after this one, and what it may do with the pictures it finds (`next`).
 pub(super) async fn web_tool(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    offered: Offered,
-    // the rounds of searches and pages left after this one, and Settings' limits
-    (left, limits): (usize, WebLimits),
-    // Settings' image search, and what the model may do with what it finds
-    images: (ImageSearching, Next),
-    // the search engines the model may name
-    engines: &SearchEngines,
+    at: Calling<'_>,
+    searching: &Searching,
+    left: usize,
+    next: Next,
 ) -> Outcome {
+    let (app, call, reply, offered) = (at.app, at.call, at.reply, at.offered);
+    let Searching {
+        limits,
+        pictures: searching,
+        engines,
+        ..
+    } = searching;
     let args: Value = serde_json::from_str(if call.args.is_empty() {
         "{}"
     } else {
@@ -110,7 +114,7 @@ pub(super) async fn web_tool(
             .engine
             .is_some_and(|name| engines.finds_pictures_alone(name));
     if pictures {
-        let answer = image_search(app, asked, reply, offered, images).await;
+        let answer = image_search(app, asked, reply, offered, *searching, next).await;
         return answer.and(&rounds_left(left, limits.rounds));
     }
     let mut step = WebStep {
@@ -165,7 +169,8 @@ async fn image_search(
     asked: Asked<'_>,
     reply: &mut Reply,
     offered: Offered,
-    (searching, next): (ImageSearching, Next),
+    searching: ImageSearching,
+    next: Next,
 ) -> Outcome {
     let mut step = ImageSearchStep {
         q: asked.q.to_owned(),
@@ -237,8 +242,9 @@ pub(in crate::turns) async fn open_pages(
     calls: &[(&Call, Span)],
     reply: &mut Reply,
     offered: Offered,
-    // the rounds of searches and pages left after this one, and Settings' limits
-    (left, limits): (usize, WebLimits),
+    // the rounds of searches and pages left after this one
+    left: usize,
+    limits: WebLimits,
     stop: &mut Stop,
 ) -> (Vec<Opened>, Option<Stopped>) {
     let began = Instant::now();

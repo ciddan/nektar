@@ -1,10 +1,11 @@
 <script lang="ts">
   // Settings' "Model": the chat's model and everything about how it runs and writes: the
   // temperature for models without their own, its longest reply, its own sampling, and for a
-  // llama.cpp model its run options (the Models view has them too), reasoning, and whether a long
-  // conversation is compacted.
+  // llama.cpp model its run options (the Models view has them too), reasoning, whether a long
+  // conversation is compacted, and how many rounds of tool calls an answer has at least.
   import { COMPACT_AT } from './context.svelte'
   import { chosen, engine, modelName } from './engine.svelte'
+  import LimitField from './LimitField.svelte'
   import LlamaRunOptions from './LlamaRunOptions.svelte'
   import { llama, loadLlama } from './llama-models.svelte'
   import ModelSampling from './ModelSampling.svelte'
@@ -105,6 +106,20 @@
       <button aria-pressed={!settings.autoCompact} onclick={() => (settings.autoCompact = false)}>Off</button>
       <button aria-pressed={settings.autoCompact} onclick={() => (settings.autoCompact = true)}>On</button>
     </div>
+  </div>
+  <div class="grid2">
+    <LimitField
+      id="least-rounds"
+      limit="leastRounds"
+      label="Fewest rounds of tool calls"
+      hint={({ least, most }) => `an answer, ${least} to ${most}; its tools may give it more`}
+    />
+    <LimitField
+      id="steer-rounds"
+      limit="steerRounds"
+      label="Rounds a message adds"
+      hint={({ most }) => `each time you steer an answer, up to ${most}`}
+    />
   </div>
   <div class="field">
     <span>System prompts</span>

@@ -10,16 +10,19 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 use url::Url;
 
+use super::Offered;
 use super::code::{Coding, Written, slot_pictures};
+use super::family::no_tool;
 use super::outcome::{Outcome, failed};
-use super::{Call, Offered};
+use super::shared::Calling;
 use crate::App;
+use crate::num::counted;
 use crate::page_limits::DownloadLimits;
 use crate::repos;
 use crate::sandbox::{mime_for, safe_name, unique_name};
 use crate::store::plain_mime;
 use crate::turns::reply::Reply;
-use crate::turns::request::{Picture, size_text};
+use crate::turns::request::size_text;
 use crate::turns::steps::{DownloadStep, State, Step};
 use crate::web::{Downloaded, WebError};
 
@@ -33,21 +36,65 @@ impl DownloadLimits {
     }
 }
 
+pub const DOWNLOAD_TOOL: &str = "download_file";
+
+/// The tool that downloads a file for the code, within `limits`. It says where addresses come
+/// from, naming search and open when they're `offered`.
+pub fn download_tool(limits: DownloadLimits, offered: Offered) -> Value {
+    let (pages, found) = if offered.web {
+        (
+            "not web pages to read: use open for those",
+            "a search's results, the links open gives from a page, the user, or an address you are \
+             sure of",
+        )
+    } else {
+        (
+            "not web pages to read",
+            "the user, or an address you are sure of",
+        )
+    };
+    let description = format!(
+        "Download a file from a public http or https URL for the code you run: the server \
+         fetches it, and your runs in this conversation, now and in later answers, find it \
+         read-only in /work/in. The user can download it too. It's for data your code reads (a \
+         CSV or GeoJSON file, a picture, a PDF, an archive), {pages}. Take the address from \
+         {found}: don't guess a file's path on a site. At most {} a file and {} a download, {} \
+         in one answer. Fetch what you need in one file, rather than many tiles or pages from \
+         one site: many sites, such as OpenStreetMap's tile servers, don't allow that.",
+        crate::fetch::limit_text(limits.bytes()),
+        crate::sandbox::spoken(limits.duration()),
+        counted(limits.count, "download"),
+    );
+    json!({
+        "type": "function",
+        "function": {
+            "name": DOWNLOAD_TOOL,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "the file's http or https URL"},
+                    "name": {"type": "string", "description": "the file's name in /work/in, with its extension; by default the one the server gives, else the URL's"},
+                },
+                "required": ["url"],
+            },
+        },
+    })
+}
+
 /// Downloads the file a call names, with a step in the reply for it, and gives it to the code
 /// that runs after it. Answers what the model is given: where the code finds it, its type and
 /// size, and what's left of the answer's downloads. A file's page on GitHub or GitLab is
 /// fetched from the file's own address. A refusal names what can do instead, among the tools
 /// `offered`.
-pub(super) async fn download_file(
-    app: &Arc<App>,
-    call: &Call,
-    reply: &mut Reply,
-    coding: &mut Coding,
+pub(super) async fn download_file(at: Calling<'_>) -> Outcome {
+    let (app, call, reply, offered, shared) = (at.app, at.call, at.reply, at.offered, at.shared);
+    let Some(coding) = &mut shared.coding else {
+        return no_tool(&call.name);
+    };
     // the pictures a workflow may be handed, where the conversation runs workflows: a picture
     // downloaded joins them
-    pictures: Option<&mut Vec<Picture>>,
-    offered: Offered,
-) -> Outcome {
+    let pictures = shared.comfy.as_ref().map(|_| &mut shared.in_chat);
     let limits = coding.sandboxed.downloads;
     let args: Value = serde_json::from_str(&call.args).unwrap_or(Value::Null);
     let url = args["url"].as_str().unwrap_or_default().trim();

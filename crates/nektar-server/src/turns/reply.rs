@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use super::steps::{RoundEnd, Step};
+use super::steps::{RoundEnd, State, Step};
 use super::{Phase, Turn, TurnEvent};
 use crate::App;
 use crate::store::Message;
@@ -166,6 +166,24 @@ impl Reply {
         let mut steps = self.field("steps");
         steps[at] = json!(step);
         self.set("steps", json!(steps));
+    }
+
+    /// Marks the step a call was at, one of `its` kind, as stopped, when the user stopped the turn
+    /// or steered it at once: it is saved as such rather than as still going.
+    pub(super) fn stop_step(&mut self, its: fn(&Step) -> bool) {
+        let mut steps = self.field("steps");
+        let stopped = steps.iter_mut().rev().any(|kept| {
+            Step::change(kept, |step| {
+                let going = step.state() == State::Run && its(step);
+                if going {
+                    step.set_state(State::Stopped);
+                }
+                going
+            })
+        });
+        if stopped {
+            self.set("steps", json!(steps));
+        }
     }
 
     /// A round of tool calls is over: where it ended is kept on the reply (`rounds`), so that
