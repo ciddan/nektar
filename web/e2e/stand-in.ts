@@ -3,6 +3,8 @@
 import { spawn } from 'node:child_process'
 
 const READY_WITHIN_MS = 10_000
+/** one asked to stop that is still there after this is killed */
+const GONE_WITHIN_MS = 5_000
 
 export interface Running {
   url: string
@@ -35,7 +37,11 @@ export async function startStandIn(
     new Promise<void>((done) => {
       const gone = child.exitCode !== null || child.signalCode !== null
       if (gone || child.pid === undefined) return done()
-      child.once('exit', () => done())
+      const timer = setTimeout(() => child.kill('SIGKILL'), GONE_WITHIN_MS)
+      child.once('exit', () => {
+        clearTimeout(timer)
+        done()
+      })
       child.kill()
     })
   try {

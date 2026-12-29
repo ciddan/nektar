@@ -72,32 +72,32 @@ export const test = base.extend<Fixtures>({
     }
     // A private session bus gives this test its own app instance even when tests run in parallel.
     const bus = await startBus()
-    const env: NodeJS.ProcessEnv = {
-      // (no Podman, so no sandbox)
-      ...safeEnvironment({ flmUrl: flm.url }),
-      DBUS_SESSION_BUS_ADDRESS: bus.address,
-      TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
-      NEKTAR_BACKEND: appStartsFlm ? `http://127.0.0.1:${await freePort()}` : flm.url,
-      NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
-      FLM_CONFIG_PATH: modelList,
-      FLM_MODEL_PATH: dir,
-      XDG_CONFIG_HOME: folder('config'),
-      // a debug build would otherwise keep its data in the checkout's .dev-data
-      NEKTAR_DATA: folder('data/nektar'),
-      XDG_DATA_HOME: folder('data'),
-      XDG_CACHE_HOME: folder('cache'),
-      XDG_STATE_HOME: folder('state'),
-      TMPDIR: folder('tmp'),
-    }
-    if (elsewhere) env.NEKTAR_SERVER = elsewhere.url
-    // the app starts llama-server: the stand-in, never one the developer has installed
-    const fakeLlama = join(REPO, 'target', 'debug', 'fake-llama-server')
-    writeFileSync(
-      join(folder('config/nektar'), 'config.toml'),
-      `[llama_server]\ncommand = "${fakeLlama}"\nextra_args = "--load-time 0.3"\n`,
-    )
-
     try {
+      const env: NodeJS.ProcessEnv = {
+        // (no Podman, so no sandbox)
+        ...safeEnvironment({ flmUrl: flm.url }),
+        DBUS_SESSION_BUS_ADDRESS: bus.address,
+        TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
+        NEKTAR_BACKEND: appStartsFlm ? `http://127.0.0.1:${await freePort()}` : flm.url,
+        NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
+        FLM_CONFIG_PATH: modelList,
+        FLM_MODEL_PATH: dir,
+        XDG_CONFIG_HOME: folder('config'),
+        // a debug build would otherwise keep its data in the checkout's .dev-data
+        NEKTAR_DATA: folder('data/nektar'),
+        XDG_DATA_HOME: folder('data'),
+        XDG_CACHE_HOME: folder('cache'),
+        XDG_STATE_HOME: folder('state'),
+        TMPDIR: folder('tmp'),
+      }
+      if (elsewhere) env.NEKTAR_SERVER = elsewhere.url
+      // the app starts llama-server: the stand-in, never one the developer has installed
+      const fakeLlama = join(REPO, 'target', 'debug', 'fake-llama-server')
+      writeFileSync(
+        join(folder('config/nektar'), 'config.toml'),
+        `[llama_server]\ncommand = "${fakeLlama}"\nextra_args = "--load-time 0.3"\n`,
+      )
+
       const driver = await startDriver(env)
       const open = async () => {
         const session = await Session.start(driver.url, {
@@ -149,8 +149,11 @@ async function startBus() {
   let errors = ''
   child.stdout.on('data', (piece) => (output += piece))
   child.stderr.on('data', (piece) => (errors += piece))
+  let broken = ''
+  child.once('error', (error) => (broken = error.message))
   try {
     await until(async () => {
+      if (broken) throw new Error(`dbus-daemon couldn't be started: ${broken}`)
       if (child.exitCode !== null) throw new Error(`D-Bus exited: ${errors}`)
       return output.includes('\n')
     }, 'The test D-Bus session did not start')

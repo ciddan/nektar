@@ -440,7 +440,7 @@ fn runpod_every(ms: Option<String>) -> Result<Duration, String> {
     if ms.is_none() {
         return Ok(runpod::EVERY);
     }
-    let refusal = "NEKTAR_RUNPOD_EVERY_MS is not a number of milliseconds";
+    let refusal = "NEKTAR_RUNPOD_EVERY_MS is not a whole number of milliseconds, 1 or more";
     parsed(ms, NonZeroU64::MIN, refusal).map(|ms| Duration::from_millis(ms.get()))
 }
 
@@ -895,8 +895,15 @@ mod tests {
         let every = |value: &str| runpod_every(Some(value.to_owned()));
         assert_eq!(runpod_every(None), Ok(runpod::EVERY));
         assert_eq!(every(" 250 "), Ok(Duration::from_millis(250)));
-        assert!(every("0").unwrap_err().contains("NEKTAR_RUNPOD_EVERY_MS"));
-        assert!(every("soon").is_err());
+        for refused in ["0", "soon", "-5", "2.5"] {
+            assert_eq!(
+                every(refused),
+                Err(format!(
+                    "NEKTAR_RUNPOD_EVERY_MS is not a whole number of milliseconds, 1 or more: \
+                     {refused:?}"
+                ))
+            );
+        }
     }
 
     #[test]

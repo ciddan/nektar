@@ -379,9 +379,9 @@ test('Settings open the window on a server elsewhere, once it answers', async ({
   app,
   flm,
 }, testInfo) => {
-  const elsewhere = await startBackend(flm.url, testInfo.outputPath('elsewhere'))
   const settingsFile = join(app.env.XDG_CONFIG_HOME!, 'io.github.ciddan.nektar', 'app.json')
   const firstApp = appProcess(app)
+  const elsewhere = await startBackend(flm.url, testInfo.outputPath('elsewhere'))
   try {
     await app.session.goto(`${app.url}/#settings/general`)
     await expect

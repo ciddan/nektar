@@ -1,5 +1,8 @@
 // The environment every server under test is started in, nektar-server's own and the desktop app's:
-// nothing of the developer's reaches it, and it reaches nothing outside this machine.
+// the developer's own Nektar settings and Hugging Face token don't reach it, and each service named
+// below has a stand-in, or nothing, in its place. The others are the real ones, and only a test that
+// asks for them would reach them: the map's (Nominatim, Photon and Wikipedia), a repository to
+// clone, a file to download, a web page to read.
 
 /** Where nothing answers: port 9 is discard's, which nobody runs. */
 const NOWHERE = '127.0.0.1:9'
