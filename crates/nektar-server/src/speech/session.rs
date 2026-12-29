@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::text::Cutter;
-use super::{Pace, Voice, make};
+use super::{Pace, Text, Voice, make};
 use crate::App;
 use crate::serve_settings::{KokoroSettings, SPEEDS, check_voice};
 
@@ -100,45 +100,28 @@ pub fn begin(
         rand::random::<u64>(),
         rand::random::<u64>()
     );
-    let (text, pieces) = mpsc::unbounded_channel();
-    // a piece waiting while the last goes out: the pace is make's to keep
-    let (out, audio) = mpsc::channel(1);
-    let pace = Arc::new(Pace::default());
-    let stop = Arc::new(AtomicBool::new(false));
     let span = session_span(&voice);
+    let (making, spoken) = Text::new(voice, &app.kokoro_serve.settings());
     app.speech.sessions.waiting.lock().insert(
         id.clone(),
         Waiting {
-            audio,
-            pace: pace.clone(),
+            audio: spoken.audio,
+            pace: spoken.pace,
             owner,
         },
     );
-    let ahead = Duration::from_secs(u64::from(app.kokoro_serve.settings().ahead_seconds));
-    let making = app.clone();
-    let stopped = stop.clone();
+    let maker = app.clone();
     tokio::spawn(async move {
-        let url = match making.kokoro_serve.ready().await {
+        let url = match maker.kokoro_serve.ready().await {
             Ok(url) => url,
             Err(why) => {
                 span.record("nektar.outcome", "failed");
                 crate::telemetry::fail(&span, "kokoro");
-                let _ = out.send(Err(why)).await;
+                making.fail(why).await;
                 return;
             }
         };
-        let made = make(
-            &making.speech,
-            url,
-            pieces,
-            voice,
-            ahead,
-            out,
-            &pace,
-            &stopped,
-            span.clone(),
-        )
-        .await;
+        let made = make(&maker.speech, url, making, span.clone()).await;
         span.record("nektar.sentences", made.pieces);
         span.record("nektar.characters", made.characters);
         span.record("nektar.audio_s", made.audio.as_secs_f64());
@@ -158,8 +141,8 @@ pub fn begin(
         cutter: Cutter::new(),
         events: Vec::new(),
         thinking: false,
-        text: Some(text),
-        stop,
+        text: Some(spoken.text),
+        stop: spoken.stop,
     };
     Ok((id, feed))
 }

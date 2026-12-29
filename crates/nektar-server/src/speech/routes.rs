@@ -4,8 +4,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 use axum::Extension;
 use axum::body::{Body, Bytes};
@@ -18,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::text::Cutter;
-use super::{Pace, SAMPLE_RATE, Voice, make, wav_head};
+use super::{Pace, SAMPLE_RATE, Text, Voice, make, wav_head};
 use crate::App;
 use crate::config_only;
 use crate::guards::CallerApp;
@@ -115,41 +113,21 @@ pub async fn speak(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Ok(url) => url,
         Err(why) => return error(StatusCode::SERVICE_UNAVAILABLE, why),
     };
-    let (text, cut) = mpsc::unbounded_channel();
+    let (text, spoken) = Text::new(asked.voice, &settings);
     for piece in pieces {
-        let _ = text.send(piece);
+        let _ = spoken.text.send(piece);
     }
-    drop(text);
-    // a piece waiting while the last goes out: the pace is make's to keep
-    let (out, mut made) = mpsc::channel(1);
-    let ahead = Duration::from_secs(u64::from(settings.ahead_seconds));
-    let pace = Arc::new(Pace::default());
-    let making = app.clone();
-    let voice = asked.voice.clone();
+    drop(spoken.text);
+    let (mut audio, pace) = (spoken.audio, spoken.pace);
     let parent = tracing::Span::current();
-    let paced = pace.clone();
-    tokio::spawn(async move {
-        let never = AtomicBool::new(false);
-        make(
-            &making.speech,
-            url,
-            cut,
-            voice,
-            ahead,
-            out,
-            &paced,
-            &never,
-            parent,
-        )
-        .await;
-    });
-    let first = match made.recv().await {
+    tokio::spawn(async move { make(&app.speech, url, text, parent).await });
+    let first = match audio.recv().await {
         Some(Ok(audio)) => audio,
         Some(Err(why)) => return error(StatusCode::BAD_GATEWAY, why),
         None => return error(StatusCode::BAD_GATEWAY, "Kokoro made no audio."),
     };
     pace.start();
-    audio_response(asked.format, Some(first), made, pace)
+    audio_response(asked.format, Some(first), audio, pace)
 }
 
 /// `GET /v1/audio/speech/{id}`: a spoken chat reply's audio, as it's made; `?response_format=wav`

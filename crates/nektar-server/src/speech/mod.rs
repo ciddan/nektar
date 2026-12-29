@@ -21,8 +21,8 @@ mod routes;
 mod session;
 pub mod text;
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -37,6 +37,7 @@ pub use routes::{ListedVoice, Voices};
 pub use routes::{listen, restart_serve, save_serve_settings, serve_status, speak, voices};
 pub use session::{Feed, Sessions, begin, read_speak};
 
+use crate::serve_settings::KokoroSettings;
 use crate::telemetry;
 
 /// Kokoro's sample rate, and the audio's.
@@ -220,23 +221,71 @@ pub struct Made {
     pub outcome: &'static str,
 }
 
-/// Makes the pieces from `pieces` into audio for `out`, in order, as they come: each once the
-/// audio made so far plays for less than `ahead` past what the listener has played (all of it
-/// before its first audio), and `out` has room for it; then once it's Kokoro's turn. Ends when
-/// the pieces end; when one fails, whose error goes out last; when the listener hangs up, with
-/// the piece being made; or when `stop` is set, before the next piece.
-#[allow(clippy::too_many_arguments)]
-pub async fn make(
-    speech: &Speech,
-    url: String,
-    mut pieces: mpsc::UnboundedReceiver<String>,
+/// A text to be made into audio: what [`make`] is given of it.
+pub struct Text {
+    pieces: mpsc::UnboundedReceiver<String>,
     voice: Voice,
+    /// how far ahead of its listener it is made
     ahead: Duration,
     out: mpsc::Sender<Result<Bytes, String>>,
-    pace: &Pace,
-    stop: &AtomicBool,
-    parent: tracing::Span,
-) -> Made {
+    pace: Arc<Pace>,
+    stop: Arc<AtomicBool>,
+}
+
+/// The other end of a [`Text`], for the one who writes it and the one who listens.
+pub struct Spoken {
+    /// the text's pieces, until it is dropped
+    pub text: mpsc::UnboundedSender<String>,
+    pub audio: mpsc::Receiver<Result<Bytes, String>>,
+    pub pace: Arc<Pace>,
+    /// set: nothing more of it is made
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Text {
+    /// A text not written yet, to be spoken in `voice`.
+    pub fn new(voice: Voice, settings: &KokoroSettings) -> (Self, Spoken) {
+        let (text, pieces) = mpsc::unbounded_channel();
+        // a piece waiting while the last goes out: the pace is make's to keep
+        let (out, audio) = mpsc::channel(1);
+        let (pace, stop) = (Arc::<Pace>::default(), Arc::<AtomicBool>::default());
+        let spoken = Spoken {
+            text,
+            audio,
+            pace: pace.clone(),
+            stop: stop.clone(),
+        };
+        let text = Text {
+            pieces,
+            voice,
+            ahead: Duration::from_secs(u64::from(settings.ahead_seconds)),
+            out,
+            pace,
+            stop,
+        };
+        (text, spoken)
+    }
+
+    /// Tells the listener why none of it is made.
+    pub async fn fail(self, why: String) {
+        let _ = self.out.send(Err(why)).await;
+    }
+}
+
+/// Makes a text's pieces into audio with the Kokoro at `url`, in order, as they come: each once
+/// the audio made so far plays for less than the text's `ahead` past what the listener has played
+/// (all of it before its first audio), and there is room for it; then once it's Kokoro's turn.
+/// Ends when the pieces end; when one fails, whose error goes out last; when the listener hangs
+/// up, with the piece being made; or when the text is stopped, before the next piece.
+pub async fn make(speech: &Speech, url: String, text: Text, parent: tracing::Span) -> Made {
+    let Text {
+        mut pieces,
+        voice,
+        ahead,
+        out,
+        pace,
+        stop,
+    } = text;
     let asked = Instant::now();
     let mut made = Made {
         outcome: "stopped",
