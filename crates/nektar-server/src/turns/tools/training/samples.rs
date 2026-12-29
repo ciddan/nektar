@@ -69,14 +69,13 @@ struct SamplesArgs {
     prompt: Option<u64>,
 }
 
-/// The steps, as a list or as one number; empty for anything else.
+/// The steps, as a list, or as one number, as small models now and then write it; empty for
+/// anything else.
 fn steps<'de, D: Deserializer<'de>>(from: D) -> Result<Option<BTreeSet<u64>>, D::Error> {
     args::with(from, |given| match given {
         Value::Null => None,
-        // as small models now and then write it
-        Value::Number(one) => Some(one.as_u64().into_iter().collect()),
-        Value::Array(all) => Some(all.iter().filter_map(Value::as_u64).collect()),
-        _ => Some(BTreeSet::new()),
+        Value::Array(all) => Some(all.iter().filter_map(args::whole).collect()),
+        one => Some(args::whole(one).into_iter().collect()),
     })
 }
 

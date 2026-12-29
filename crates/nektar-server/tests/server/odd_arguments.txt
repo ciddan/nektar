@@ -445,12 +445,12 @@ null
   told: "Error: steps is a list of whole numbers, as [250, 500]."
   step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"mira","state":"err","err":"steps is a list of whole numbers, as [250, 500]."}
 {"name":"mira","steps":"2","prompt":1}
-  as {"name":"mira","steps":"  ","prompt":1}
+  told: "Error: it has no samples of step 2, but of steps 0 (before the training), 250, 500."
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"mira","state":"err","err":"it has no samples of step 2, but of steps 0 (before the training), 250, 500."}
 {"name":"mira","steps":"true","prompt":1}
   as {"name":"mira","steps":"  ","prompt":1}
 {"name":"mira","steps":2,"prompt":1}
-  told: "Error: it has no samples of step 2, but of steps 0 (before the training), 250, 500."
-  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"name":"mira","state":"err","err":"it has no samples of step 2, but of steps 0 (before the training), 250, 500."}
+  as {"name":"mira","steps":"2","prompt":1}
 {"name":"mira","steps":-1,"prompt":1}
   as {"name":"mira","steps":"  ","prompt":1}
 {"name":"mira","steps":2.5,"prompt":1}
@@ -469,12 +469,12 @@ null
 {"name":"mira","steps":[250],"prompt":"  "}
   as {"name":"mira","steps":[250]}
 {"name":"mira","steps":[250],"prompt":"2"}
-  as {"name":"mira","steps":[250]}
+  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture b69763: mira-step-250-prompt-2.jpg (96×96), step 250, prompt 2: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-250-prompt-2.jpg.)"
+  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[250],"prompt":2,"pictures":["(id)"]},"name":"mira","state":"ok"}
 {"name":"mira","steps":[250],"prompt":"true"}
   as {"name":"mira","steps":[250]}
 {"name":"mira","steps":[250],"prompt":2}
-  told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture b69763: mira-step-250-prompt-2.jpg (96×96), step 250, prompt 2: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-250-prompt-2.jpg.)"
-  step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[250],"prompt":2,"pictures":["(id)"]},"name":"mira","state":"ok"}
+  as {"name":"mira","steps":[250],"prompt":"2"}
 {"name":"mira","steps":[250],"prompt":-1}
   as {"name":"mira","steps":[250]}
 {"name":"mira","steps":[250],"prompt":2.5}
@@ -492,11 +492,11 @@ null
   told: "- mira is trained now: step 600 of 1000 (Starting job..). Nektar has 2 checkpoints and 12 sample pictures of it.\nIts samples are of steps 0 (before the training), 250, 500. These are in your reply now, for the user to see:\n- picture fca733: mira-step-0-prompt-2.jpg (96×96), step 0, prompt 2: \"a portrait of mira\"\n- picture 323d12: mira-step-500-prompt-2.jpg (96×96), step 500, prompt 2: \"a portrait of mira\"\nYou see them in the next message.\n(In /work/in: mira-step-0-prompt-2.jpg, mira-step-500-prompt-2.jpg.)"
   step: {"kind":"training","action":"samples","jobs":[],"overrides":{},"samples":{"steps":[0,500],"prompt":2,"pictures":["(id)","(id)"]},"name":"mira","state":"ok"}
 {"steps":["500"],"prompt":2}
-  as {"name":"mira","steps":"  ","prompt":1}
+  as {"name":" Mira ","steps":500,"prompt":2}
 {"steps":"500","prompt":2}
-  as {"name":"mira","steps":"  ","prompt":1}
+  as {"name":" Mira ","steps":500,"prompt":2}
 {"steps":500,"prompt":"2"}
-  as (nothing)
+  as {"name":" Mira ","steps":500,"prompt":2}
 {"steps":[500,null]}
   as (nothing)
 {"steps":[]}
@@ -626,7 +626,7 @@ null
 {"name":"mira","step":500,"as":"mira v1","folder":"","preview":"  "}
   as {"name":"mira","step":500,"as":"mira v1","folder":""}
 {"name":"mira","step":500,"as":"mira v1","folder":"","preview":"2"}
-  as {"name":"mira","step":500,"as":"mira v1","folder":""}
+  as {"name":"mira","step":500,"as":"mira v1","preview":2}
 {"name":"mira","step":500,"as":"mira v1","folder":"","preview":"true"}
   as {"name":"mira","step":500,"as":"mira v1","folder":""}
 {"name":"mira","step":500,"as":"mira v1","folder":"","preview":2}
@@ -1176,12 +1176,12 @@ null
 {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"  "}
   as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
 {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"2"}
-  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":2.0}
 {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"true"}
   as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en"}
 {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":2}
-  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
-  step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":2.0}
+  as {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":"2"}
 {"places":["Kalmar",{"name":"Kalmar slott","label":"The castle"}],"language":"en","zoom":-1}
   told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n2. The castle (castle in Kalmar County, Sweden), at 56.6589, 16.3540. Wikipedia: Kalmar slott är ett slott i Kalmar.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
   step: {"kind":"map","asked":["Kalmar","Kalmar slott"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"},{"asked":"Kalmar slott","name":"The castle","kind":"castle","in":"Kalmar County, Sweden","lat":56.6589,"lon":16.354,"osm":"https://www.openstreetmap.org/way/2486771","wikipedia":"https://sv.wikipedia.org/wiki/Kalmar_slott","summary":"Kalmar slott är ett slott i Kalmar."}],"missing":[],"zoom":1.0}
@@ -1238,7 +1238,8 @@ null
 {"places":["Kalmar"],"language":" SV "}
   as {"places":["Kalmar"],"language":"sv"}
 {"places":["Kalmar"],"zoom":"12"}
-  as {"places":"Kalmar"}
+  told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
+  step: {"kind":"map","asked":["Kalmar"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"}],"missing":[],"zoom":12.0}
 {"places":["Kalmar"],"zoom":40}
   told: "Shown on a map in the reply, with a card for each place:\n1. Kalmar (city in Kalmar County, Sweden), at 56.6634, 16.3567. Wikipedia: Kalmar is a city in the southeast of Sweden. It has a castle.\n\nThe user sees the map above your reply: don't draw another, or list the coordinates unless asked.\n\n2 of 3 maps left in this answer."
   step: {"kind":"map","asked":["Kalmar"],"state":"ok","places":[{"asked":"Kalmar","name":"Kalmar","kind":"city","in":"Kalmar County, Sweden","lat":56.6634,"lon":16.3567,"bounds":[16.25,56.62,16.42,56.71],"osm":"https://www.openstreetmap.org/relation/935485","wikipedia":"https://en.wikipedia.org/wiki/Kalmar","summary":"Kalmar is a city in the southeast of Sweden. It has a castle.","picture":"(id)"}],"missing":[],"zoom":18.0}
@@ -1503,12 +1504,12 @@ null
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"  "}
   as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"2"}
-  as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
+  told: "The recipe \"Quiche\" (version 1), at $.steps, from character 2:\n  \"mix\",\n  \"bake\"\n]"
+  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","path":"$.steps","version":1,"id":"quiche","state":"ok","chars":21}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"true"}
   as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
-  told: "The recipe \"Quiche\" (version 1), at $.steps, from character 2:\n  \"mix\",\n  \"bake\"\n]"
-  step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","path":"$.steps","version":1,"id":"quiche","state":"ok","chars":21}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"2"}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":-1}
   as {"document_type":"recipe","topic":"Quiche","path":"$.steps"}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2.5}
@@ -1536,16 +1537,16 @@ null
   told: "The recipe \"Quiche\" (version 1), from character 5:\nserves\": 4,\n  \"steps\": [\n    \"mix\",\n    \"bake\"\n  ]\n}"
   step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","version":1,"id":"quiche","state":"ok","chars":57}
 {"document_type":"recipe","topic":"Quiche","start":"5"}
-  as {"document_type":"recipe","topic":"Quiche"}
+  as {"document_type":"recipe","topic":"Quiche","start":5}
 {"document_type":"recipe","topic":"Quiche","start":5.0}
   as {"document_type":"recipe","topic":"Quiche"}
 {"document_type":"recipe","topic":"Quiche","start":5000}
   told: "Error: It has 57 characters: start is one of them, counted from 0."
   step: {"kind":"document","action":"read","document_type":"recipe","topic":"Quiche","version":1,"id":"quiche","state":"err","err":"It has 57 characters: start is one of them, counted from 0.","chars":57}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2,"nowhere":["what"]}
-  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"2"}
 {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
-  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":2}
+  as {"document_type":"recipe","topic":"Quiche","path":"$.steps","start":"2"}
 ==== propose_document
 (nothing)
   told: "Error: no skill describes documents of type \"\": the types you can propose are recipe."

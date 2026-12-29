@@ -70,24 +70,34 @@ pub(super) fn yes<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> 
     Ok(Value::deserialize(from)? == true)
 }
 
-/// A whole number from 0; none for anything else, a number written as text among them.
-pub(super) fn whole_number<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
-    Ok(Value::deserialize(from)?.as_u64())
+/// A whole number from 0, as [`whole`] reads it.
+pub(super) fn whole_number<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: TryFrom<u64>,
+{
+    with(from, |given| T::try_from(whole(given)?).ok())
 }
 
-/// A whole number from 0, also written as text; none for anything else.
-pub(super) fn whole_number_or_text<'de, D: Deserializer<'de>>(
-    from: D,
-) -> Result<Option<usize>, D::Error> {
-    Ok(match Value::deserialize(from)? {
-        Value::String(text) => text.trim().parse().ok(),
-        given => given.as_u64().and_then(|n| usize::try_from(n).ok()),
-    })
-}
-
-/// A number; none for anything else, one written as text among them.
+/// A number, as [`real`] reads it.
 pub(super) fn number<'de, D: Deserializer<'de>>(from: D) -> Result<Option<f64>, D::Error> {
-    Ok(Value::deserialize(from)?.as_f64())
+    with(from, real)
+}
+
+/// The whole number from 0 that `given` is, or has as text, as a model may write it.
+pub(super) fn whole(given: &Value) -> Option<u64> {
+    match given {
+        Value::String(text) => text.trim().parse().ok(),
+        given => given.as_u64(),
+    }
+}
+
+/// The number that `given` is, or has as text.
+pub(super) fn real(given: &Value) -> Option<f64> {
+    match given {
+        Value::String(text) => text.trim().parse().ok().filter(|n: &f64| n.is_finite()),
+        given => given.as_f64(),
+    }
 }
 
 /// An object; empty for anything else.
@@ -153,8 +163,6 @@ mod tests {
         yes: bool,
         #[serde(deserialize_with = "whole_number")]
         whole_number: Option<u64>,
-        #[serde(deserialize_with = "whole_number_or_text")]
-        whole_number_or_text: Option<usize>,
         #[serde(deserialize_with = "number")]
         number: Option<f64>,
         #[serde(deserialize_with = "object")]
@@ -176,7 +184,6 @@ mod tests {
             "text_as_written",
             "yes",
             "whole_number",
-            "whole_number_or_text",
             "number",
             "object",
             "list",
@@ -202,7 +209,8 @@ mod tests {
             trimmed_text: Some("7".into()),
             text_if_any: Some("7".into()),
             text_as_written: Some(" 7 ".into()),
-            whole_number_or_text: Some(7),
+            whole_number: Some(7),
+            number: Some(7.0),
             ..none(&text)
         };
         assert_eq!(every(&text), read);
@@ -216,7 +224,6 @@ mod tests {
         let number = json!(7);
         let read = Every {
             whole_number: Some(7),
-            whole_number_or_text: Some(7),
             number: Some(7.0),
             ..none(&number)
         };
@@ -227,6 +234,15 @@ mod tests {
             ..none(&below)
         };
         assert_eq!(every(&below), read);
+        for (text, whole, real) in [
+            ("-1.5", None, Some(-1.5)),
+            ("2.0", None, Some(2.0)),
+            ("two", None, None),
+            ("inf", None, None),
+        ] {
+            let read = every(&json!(text));
+            assert_eq!((read.whole_number, read.number), (whole, real), "{text}");
+        }
         let yes = json!(true);
         assert_eq!(
             every(&yes),

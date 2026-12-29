@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 use tracing::{Instrument as _, Span};
 
 use super::ReadCall;
-use super::args::{text_as_written, text_if_any, whole_number_or_text};
+use super::args::{text_as_written, text_if_any, whole_number};
 use super::download::{file_type, name_from};
 use super::image_search::{ImageSearching, Next, search_images};
 use super::outcome::{CanFail, Outcome, failed};
@@ -62,9 +62,9 @@ struct SearchArgs {
     kind: Option<String>,
     #[serde(deserialize_with = "text_if_any")]
     engine: Option<String>,
-    #[serde(deserialize_with = "whole_number_or_text")]
+    #[serde(deserialize_with = "whole_number")]
     page: Option<usize>,
-    #[serde(deserialize_with = "whole_number_or_text")]
+    #[serde(deserialize_with = "whole_number")]
     count: Option<usize>,
 }
 

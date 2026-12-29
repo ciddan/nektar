@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use url::Url;
 
-use super::args::{self, text_as_written};
+use super::args::{self, real, text_as_written};
 use super::outcome::{Outcome, failed};
 use super::pictures;
 use super::shared::Calling;
@@ -181,7 +181,7 @@ fn asked_places(places: &Value) -> Vec<AskedPlace> {
             });
         }
         let label = text("label");
-        let at = match (number(&place["lat"]), number(&place["lon"])) {
+        let at = match (real(&place["lat"]), real(&place["lon"])) {
             (Some(lat), Some(lon)) => coordinates(lat, lon),
             _ => None,
         };
@@ -211,14 +211,6 @@ fn asked_text(text: &str) -> Option<Asked> {
 fn coordinates(lat: f64, lon: f64) -> Option<Asked> {
     ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon))
         .then_some(Asked::At { lat, lon })
-}
-
-/// A number, as JSON has it or as text: Nominatim gives its coordinates as text.
-fn number(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-        .filter(|n: &f64| n.is_finite())
 }
 
 /// The language the cards are in: the one the model names, else English.
@@ -318,8 +310,8 @@ fn nominatim_place(asked: &str, hit: &Value) -> Option<Found> {
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
     };
-    let lat = number(&hit["lat"])?;
-    let lon = number(&hit["lon"])?;
+    let lat = real(&hit["lat"])?;
+    let lon = real(&hit["lon"])?;
     let name = text(&hit["name"])
         .or_else(|| {
             text(&hit["display_name"])?
@@ -330,7 +322,7 @@ fn nominatim_place(asked: &str, hit: &Value) -> Option<Found> {
         .unwrap_or_else(|| asked.to_owned());
     // [south, north, west, east]
     let bounds = hit["boundingbox"].as_array().and_then(|b| {
-        let n = |k: usize| number(b.get(k)?);
+        let n = |k: usize| real(b.get(k)?);
         Some([n(2)?, n(0)?, n(3)?, n(1)?])
     });
     let address = &hit["address"];
@@ -389,12 +381,12 @@ fn photon_place(asked: &str, feature: &Value) -> Option<Found> {
             .map(str::to_owned)
     };
     let point = feature["geometry"]["coordinates"].as_array()?;
-    let lon = number(point.first()?)?;
-    let lat = number(point.get(1)?)?;
+    let lon = real(point.first()?)?;
+    let lat = real(point.get(1)?)?;
     let name = text("name").unwrap_or_else(|| asked.to_owned());
     // [west, north, east, south]
     let bounds = props["extent"].as_array().and_then(|e| {
-        let n = |k: usize| number(e.get(k)?);
+        let n = |k: usize| real(e.get(k)?);
         Some([n(0)?, n(3)?, n(2)?, n(1)?])
     });
     let osm = match (text("osm_type").as_deref(), props["osm_id"].as_u64()) {
