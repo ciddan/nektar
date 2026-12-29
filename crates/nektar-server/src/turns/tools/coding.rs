@@ -10,7 +10,7 @@ use super::install::{self, INSTALL_TOOL, install_tool};
 use super::outcome::Outcome;
 use super::repo::{self, CLONE_TOOL, clone_tool};
 use super::shared::{Calling, Given, Shared};
-use crate::page_limits::{CodeLimits, DownloadLimits};
+use crate::page_limits::{AnswerLimits, CodeLimits};
 use crate::store::Message;
 use crate::turns::Phase;
 use crate::turns::answer::Stopped;
@@ -31,8 +31,7 @@ tools! {
 /// The sandbox's tools, of an answer that may run code: what they do in it is in
 /// [`Shared::coding`], which other tools read and write files in too.
 pub(super) struct Workbench {
-    limits: CodeLimits,
-    downloads: DownloadLimits,
+    limits: AnswerLimits,
     inventory: String,
     /// the user's own git hosts that repositories may be cloned from
     git_hosts: Vec<String>,
@@ -41,11 +40,10 @@ pub(super) struct Workbench {
 impl Family for Workbench {
     type Tool = Tool;
 
-    async fn of(_given: &Given<'_>, shared: &mut Shared) -> Option<Self> {
+    async fn of(given: &Given<'_>, shared: &mut Shared) -> Option<Self> {
         let sandboxed = &shared.coding.as_ref()?.sandboxed;
         Some(Workbench {
-            limits: sandboxed.limits,
-            downloads: sandboxed.downloads,
+            limits: given.limits,
             inventory: sandboxed.inventory.clone(),
             git_hosts: sandboxed.git_hosts.clone(),
         })
@@ -67,20 +65,20 @@ impl Family for Workbench {
 
     fn definition(&self, tool: Tool, shared: &Shared) -> Value {
         match tool {
-            Tool::Run => run_tool(&self.inventory, self.limits),
-            Tool::Clone => clone_tool(self.limits.clone_mb, &self.git_hosts),
-            Tool::Install => install_tool(self.limits.packages().set),
-            Tool::Download => download_tool(self.downloads, shared.offered),
+            Tool::Run => run_tool(&self.inventory, self.limits.code),
+            Tool::Clone => clone_tool(self.limits.code.clone_mb, &self.git_hosts),
+            Tool::Install => install_tool(self.limits.code.packages().set),
+            Tool::Download => download_tool(self.limits.downloads, shared.offered),
         }
     }
 
     fn rounds(&self, tool: Tool, _shared: &Shared) -> usize {
         match tool {
-            Tool::Run => self.limits.runs,
-            Tool::Clone => self.limits.clones,
-            Tool::Install => self.limits.installs,
+            Tool::Run => self.limits.code.runs,
+            Tool::Clone => self.limits.code.clones,
+            Tool::Install => self.limits.code.installs,
             // the downloads that fail have as many rounds of their own
-            Tool::Download => 2 * self.downloads.count,
+            Tool::Download => 2 * self.limits.downloads.count,
         }
     }
 

@@ -22,6 +22,7 @@
 
 pub mod again;
 mod answer;
+mod begin;
 mod circles;
 pub(crate) mod context;
 mod events;
@@ -68,19 +69,14 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use answer::Stop;
+use begin::{Begins, Chat, start_reply, stored_from, summarize_of};
 use finish::Finish;
 
 use crate::App;
 use crate::json::reply;
-use crate::page_limits::AnswerLimits;
-use crate::reasoning::{Effort, chat_level};
-use crate::store::{
-    Conversation, Error, MemorySettings, Message, Prompt, Role, Skill, Steering, Store, now_ms,
-};
+use crate::store::{Conversation, Error, Message, Prompt, Role, Steering, Store, now_ms};
 use crate::store_routes::{check_page, failure};
 pub use events::{End, Phase, TurnEvent};
-use memories::Remembered;
-use slots::Slots;
 use steer::SteeredWith;
 
 /// How long a finished turn's events are kept for a page to catch up with.
@@ -439,97 +435,12 @@ struct Start {
     settings: TurnSettings,
 }
 
-/// The files the branch's messages name (`files`), each once, that the store has: the originals
-/// the questions attached, those code wrote in earlier answers, the latest of each name, and
-/// those downloaded. A file downloaded neither replaces nor is replaced by another of its name:
-/// each is its own, and `/work/in` names them apart ([`crate::sandbox::in_names`]).
-fn originals_in(store: &Store, branch: &[Message]) -> Vec<tools::Attached> {
-    let mut originals: Vec<tools::Attached> = Vec::new();
-    // the hashes among them of the files downloaded
-    let mut downloaded: Vec<String> = Vec::new();
-    let files = branch.iter().flat_map(|m| {
-        let written = m.role == Role::Assistant;
-        m.body
-            .get("files")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(move |file| (file, written))
-    });
-    for (file, written) in files {
-        let text = |field: &str| file.get(field).and_then(Value::as_str).unwrap_or_default();
-        let (name, hash) = (text("name"), text("hash"));
-        if originals.iter().any(|o| o.hash == hash) {
-            continue;
-        }
-        let from_web = file.get("url").is_some_and(Value::is_string);
-        let Some(path) = store.attachment_path(hash).filter(|path| path.is_file()) else {
-            continue;
-        };
-        let file = tools::Attached {
-            name: name.to_owned(),
-            hash: hash.to_owned(),
-            path,
-            written,
-        };
-        let replaces = |o: &tools::Attached| {
-            written && !from_web && o.written && o.name == name && !downloaded.contains(&o.hash)
-        };
-        match originals.iter().position(replaces) {
-            Some(k) => originals[k] = file,
-            None => originals.push(file),
-        }
-        if from_web {
-            downloaded.push(hash.to_owned());
-        }
-    }
-    originals
-}
-
 fn refused(message: &str) -> Response {
     reply(StatusCode::BAD_REQUEST, json!({"error": message}))
 }
 
-/// What the store holds for a turn: the shown branch, the prompt's text and the skills.
-struct Stored {
-    branch: Vec<Message>,
-    /// the reply to write, as saved at the start
-    reply: Option<Message>,
-    /// the conversation's system prompt, as written: its slots are filled in for the turn
-    /// ([`filled_prompt`])
-    prompt: String,
-    /// the conversation's title, and the project it is in, for the prompt's slots
-    title: String,
-    project: Option<String>,
-    /// what steers the reply suggestions, when the prompt has the model suggest replies
-    suggest: Option<String>,
-    skills: Vec<Skill>,
-    chosen: Option<Skill>,
-    /// Settings' "Running code" is on
-    advanced: bool,
-    /// Settings' Auto-compaction: a turn summarizes the older messages first when the context
-    /// is too full
-    auto_compact: bool,
-    /// the originals of what the branch's questions attached
-    originals: Vec<tools::Attached>,
-    /// Settings' git hosts of the user's own, which the sandbox's repositories may be cloned
-    /// from besides GitHub and GitLab
-    git_hosts: Vec<String>,
-    /// Settings' limits on what the answer's tools do
-    limits: AnswerLimits,
-    /// Settings' image search: how many pictures, safe search, and looks at them
-    image_search: tools::ImageSearching,
-    /// the level the conversation asks its model to reason at, before it's clamped to what the
-    /// model can do
-    reasoning: Effort,
-    /// the conversation's replies are read aloud as they're written
-    speak: bool,
-    /// Settings' for memories, where the conversation has them on
-    memories: Option<MemorySettings>,
-}
-
-/// Starts a turn: what it begins with is saved, and the reply (or the summary) is written by a
-/// task of its own, which the page follows by the turn's id.
+/// Starts a turn: what it begins with is saved, and the reply ([`start_reply`]) or the summary is
+/// written by a task of its own, which the page follows by the turn's id.
 async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
     let start = match read_start(request).await {
         Ok(start) => start,
@@ -545,11 +456,15 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
         message,
         settings,
     } = start;
-    let begun = match Begun::of(kind, question, reply_id, asked) {
-        Ok(begun) => begun,
-        Err(why) => return refused(why),
+    let begun = match kind {
+        Kind::Compact | Kind::Summary => None,
+        _ => match Begun::of(kind, question, reply_id, asked) {
+            Ok(begun) => Some(begun),
+            Err(why) => return refused(why),
+        },
     };
-    let turn = match app.turns.begin(kind, &conversation.id, begun.reply_id()) {
+    let reply_id = begun.as_ref().map_or("", Begun::reply_id);
+    let turn = match app.turns.begin(kind, &conversation.id, reply_id) {
         Ok(turn) => turn,
         Err(running) => {
             return reply(
@@ -558,127 +473,62 @@ async fn start(State(app): State<Arc<App>>, request: Request) -> Response {
             );
         }
     };
-
-    let conversation_id = conversation.id.clone();
-    let given = conversation.title.clone();
-    let stored = app
-        .store
-        .run(move |store| stored_for(store, begun, conversation, skill))
-        .await;
-    let stored = match stored {
-        Ok(stored) => stored,
-        Err(error) => {
-            app.turns.forget(&turn);
-            return failure(error);
+    let started = match begun {
+        Some(begun) => {
+            let save = move |store: &Store| Ok((begun.save(store, conversation, skill)?, ()));
+            let started = start_reply(&app, &turn, settings, None, save).await;
+            started.map_err(failure)
         }
+        None => start_summary(&app, &turn, conversation, message, &settings).await,
     };
-    let work = match stored.reply.clone() {
-        Some(answer) => {
-            let setup = reply_setup(&app, &turn, given, stored, answer, settings).await;
-            tokio::spawn(run::run(app.clone(), turn.clone(), setup, None))
-        }
-        None => {
-            let (pictures, size) = model_facts(&app, &settings.model).await;
-            let memories = Remembered::of(
-                &app,
-                stored.memories,
-                &settings.model,
-                &conversation_id,
-                &stored.branch,
-            )
-            .await;
-            let summarize = summary::Summarize {
-                prompt: filled_prompt(&app, &stored, &settings),
-                memories,
-                model: settings.model.clone(),
-                size,
-                pictures,
-                auto: stored.auto_compact,
-            };
-            let branch = stored.branch;
-            let cut = match summary_cut(kind, &branch, message, size, pictures) {
-                Ok(cut) => cut,
-                Err(why) => {
-                    app.turns.forget(&turn);
-                    return refused(why);
-                }
-            };
-            let keep = kind == Kind::Compact;
-            let job = summary::summary_turn(
-                app.clone(),
-                turn.clone(),
-                conversation_id,
-                branch,
-                cut,
-                keep,
-                summarize,
-            );
-            tokio::spawn(job)
-        }
-    };
-    tokio::spawn(watch_turn(app, turn.clone(), work));
-    reply(StatusCode::OK, json!({"turn": turn.id}))
+    match started {
+        Ok(()) => reply(StatusCode::OK, json!({"turn": turn.id})),
+        Err(refusal) => refusal,
+    }
 }
 
-/// What a reply is written from: what the store has for the turn, the reply `answer` as it was
-/// saved at the start, and what its model is.
-async fn reply_setup(
+/// Starts a turn that writes a summary and no reply: "Summarize now", or a fork's, of what comes
+/// before `message`. Or answers why there is none to write, and then the runner is free again.
+async fn start_summary(
     app: &Arc<App>,
-    turn: &Turn,
-    given: String,
-    stored: Stored,
-    answer: Message,
-    settings: TurnSettings,
-) -> run::Setup {
-    let (pictures, size) = model_facts(app, &settings.model).await;
-    let memories = Remembered::of(
-        app,
-        stored.memories,
-        &settings.model,
-        &turn.conversation,
-        &stored.branch,
-    )
-    .await;
-    let summarize = summary::Summarize {
-        prompt: filled_prompt(app, &stored, &settings),
-        memories,
-        model: settings.model.clone(),
-        size,
-        pictures,
-        auto: stored.auto_compact,
-    };
-    let sandboxed = sandbox_for(
-        app,
-        turn,
-        stored.advanced,
-        stored.originals,
-        stored.git_hosts,
-        stored.limits,
-    )
-    .await;
-    run::Setup {
-        kind: turn.kind,
-        conversation: turn.conversation.clone(),
-        given,
-        branch: stored.branch,
-        reply: answer,
-        skills: stored.skills,
-        chosen: stored.chosen,
-        settings,
-        reasoning: stored.reasoning,
-        suggest: stored.suggest,
+    turn: &Arc<Turn>,
+    conversation: Conversation,
+    message: Option<String>,
+    settings: &TurnSettings,
+) -> Result<(), Response> {
+    let stored = app
+        .store
+        .run(move |store| {
+            // (as a reply's turn, once it has begun)
+            store.refuse_binned(&conversation.id)?;
+            let (entry, mut messages) = store.conversation(&conversation.id)?;
+            let branch = crate::store::branch(&mut messages, entry.leaf.as_deref());
+            stored_from(store, branch, &Chat::of(&conversation), None)
+        })
+        .await;
+    let stored = stored.map_err(|error| {
+        app.turns.forget(turn);
+        failure(error)
+    })?;
+    let summarize = summarize_of(app, &turn.conversation, &stored, settings).await;
+    let branch = stored.branch;
+    let (size, pictures) = (summarize.size, summarize.pictures);
+    let cut = summary_cut(turn.kind, &branch, message, size, pictures).map_err(|why| {
+        app.turns.forget(turn);
+        refused(why)
+    })?;
+    let job = summary::summary_turn(
+        app.clone(),
+        turn.clone(),
+        turn.conversation.clone(),
+        branch,
+        cut,
+        turn.kind == Kind::Compact,
         summarize,
-        sandboxed,
-        limits: stored.limits,
-        image_search: stored.image_search,
-        speak: stored.speak.then(|| {
-            let kokoro = app.kokoro_serve.settings();
-            crate::speech::Voice {
-                name: kokoro.voice().to_owned(),
-                speed: kokoro.speed,
-            }
-        }),
-    }
+    );
+    let work = tokio::spawn(job);
+    tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
+    Ok(())
 }
 
 /// Reads what the page asks a turn with, or answers why it can't be one.
@@ -707,160 +557,6 @@ impl TurnSettings {
     }
 }
 
-/// Begins a turn in the store, and reads what it is written with: the prompt, the skills, and
-/// what Settings say of tools and compaction.
-fn stored_for(
-    store: &Store,
-    begun: Begun,
-    conversation: Conversation,
-    chosen: Option<String>,
-) -> Result<Stored, Error> {
-    let chat = Chat::of(&conversation);
-    let (branch, reply) = begun.save(store, conversation)?;
-    stored_from(store, branch, reply, &chat, chosen)
-}
-
-/// What a turn takes of its conversation as the store or the page has it: its prompt, its
-/// reasoning level, whether its replies are read aloud, and whether it has memories.
-pub(super) struct Chat {
-    id: String,
-    prompt_id: Option<String>,
-    reasoning: Option<Effort>,
-    /// none: as the store has it
-    speak: Option<bool>,
-    /// none: as the store has it
-    memories: Option<bool>,
-}
-
-impl Chat {
-    pub(super) fn of(conversation: &Conversation) -> Self {
-        Chat {
-            id: conversation.id.clone(),
-            prompt_id: conversation.prompt_id.clone(),
-            reasoning: conversation.reasoning,
-            speak: conversation.speak,
-            memories: conversation.memories,
-        }
-    }
-}
-
-/// What a turn begun in the store is written with, of its branch and its reply.
-fn stored_from(
-    store: &Store,
-    branch: Vec<Message>,
-    reply: Option<Message>,
-    chat: &Chat,
-    chosen: Option<String>,
-) -> Result<Stored, Error> {
-    let prompt = prompt_of(store, chat.prompt_id.as_deref())?;
-    let suggest = prompt.as_ref().and_then(suggest::steering);
-    let prompt = prompt.map(|p| p.text).unwrap_or_default();
-    let (title, project) = store.conversation_place(&chat.id)?;
-    let settings = store.settings()?;
-    let reasoning = chat_level(chat.reasoning, &settings);
-    let speak = match chat.speak {
-        Some(speak) => speak,
-        None => store.speaks(&chat.id)?,
-    };
-    let memories = memories::settings_for(store, &chat.id, chat.memories)?;
-    // Settings' skills turned off: those that come with Nektar, which can't be deleted
-    let off: Vec<&str> = settings
-        .get("skillsOff")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let mut skills = store.all_skills()?;
-    skills.retain(|skill| !off.contains(&skill.id.as_str()));
-    let skills = request::usable(skills);
-    let chosen = chosen.and_then(|id| skills.iter().find(|s| s.id == id).cloned());
-    // "Running code": on unless turned off; without Podman there's no sandbox all the same
-    let advanced = settings.get("advancedTools") != Some(&Value::Bool(false));
-    // on unless turned off
-    let auto_compact = settings.get("autoCompact") != Some(&Value::Bool(false));
-    let originals = if advanced {
-        originals_in(store, &branch)
-    } else {
-        Vec::new()
-    };
-    let git_hosts = settings
-        .get("gitHosts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .map(str::to_owned)
-        .collect();
-    let limits = AnswerLimits::from_settings(&settings);
-    let image_search = tools::ImageSearching::from_settings(&settings);
-    Ok(Stored {
-        branch,
-        reply,
-        prompt,
-        title,
-        project,
-        suggest,
-        skills,
-        chosen,
-        advanced,
-        auto_compact,
-        originals,
-        git_hosts,
-        limits,
-        image_search,
-        reasoning,
-        speak,
-        memories,
-    })
-}
-
-/// The sandbox, for a reply written with Running code on, once it's built: with
-/// the files attached, the conversation's repositories and packages, and the hosts the
-/// repositories may be cloned from. An image that isn't there is built, for a later reply.
-async fn sandbox_for(
-    app: &Arc<App>,
-    turn: &Turn,
-    advanced: bool,
-    originals: Vec<tools::Attached>,
-    git_hosts: Vec<String>,
-    limits: AnswerLimits,
-) -> Option<tools::Sandboxed> {
-    if !advanced || !app.sandbox.ready_or_build().await {
-        return None;
-    }
-    let inventory = app.sandbox.inventory().await?;
-    let repos = {
-        let (app, conversation) = (app.clone(), turn.conversation.clone());
-        tokio::task::spawn_blocking(move || app.repos.of(&conversation))
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect()
-    };
-    let packages = {
-        let (app, conversation) = (app.clone(), turn.conversation.clone());
-        tokio::task::spawn_blocking(move || app.packages.languages(&conversation))
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|language| crate::packages::language_name(language).to_owned())
-            .collect()
-    };
-    Some(tools::Sandboxed {
-        inventory,
-        originals,
-        repos,
-        git_hosts,
-        packages,
-        limits: limits.code,
-        downloads: limits.downloads,
-    })
-}
-
 /// Where a summary turn cuts the branch, the messages before it being the ones summarized:
 /// "Summarize now" where the context has room again, a fork's summary at the `message` it
 /// names. Or why there is nothing to summarize.
@@ -882,7 +578,7 @@ fn summary_cut(
     }
 }
 
-/// What a turn begins with in the store.
+/// What a turn that writes a reply begins with in the store.
 enum Begun {
     /// the question, and its reply
     Send(Message, Message),
@@ -890,8 +586,6 @@ enum Begun {
     Again(Message),
     /// the id of the reply going on
     Continue(String),
-    /// nothing: the summary is of what is there
-    Summary,
     /// a note of pictures made in the background, and the reply that looks at them
     Event(Message, Message),
 }
@@ -917,53 +611,48 @@ impl Begun {
                 Ok(Begun::Again(empty_reply(reply, &asked, now_ms())))
             }
             (Kind::Continue, _, Some(reply), _) => Ok(Begun::Continue(reply)),
-            (Kind::Compact | Kind::Summary, ..) => Ok(Begun::Summary),
             (Kind::Event | Kind::Picture, ..) => Err("Only Nektar starts a turn of that kind."),
             _ => Err("The turn's messages are missing."),
         }
     }
 
-    /// The id of the reply the turn writes; empty for a summary, which writes none.
+    /// The id of the reply the turn writes.
     fn reply_id(&self) -> &str {
         match self {
             Begun::Send(_, answer) | Begun::Again(answer) | Begun::Event(_, answer) => &answer.id,
             Begun::Continue(reply) => reply,
-            Begun::Summary => "",
         }
     }
 
-    /// Saves what the turn begins with. Answers the branch shown, and the reply to write as it
-    /// is saved.
+    /// Saves what the turn begins with, and reads what its reply is written from, with the skill
+    /// `chosen` for it.
     fn save(
         self,
         store: &Store,
         conversation: Conversation,
-    ) -> Result<(Vec<Message>, Option<Message>), Error> {
+        chosen: Option<String>,
+    ) -> Result<Begins, Error> {
         // the turn has begun: a chat binned before it is refused, and none is binned after it
         store.refuse_binned(&conversation.id)?;
-        Ok(match self {
+        let (chat, given) = (Chat::of(&conversation), conversation.title.clone());
+        let (branch, reply) = match self {
             Begun::Send(question, answer) => (
                 store.start_turn(conversation, question, answer.clone())?,
-                Some(answer),
+                answer,
             ),
-            Begun::Again(answer) => (
-                store.start_again(&conversation, answer.clone())?,
-                Some(answer),
-            ),
+            Begun::Again(answer) => (store.start_again(&conversation, answer.clone())?, answer),
             Begun::Continue(reply) => {
-                let (branch, reply) =
-                    store.start_continue(&conversation, &reply, going_on::take_up)?;
-                (branch, Some(reply))
-            }
-            Begun::Summary => {
-                let (entry, mut messages) = store.conversation(&conversation.id)?;
-                let branch = crate::store::branch(&mut messages, entry.leaf.as_deref());
-                (branch, None)
+                store.start_continue(&conversation, &reply, going_on::take_up)?
             }
             Begun::Event(note, answer) => (
                 store.add_event(&conversation.id, note, Some(answer.clone()))?,
-                Some(answer),
+                answer,
             ),
+        };
+        Ok(Begins {
+            given,
+            reply,
+            stored: stored_from(store, branch, &chat, chosen)?,
         })
     }
 }
@@ -1047,26 +736,6 @@ async fn failed(app: &Arc<App>, turn: &Turn) {
 /// The text of the system prompt `id` names; empty for none, or one deleted since.
 fn prompt_text(store: &Store, id: Option<&str>) -> Result<String, Error> {
     Ok(prompt_of(store, id)?.map(|p| p.text).unwrap_or_default())
-}
-
-/// The conversation's system prompt with its slots filled in for a turn written by
-/// `settings.model` (slots.rs). The tools it names are those Settings give a turn, whatever this
-/// one offers, so that the prompt, and the runner's cache of it, stay as they are from turn to
-/// turn.
-fn filled_prompt(app: &App, stored: &Stored, settings: &TurnSettings) -> String {
-    if !stored.prompt.contains("{{") {
-        return stored.prompt.clone();
-    }
-    let slots = Slots {
-        model: settings.model.clone(),
-        chat_title: stored.title.clone(),
-        project: stored.project.clone(),
-        web: settings.web,
-        code: stored.advanced && app.sandbox.installed(),
-        pictures: app.comfy_address().is_some(),
-        ..Slots::now()
-    };
-    slots::fill(&stored.prompt, &slots)
 }
 
 /// The system prompt `id`, if there is one of that id.

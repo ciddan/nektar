@@ -107,7 +107,7 @@ pub(super) async fn download_file(at: Calling<'_>) -> Outcome {
     // the pictures a workflow may be handed, where the conversation runs workflows: a picture
     // downloaded joins them
     let pictures = shared.comfy.as_ref().map(|_| &mut shared.in_chat);
-    let limits = coding.sandboxed.downloads;
+    let limits = coding.limits.downloads;
     let asked: DownloadArgs = at.args.read();
     let (url, given) = (asked.url.as_str(), asked.name.as_deref());
     // a file's page in a repository: the file itself is at another address

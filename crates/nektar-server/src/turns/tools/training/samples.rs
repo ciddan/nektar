@@ -92,7 +92,7 @@ pub(super) async fn training_samples(at: Calling<'_>) -> Outcome {
     let mut step = TrainingStep::new(TrainingAction::Samples, asked.name.clone());
     let answered = match get(app, &asked, reply, &mut step).await {
         Ok(got) => {
-            let most = coding.sandboxed.limits.views;
+            let most = coding.limits.code.views;
             let mut answer = got.answer;
             if shared.sees {
                 let mut viewed = Vec::new();

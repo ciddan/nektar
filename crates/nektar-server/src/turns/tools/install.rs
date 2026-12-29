@@ -119,7 +119,7 @@ pub(super) async fn install_packages(at: Calling<'_>) -> Outcome {
             Err("Say which language the packages are: node, deno or python.".to_owned())
         }
     };
-    let most = coding.sandboxed.limits.installs;
+    let most = coding.limits.code.installs;
     let answer = match rebuilt {
         Err(why) => failed(&mut step, why),
         // (calls refused before anything is asked of the network, for no manifest there or nothing
@@ -206,7 +206,7 @@ async fn install(
             .collect()
     });
     step.lock = lock_text(&rebuilt.lock);
-    let room = coding.sandboxed.limits.packages();
+    let room = coding.limits.code.packages();
     match app
         .packages
         .install(&reply.conversation, rebuilt, room)

@@ -9,7 +9,7 @@ use super::args::Args;
 use super::code::{Coding, Sandboxed};
 use super::documents::ReadDocument;
 use super::view::{self, Viewed};
-use super::{Call, ImageSearching, Offered, image, training};
+use super::{Call, Offered, image, training};
 use crate::App;
 use crate::page_limits::AnswerLimits;
 use crate::store::{MemorySettings, Message, Skill};
@@ -26,8 +26,6 @@ pub(in crate::turns) struct Given<'a> {
     pub(in crate::turns) settings: &'a TurnSettings,
     /// Settings' limits
     pub(in crate::turns) limits: AnswerLimits,
-    /// Settings' image search
-    pub(in crate::turns) image_search: ImageSearching,
     /// the skills there are: those the model may load, and those only the user chooses
     pub(in crate::turns) skills: &'a [Skill],
     /// the one the user chose for the message
@@ -104,7 +102,7 @@ impl Shared {
             comfy: given.app.comfy_address(),
             workflows: false,
             in_chat: branch_pictures(given.known),
-            coding: sandboxed.map(Coding::new),
+            coding: sandboxed.map(|sandboxed| Coding::new(sandboxed, given.limits)),
             read: None,
             views: 0,
             showing: Showing::default(),

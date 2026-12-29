@@ -86,7 +86,7 @@ pub(super) async fn clone_repo(at: Calling<'_>) -> Outcome {
     if source.is_ok() {
         // (a call refused before anything is asked of the network, for a URL that can't be cloned
         // or a host not allowed, doesn't count)
-        if coding.clones >= coding.sandboxed.limits.clones {
+        if coding.clones >= coding.limits.code.clones {
             let told = "Clone limit reached for this answer: go on with the repositories you have.";
             return Outcome::past_limit(told);
         }
@@ -128,7 +128,7 @@ pub(super) async fn clone_repo(at: Calling<'_>) -> Outcome {
             };
             step.reference = place.name().map(str::to_owned);
             reply.set_step(at, Step::Clone(step.clone()));
-            let most_mb = coding.sandboxed.limits.clone_mb;
+            let most_mb = coding.limits.code.clone_mb;
             app.repos
                 .clone(&reply.conversation, &source, &place, most_mb)
                 .await
@@ -139,7 +139,7 @@ pub(super) async fn clone_repo(at: Calling<'_>) -> Outcome {
                 })
         }
     };
-    let left = clones_left(coding.clones, coding.sandboxed.limits.clones);
+    let left = clones_left(coding.clones, coding.limits.code.clones);
     let answer = match cloned {
         Ok(cloned) => {
             // the runs after it are given it

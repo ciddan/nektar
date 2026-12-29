@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 pub use self::table::Row;
 use self::table::page_limits;
 use crate::store_routes::MAX_FILE_MB;
+use crate::web::SafeSearch;
 use crate::web::{MOST_IMAGE_RESULTS, MOST_RESULTS};
 
 page_limits! {
@@ -171,13 +172,15 @@ page_limits! {
     }
 }
 
-/// The limits the tools of one answer go by, read together as its turn begins: a change in
-/// Settings counts from the next.
+/// The limits the tools of one answer go by, read together as its turn begins, and handed on
+/// whole: a change in Settings counts from the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AnswerLimits {
     pub code: CodeLimits,
     pub downloads: DownloadLimits,
     pub web: WebLimits,
+    /// what its searches for pictures let through
+    pub safe_search: SafeSearch,
     pub images: ImageLimits,
     pub rounds: RoundLimits,
 }
@@ -188,6 +191,9 @@ impl AnswerLimits {
             code: CodeLimits::from_settings(settings),
             downloads: DownloadLimits::from_settings(settings),
             web: WebLimits::from_settings(settings),
+            safe_search: SafeSearch::from_setting(
+                settings.get("imageSafeSearch").and_then(Value::as_str),
+            ),
             images: ImageLimits::from_settings(settings),
             rounds: RoundLimits::from_settings(settings),
         }

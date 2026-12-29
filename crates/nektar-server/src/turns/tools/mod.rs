@@ -162,7 +162,7 @@ impl Tools {
 
     /// How much of what a run prints its result has, in characters.
     pub(super) fn output(&self) -> usize {
-        let limits = self.shared.coding.as_ref().map(|c| c.sandboxed.limits);
+        let limits = self.shared.coding.as_ref().map(|c| c.limits.code);
         limits.unwrap_or_default().output
     }
 

@@ -107,7 +107,7 @@ impl Family for Searching {
         };
         shared.offered.web.then_some(Searching {
             limits: given.limits.web,
-            pictures: given.image_search,
+            pictures: ImageSearching::of(given.limits),
             engines,
             rounds: 0,
             steer_rounds: given.limits.rounds.steer,

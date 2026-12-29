@@ -144,9 +144,10 @@ fn image_default(name: &str, searx_on: bool) -> bool {
 }
 
 /// What an image search lets through: SearXNG's `safesearch`, 0 to 2.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SafeSearch {
     Off,
+    #[default]
     Moderate,
     Strict,
 }

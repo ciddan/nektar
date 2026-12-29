@@ -48,6 +48,8 @@ mod searx_status;
 mod settings_merge;
 #[path = "server/spent_tools.rs"]
 mod spent_tools;
+#[path = "server/starts.rs"]
+mod starts;
 #[path = "server/steered_outside.rs"]
 mod steered_outside;
 #[path = "server/tool_limits.rs"]

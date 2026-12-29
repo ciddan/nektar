@@ -47,8 +47,8 @@ use super::suggest::{self, Suggesting};
 use super::summary::{self, Summarize};
 use super::title::{self, Naming};
 use super::tools::{
-    Args, Call, Given, ImageSearching, Outcome, ReadCall, Sandboxed, Settled, Tools,
-    memory_settled, settled_notes, told,
+    Args, Call, Given, Outcome, ReadCall, Sandboxed, Settled, Tools, memory_settled, settled_notes,
+    told,
 };
 use super::unread::{self, Unread, sent_args};
 use super::{End, Kind, Phase, Turn, TurnEvent, TurnSettings};
@@ -123,7 +123,6 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         mut summarize,
         sandboxed,
         limits,
-        image_search,
         speak,
     } = setup;
     let mut stop = turn.stopping();
@@ -159,7 +158,6 @@ async fn write(app: Arc<App>, turn: Arc<Turn>, setup: Setup) {
         pictures: summarize.pictures,
         sandboxed,
         limits,
-        image_search,
     };
     let mut request = first_request(&app, &mut reply, asked).await;
     let mut room = Room::new(&request, &mut branch, &mut summarize, settings.max_tokens);
@@ -266,8 +264,6 @@ struct Asked<'a> {
     sandboxed: Option<Sandboxed>,
     /// Settings' limits on what the answer's tools do
     limits: AnswerLimits,
-    /// Settings' image search
-    image_search: ImageSearching,
 }
 
 /// A turn's request to the model, which grows with each round, and what goes with it.
@@ -405,7 +401,6 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         pictures,
         sandboxed,
         limits,
-        image_search,
     } = asked;
     let end = branch.len();
     // Nektar's look at pictures stays one as it goes on
@@ -418,7 +413,6 @@ async fn first_request(app: &Arc<App>, reply: &mut Reply, asked: Asked<'_>) -> R
         app,
         settings,
         limits,
-        image_search,
         skills: &skills,
         chosen: chosen.as_ref(),
         sees: pictures,
@@ -1397,8 +1391,6 @@ pub struct Setup {
     pub sandboxed: Option<Sandboxed>,
     /// Settings' limits on what the answer's tools do
     pub limits: AnswerLimits,
-    /// Settings' image search
-    pub image_search: ImageSearching,
     /// the voice the reply is read aloud in, as it's written, when its conversation asks
     pub speak: Option<crate::speech::Voice>,
 }

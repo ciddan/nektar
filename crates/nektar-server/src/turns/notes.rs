@@ -14,9 +14,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
-use super::{Begun, Kind, TurnSettings, empty_reply, reply_setup, run, stored_for, watch_turn};
+use super::begin::start_reply;
+use super::{Begun, Kind, TurnSettings, empty_reply};
 use crate::App;
-use crate::store::{Message, Role, TrainingNote, now_ms};
+use crate::store::{Message, Role, Store, TrainingNote, now_ms};
 
 /// A note to put in a chat.
 pub(super) struct Note {
@@ -90,7 +91,6 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
     };
     let failed = |error| {
         tracing::warn!("saving a note in a chat: {error}");
-        app.turns.forget(&turn);
         Posted::Failed
     };
 
@@ -100,29 +100,22 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
             .store
             .run(move |store| store.add_event(&conversation, saved, None))
             .await;
-        if let Err(error) = posted {
-            return failed(error);
-        }
         app.turns.forget(&turn);
-        return Posted::Quiet(note);
+        return match posted {
+            Ok(_) => Posted::Quiet(note),
+            Err(error) => failed(error),
+        };
     };
     // the answer: written as the reply the note is about was
     let answer = empty_reply(answer_id, &note.id, created + 1);
     let begun = Begun::Event(note.clone(), answer.clone());
-    let stored = app
-        .store
-        .run(move |store| {
-            let (entry, _) = store.conversation(&conversation)?;
-            stored_for(store, begun, entry, None)
-        })
-        .await;
-    let stored = match stored {
-        Ok(stored) => stored,
-        Err(error) => return failed(error),
+    let save = move |store: &Store| {
+        let (entry, _) = store.conversation(&conversation)?;
+        Ok((begun.save(store, entry, None)?, ()))
     };
-    let setup = reply_setup(app, &turn, String::new(), stored, answer.clone(), settings).await;
-    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, None));
-    tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
+    if let Err(error) = start_reply(app, &turn, settings, None, save).await {
+        return failed(error);
+    }
     Posted::Answered {
         note,
         answer,

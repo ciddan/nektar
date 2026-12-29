@@ -26,14 +26,6 @@ pub(super) struct Looking {
     found: Vec<FoundPicture>,
 }
 
-impl Looking {
-    /// The most pictures the model may look at in the answer.
-    fn most(&self, shared: &Shared) -> usize {
-        let coding = shared.coding.as_ref();
-        coding.map_or(self.searching.views, |c| c.sandboxed.limits.views)
-    }
-}
-
 impl Family for Looking {
     type Tool = Tool;
 
@@ -41,7 +33,7 @@ impl Family for Looking {
     async fn of(given: &Given<'_>, shared: &mut Shared) -> Option<Self> {
         let offered = shared.offered;
         (offered.code || offered.images).then(|| Looking {
-            searching: given.image_search,
+            searching: ImageSearching::of(given.limits),
             found: given.known.iter().flat_map(found_in).collect(),
         })
     }
@@ -65,12 +57,12 @@ impl Family for Looking {
 
     fn definition(&self, Tool::View: Tool, shared: &Shared) -> Value {
         let offered = shared.offered;
-        view::view_tool(self.most(shared), offered.code, offered.images)
+        view::view_tool(self.searching.views, offered.code, offered.images)
     }
 
     fn rounds(&self, tool: Tool, shared: &Shared) -> usize {
         if self.offers(tool, shared) {
-            self.most(shared)
+            self.searching.views
         } else {
             0
         }
@@ -87,7 +79,7 @@ impl Family for Looking {
         // this answer's searches, then the chat's
         let mut found = found_in(&at.reply.message);
         found.extend(self.found.iter().cloned());
-        let most = self.most(at.shared);
+        let most = self.searching.views;
         Ok(view::view_image(at, &found, most).await)
     }
 

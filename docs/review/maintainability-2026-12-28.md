@@ -414,6 +414,17 @@ Duplication · medium · S–M · confirmed
 
 **Change.** One `start_reply_turn(…)`, and one struct of limits passed whole.
 
+**Fixed on `tool-shape`.** `start_reply` (`src/turns/begin.rs`) starts every turn that writes a
+reply: the page's, the queue's and the notes' each say what is saved, and it saves that, starts the
+turn and has it watched, or frees the runner when that fails. What each does besides when it fails
+is meant, and still its own: the page is told why, a queued message is dropped or held, and a note
+is tried later or let go. A turn that only writes a summary has a start of its own (`start_summary`),
+as it writes no reply. `AnswerLimits` is handed on whole, safe search in it, so a new limit is a
+line in `page_limits.rs` and where it is used. What a turn is written from moved to `begin.rs` with
+it, which leaves `turns/mod.rs` 930 lines, the registry, the routes and the event stream among
+them. Still standing: `Stored`, `Setup` and `Asked` hand on one by one what isn't a limit, as the
+branch, the skills and the reasoning level.
+
 ### C9. Every step change re-sends the whole steps array, and the turn's event log is never trimmed
 
 Brittleness · medium · S–M · the mechanism confirmed and re-read; the cost is suspected, not

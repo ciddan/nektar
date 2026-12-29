@@ -15,7 +15,7 @@ use super::shared::Calling;
 use super::{CLONE_TOOL, DOWNLOAD_TOOL, INSTALL_TOOL};
 use crate::App;
 use crate::fetch;
-use crate::page_limits::{CodeLimits, DownloadLimits};
+use crate::page_limits::{AnswerLimits, CodeLimits};
 use crate::sandbox::{self, GivenDocument, Language, TurnFolder};
 use crate::turns::reply::Reply;
 use crate::turns::request::{Picture, UsedSkill, cut, loadable_picture, size_text};
@@ -65,13 +65,13 @@ pub struct Sandboxed {
     /// the languages the conversation had packages of when the turn began: `node`, `deno`,
     /// `python`
     pub packages: Vec<String>,
-    pub limits: CodeLimits,
-    pub downloads: DownloadLimits,
 }
 
 /// The sandbox in a turn: its folder, made at the first run and removed with the turn.
 pub(super) struct Coding {
     pub(super) sandboxed: Sandboxed,
+    /// Settings' limits on what the answer does there, and besides
+    pub(super) limits: AnswerLimits,
     pub(super) folder: Option<TurnFolder>,
     pub(super) runs: usize,
     /// the repositories cloned in the answer
@@ -92,9 +92,10 @@ pub(super) struct Coding {
 
 impl Coding {
     /// That of an answer, before it has done anything there.
-    pub(super) fn new(sandboxed: Sandboxed) -> Self {
+    pub(super) fn new(sandboxed: Sandboxed, limits: AnswerLimits) -> Self {
         Self {
             sandboxed,
+            limits,
             folder: None,
             runs: 0,
             clones: 0,
@@ -174,7 +175,7 @@ pub(super) async fn run_code(at: Calling<'_>) -> Outcome {
     // the pictures a workflow may be handed, where the conversation runs workflows: the
     // pictures the code writes join them
     let pictures = shared.comfy.as_ref().map(|_| &mut shared.in_chat);
-    let limits = coding.sandboxed.limits;
+    let limits = coding.limits.code;
     if coding.runs >= limits.runs {
         let told = "Run limit reached for this answer: answer now with what you have.";
         return Outcome::past_limit(told);
@@ -283,7 +284,7 @@ pub(super) async fn folder<'a>(
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| format!("Couldn't give the sandbox the files: {e}"))?;
-            made.set_limits(coding.sandboxed.limits.sandbox());
+            made.set_limits(coding.limits.code.sandbox());
             // the conversation's scratch folder, which the turn's runs start from and change
             if let Some(kept) = app.scratch.folder(&reply.conversation) {
                 let path = made.path().to_owned();

@@ -33,13 +33,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::begin::{Begins, Chat, start_reply, stored_from};
 use super::finish::Finish;
-use super::{
-    Chat, Kind, Turn, TurnSettings, empty_reply, reply_setup, run, stored_from, watch_turn,
-};
+use super::{Kind, Turn, TurnSettings, empty_reply};
 use crate::App;
 use crate::json::reply;
-use crate::store::{Conversation, Error, Message, Queued};
+use crate::store::{Conversation, Error, Message, Queued, Store};
 use crate::store_routes::{check_page, failure, json_body, parse};
 use crate::telemetry::{metrics, queued};
 
@@ -105,7 +104,6 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
             Ok(next) => return Some(next),
             Err(NotSent::Never(why)) => {
                 tracing::warn!("sending a queued message: {why}");
-                app.turns.forget(&turn);
                 // a message that can't be sent is dropped, but one in a binned chat waits there
                 let _ = app
                     .store
@@ -117,7 +115,6 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
             }
             Err(NotSent::NotNow(why)) => {
                 tracing::warn!("sending a queued message, which is kept: {why}");
-                app.turns.forget(&turn);
                 let held = app
                     .store
                     .run(move |store| store.hold_queue(&chat, after.as_deref(), true))
@@ -131,44 +128,32 @@ pub async fn start_next(app: &Arc<App>) -> Option<Next> {
     }
 }
 
-/// Sends queued message `item` as turn `turn`, which has the runner.
+/// Sends queued message `item` as turn `turn`, which has the runner, and hasn't when it isn't
+/// sent.
 async fn send(app: &Arc<App>, turn: &Arc<Turn>, item: Queued) -> Result<Next, NotSent> {
     let settings = item.settings;
-    settings.check().map_err(|why| NotSent::Never(why.into()))?;
+    let checked = settings.check();
     let link = queued::take(&item.id);
     let (id, reply_id, skill) = (item.id, turn.reply(), item.skill);
-    let stored = app
-        .store
-        .run(move |store| {
-            let started =
-                store.start_queued(&id, |q| empty_reply(reply_id, &q.id, q.created + 1))?;
-            // the conversation as it is now: a level chosen since the message was queued counts
-            let chat = Chat::of(&started.conversation);
-            let stored = stored_from(
-                store,
-                started.branch,
-                Some(started.answer.clone()),
-                &chat,
-                skill,
-            )?;
-            Ok((
-                started.conversation.title,
-                stored,
-                started.question,
-                started.answer,
-            ))
-        })
-        .await;
-    let (given, stored, question, answer) = stored?;
-    let setup = reply_setup(app, turn, given, stored, answer.clone(), settings).await;
-    let work = tokio::spawn(run::run(app.clone(), turn.clone(), setup, Some(link)));
+    let save = move |store: &Store| {
+        checked.map_err(Error::Invalid)?;
+        let started = store.start_queued(&id, |q| empty_reply(reply_id, &q.id, q.created + 1))?;
+        // the conversation as it is now: a level chosen since the message was queued counts
+        let chat = Chat::of(&started.conversation);
+        let begins = Begins {
+            given: started.conversation.title,
+            reply: started.answer.clone(),
+            stored: stored_from(store, started.branch, &chat, skill)?,
+        };
+        Ok((begins, (started.question, started.answer)))
+    };
+    let (question, reply) = start_reply(app, turn, settings, Some(link), save).await?;
     count_queued(app).await;
-    tokio::spawn(watch_turn(app.clone(), turn.clone(), work));
     Ok(Next {
         turn: turn.id.clone(),
         conversation: turn.conversation.clone(),
         question,
-        reply: answer,
+        reply,
     })
 }
 

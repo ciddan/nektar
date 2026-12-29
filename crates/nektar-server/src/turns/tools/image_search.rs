@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use super::DOWNLOAD_TOOL;
@@ -15,7 +15,7 @@ use super::pictures::keep_picture;
 use super::view::VIEW_TOOL;
 use super::web::Asked;
 use crate::App;
-use crate::page_limits::{CodeLimits, WebLimits};
+use crate::page_limits::AnswerLimits;
 use crate::turns::steps::{FoundPicture, ImageSearchStep};
 use crate::web::{PictureSearch, SafeSearch, WebError};
 
@@ -54,28 +54,18 @@ pub struct ImageSearching {
     pub views: usize,
 }
 
-impl Default for ImageSearching {
-    fn default() -> Self {
-        ImageSearching {
-            most: WebLimits::default().image_results,
-            safe: SafeSearch::Moderate,
-            views: CodeLimits::default().views,
-        }
-    }
-}
-
 impl ImageSearching {
     /// How many pictures a search returns that asks for `count`: the most, when it doesn't say.
     pub fn count(self, count: Option<usize>) -> usize {
         count.map_or(self.most, |n| n.clamp(1, self.most))
     }
 
-    /// What Settings has, each kept within its bounds; the defaults where it has none.
-    pub fn from_settings(settings: &Map<String, Value>) -> Self {
+    /// That of an answer with these limits.
+    pub fn of(limits: AnswerLimits) -> Self {
         ImageSearching {
-            most: WebLimits::from_settings(settings).image_results,
-            safe: SafeSearch::from_setting(settings.get("imageSafeSearch").and_then(Value::as_str)),
-            views: CodeLimits::from_settings(settings).views,
+            most: limits.web.image_results,
+            safe: limits.safe_search,
+            views: limits.code.views,
         }
     }
 }
@@ -296,8 +286,10 @@ mod tests {
 
     #[test]
     fn settings_are_kept_within_their_bounds() {
-        let read = |settings: Value| ImageSearching::from_settings(settings.as_object().unwrap());
-        assert_eq!(read(json!({})), ImageSearching::default());
+        let read = |settings: Value| {
+            ImageSearching::of(AnswerLimits::from_settings(settings.as_object().unwrap()))
+        };
+        assert_eq!(read(json!({})), ImageSearching::of(AnswerLimits::default()));
         let set = read(json!({"imageResults": 20, "imageSafeSearch": "off", "codeViews": 7}));
         assert_eq!((set.most, set.safe, set.views), (20, SafeSearch::Off, 7));
         let wild = read(json!({"imageResults": 1000, "imageSafeSearch": "none", "codeViews": 0}));
@@ -317,7 +309,7 @@ mod tests {
         let count = |most, count| {
             let searching = ImageSearching {
                 most,
-                ..ImageSearching::default()
+                ..ImageSearching::of(AnswerLimits::default())
             };
             searching.count(count)
         };
