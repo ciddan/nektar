@@ -113,6 +113,7 @@ test('the model loads the skill that fits, and later turns keep it', async ({ pa
   // asked to load it again, the model is told it has it
   flm.skillCall = 'Image prompts'
   await send(page, 'and a bird')
+  await expect(repliesIn(page)).toHaveCount(3)
   await expectOnlyAnswer(lastReply(page), 'Hello there!')
   expect(text(flm.last.messages.at(-1))).toContain('already loaded')
   await expect(lastReply(page).locator('.used-skill')).toHaveCount(0)
