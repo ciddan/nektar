@@ -210,11 +210,11 @@ async fn a_chat_whose_note_fails_holds_up_no_other_chat_s() {
     let db = rusqlite::Connection::open(data).unwrap();
     db.execute_batch(
         "CREATE TRIGGER full BEFORE INSERT ON messages
-         WHEN NEW.conversation_id = 'one' AND NEW.id NOT IN ('one-q', 'one-r')
+         WHEN NEW.conversation_id = 'one' AND json_extract(NEW.body, '$.event') = 'picture'
          BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
     )
     .unwrap();
-    let settings = json!({"model": "qwen3:0.6b", "web": false});
+    // Each is queued, and sent when the runner is free: a note being tried again may have it.
     let asks_for_a_picture = async |chat: &str| {
         nektar
             .flm
@@ -223,14 +223,14 @@ async fn a_chat_whose_note_fails_holds_up_no_other_chat_s() {
             "generate_image",
             json!({"skill": "Portraits", "file": "portrait.json"}),
         );
-        let (q, r) = (format!("{chat}-q"), format!("{chat}-r"));
-        let start = turn_request(chat, question(&q, None, "A fox"), &r, settings.clone());
-        whole_turn(&nektar, start).await;
+        let queued = enqueue(&nektar, chat, &format!("{chat}-q"), None).await;
+        assert_eq!(queued.status, 200, "{}", queued.text());
     };
     asks_for_a_picture("one").await;
     eventually("the first chat's note waits", async || {
         let jobs = jobs_in(&nektar, "one").await;
-        found_if(jobs[0]["landed"] == true, format!("{jobs:?}"))
+        let landed = jobs.first().is_some_and(|job| job["landed"] == true);
+        found_if(landed, format!("{jobs:?}"))
     })
     .await;
 
@@ -241,8 +241,8 @@ async fn a_chat_whose_note_fails_holds_up_no_other_chat_s() {
 
     // the first chat's comes as the next turn ends
     db.execute_batch("DROP TRIGGER full").unwrap();
-    let start = turn_request("three", question("q", None, "Hello"), "r", settings.clone());
-    whole_turn(&nektar, start).await;
+    let queued = enqueue(&nektar, "three", "q", None).await;
+    assert_eq!(queued.status, 200, "{}", queued.text());
     let messages = messages_when(&nektar, "one", 3).await;
     assert_eq!(messages[2]["event"], "picture", "{messages:?}");
 }
