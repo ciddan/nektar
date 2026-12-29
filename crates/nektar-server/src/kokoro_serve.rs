@@ -138,6 +138,8 @@ impl KokoroServe {
     /// What the Settings page shows.
     pub async fn status(&self) -> Status {
         let settings = self.settings();
+        // read with the settings, before the wait for the port: the card is of one moment
+        let settings_error = self.managed.settings_error();
         let applies = |started: &_| *started == settings;
         let standing = self.managed.standing(applies).await;
         let (command, command_error) = match settings.program() {
@@ -153,7 +155,7 @@ impl KokoroServe {
             reason: standing.reason,
             url: self.url(),
             settings,
-            settings_error: self.managed.settings_error(),
+            settings_error,
             config_file: self.managed.config_file().map(Path::to_owned),
             log: self.managed.supervisor.log_file().to_owned(),
             command,

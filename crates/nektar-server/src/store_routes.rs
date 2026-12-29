@@ -348,7 +348,10 @@ async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Requ
         .await;
     if let Ok((copy, _)) = &forked {
         let (stores, from, to) = (app.clone(), id.clone(), copy.id.clone());
+        // what the log says of it is the request's, as while each was copied by itself
+        let request = tracing::Span::current();
         let copied = tokio::task::spawn_blocking(move || {
+            let _request = request.enter();
             for store in stores.chat_stores() {
                 // what it isn't given, the fork's replies are told to clone or install again
                 if let Err(error) = store.copy(&from, &to) {

@@ -112,6 +112,8 @@ impl FlmServe {
     /// who started it, and the settings.
     pub async fn status(&self) -> Status {
         let settings = self.settings();
+        // read with the settings, before the wait for the port: the card is of one moment
+        let settings_error = self.managed.settings_error();
         let standing = self
             .managed
             .standing(|started| started.settings == settings)
@@ -120,7 +122,7 @@ impl FlmServe {
             available: self.managed.is_managed(),
             reason: standing.reason,
             settings,
-            settings_error: self.managed.settings_error(),
+            settings_error,
             log: self.managed.supervisor.log_file().to_owned(),
             state: standing.state,
             applied: standing.applied,

@@ -179,22 +179,26 @@ impl LlamaServe {
     /// command it runs, and the settings.
     pub async fn status(&self) -> Status {
         let settings = self.settings();
+        // read with the settings, before the wait for the port: the card is of one moment
+        let (settings_error, models_dir) = (self.managed.settings_error(), self.models_dir());
         let applies = |started: &_| *started == settings;
         let standing = self.managed.standing(applies).await;
-        let (command, command_error) = match crate::commands::find(settings.command()) {
-            _ if !self.is_managed() => (None, None),
-            Ok(path) => (Some(path), None),
-            Err(why) => (None, Some(why)),
+        let managed = self.is_managed();
+        let found = managed.then(|| crate::commands::find(settings.command()));
+        let (command, command_error) = match found {
+            None => (None, None),
+            Some(Ok(path)) => (Some(path), None),
+            Some(Err(why)) => (None, Some(why)),
         };
         Status {
-            available: self.is_managed(),
+            available: managed,
             reason: standing.reason,
             url: self.url(),
             settings,
-            settings_error: self.managed.settings_error(),
+            settings_error,
             config_file: self.managed.config_file().map(Path::to_owned),
             log: self.managed.supervisor.log_file().to_owned(),
-            models_dir: self.models_dir(),
+            models_dir,
             default_models_dir: self.default_models_dir.clone(),
             command,
             command_error,
