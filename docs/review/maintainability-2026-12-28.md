@@ -523,6 +523,20 @@ Brittleness · medium-low · S–M, piecemeal · the pattern confirmed; flakines
 in the stand-ins for the checks that nothing happened. The good pattern is there at
 `tests/server.rs:12651` (`gated.asked_for(2).await`).
 
+**Partly done on `tests-off-the-clock`.** `tests/server/waiting.rs` has the ways to wait:
+`eventually`, with one deadline of two minutes, and a failure that says what was waited for;
+`never_within` and `comes_to_rest` for the checks that nothing happens. The helpers with budgets of
+their own and the hand-written loops are on it. FLM's stand-in holds a reply, Kokoro's its audio
+and a removal its end until the test lets go, and "a few looks" are requests RunPod's stand-in
+counted. A port given out is held until the tests end (`fake_flm::held_port`), those the server
+picks among them. Under load, 4 copies of the suite at once, 19 runs of 20 failed before; what
+fails still is one test, now and then, by a race in the server: a chat that asks for a training
+while the watcher looks can be told of the pod twice, by the answer and by a note
+(`tell_of_pod`, `src/turns/tools/training.rs`). Still standing: that race, a few waits for which
+there is no sign (flm serve isn't started, nothing is rented), and the `cargo build`s in the
+harness: Cargo gives a test the paths of its own package's programs only, and at a path guessed
+instead there may be one built earlier, which would be tested unnoticed.
+
 ### C13. `App` is the only seam, and layers reach across it
 
 Factoring · low-medium · M, piecemeal · confirmed
@@ -748,6 +762,15 @@ a sub-reviewer's reading, with the spot-checks named
 crate. Stand-ins that refuse what the real service would. `eventually` and `never_within`
 helpers. A small control route on the stand-in programs, so that the browser tests use them and
 not their own.
+
+**Partly done on `tests-off-the-clock`.** `serve()` and `Record` (`crates/fake-flm/src/serve.rs`)
+are what the six stand-ins and the tests' own little servers are made of. RunPod's stand-in refuses
+a pod asked for without an `Idempotency-Key` of its own, and makes one of a request that comes
+twice. The stand-in podman refuses flags Nektar has never given, sizes and numbers that aren't, a
+mount whose folder isn't there and a name that is taken. The podman wrapper is written once for the
+Rust tests (`src/commands/testing.rs`). The waits are C12's. Still standing: the 8 tests that need
+the real Podman, the services faked in Rust and in TypeScript, the control route, the ways to
+inject a failure, which each stand-in still has of its own, and the wrapper in `e2e/backend.ts`.
 
 ### E5. Limits a user can run into are still constants
 

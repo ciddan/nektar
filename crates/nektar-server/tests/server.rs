@@ -1631,7 +1631,8 @@ async fn saves_of_one_entry_are_made_in_the_order_they_came() {
         let path = "/store/skills/one";
         sent(nektar.server.addr, "PUT", path, Some(&skill), &PAGE).await
     };
-    for round in 0..10 {
+    // often: in one round, saves made in any order may still end in this one
+    for round in 0..30 {
         let mut saves = Vec::new();
         for n in 0..6 {
             // each as soon as the one before it is sent, which is still being saved
