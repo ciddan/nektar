@@ -111,6 +111,7 @@ test('a reply being written for another page is followed once this one comes bac
   const other = await otherPage(context, app, 'Line')
   await send(other, 'a slow one')
   await expect(lastReply(other)).toContainText('xxx')
+  flm.trickle()
 
   await comeBack(page)
   await expect(page.getByText('a slow one', { exact: true })).toBeVisible()

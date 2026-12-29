@@ -288,10 +288,11 @@ test('Escape that closes the reply’s picture leaves the reply going', async ({
   flm.skillCall = 'Portraits'
   flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
   await page.goto(app)
-  // the reply after the picture is held, still going while the picture is shown large
+  // the reply after the picture is a slow one, still going while the picture is shown large
   flm.hold()
   await send(page, 'a slow fox, please')
   await expect(answerOf(lastReply(page))).toContainText('xxx')
+  flm.trickle()
 
   const lightbox = page.locator('dialog.lightbox')
   await lastReply(page).locator('.outpic').click()

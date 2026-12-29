@@ -53,19 +53,28 @@ test('another page follows the reply being written, and can stop it', async ({
   await page.goto(app)
   await send(page, 'a slow one')
   await expect(answerOf(lastReply(page))).toContainText('xxx')
+  flm.trickle()
 
   const other = await context.newPage()
   await other.goto(app)
   await openConversation(other, 'a slow one')
   await expect(answerOf(lastReply(other))).toContainText('xxxxxxxx')
+  // the stop is a while on its way, and words go on arriving meanwhile
+  const shown = async (on: Page) => (await answerOf(lastReply(on)).textContent())?.trim() ?? ''
+  const written = async () => (await shown(page)).length
+  await other.route('**/stop', async (route) => {
+    const before = await written()
+    await expect.poll(written).toBeGreaterThan(before + 2)
+    await route.continue()
+  })
   await other.getByRole('button', { name: 'Stop' }).click()
   for (const each of [page, other]) {
     await expect(lastReply(each)).toContainText('Stopped.')
     await expect(writing(each)).toHaveCount(0)
   }
   await expect.poll(async () => (await savedReply(app, 'a slow one'))?.finish).toBe('aborted')
-  const shown = await answerOf(lastReply(page)).textContent()
-  expect((await savedReply(app, 'a slow one'))?.content).toBe(shown?.trim())
+  const saved = (await savedReply(app, 'a slow one'))?.content
+  for (const each of [page, other]) expect(await shown(each)).toBe(saved)
   await expect.poll(() => flm.disconnects).toBe(1)
 })
 

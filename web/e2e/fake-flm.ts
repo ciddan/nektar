@@ -8,8 +8,10 @@
 //
 // A chat with "slow" in it gets a reply of 200 pieces. A test that acts while a reply is written
 // holds it: after `hold(n)`, each reply stops after n pieces and is still being written until the
-// test calls `release()`, or `more(n)` for the next few. A test about the stream itself, such as
-// the thread following a growing reply, sets `delay` for a pause between the pieces.
+// test calls `release()`, or `more(n)` for the next few. A test that stops a reply lets it
+// `trickle()` first, as words arrive around the stop then, but never its last. A test about the
+// stream itself, such as the thread following a growing reply, sets `delay` for a pause between
+// the pieces.
 // A request ending in a message containing "long one" is cut off (finish_reason "length"); one
 // asking for a summary of the conversation is answered with SUMMARY. A request for a
 // conversation's title goes in `titleRequests` instead, and gets `title`: nothing, unless a test
@@ -163,6 +165,9 @@ export interface ChatBody {
   tools?: ChatTool[]
 }
 
+/** the pieces of a "slow" reply */
+const SLOW_PIECES = 200
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** The stand-in SearXNG's engines, as its /config lists them. */
@@ -278,6 +283,13 @@ export class FakeFlm {
   /** Lets each held reply send `pieces` more, and holds it again. */
   more(pieces = 10) {
     this.allow(this.allowed + pieces)
+  }
+
+  /** Lets a held "slow" reply go on, a piece every `ms`, for a test that stops it meanwhile. It is
+   * held again shortly before its end: however late the stop comes, there is a reply to stop. */
+  trickle(ms = 100) {
+    this.delay = ms
+    this.allow(SLOW_PIECES - 10)
   }
 
   /** Lets the held replies go on to their end, and holds no more. */
@@ -459,7 +471,8 @@ export class FakeFlm {
       ? [this.title].filter(Boolean)
       : asked.includes('Summarize the conversation')
         ? [SUMMARY]
-        : (this.replyPieces ?? (slow ? Array<string>(200).fill('x') : ['Hello', ' there', '!']))
+        : (this.replyPieces ??
+          (slow ? Array<string>(SLOW_PIECES).fill('x') : ['Hello', ' there', '!']))
     const paced = slow || (!naming && this.replyPieces !== null)
     const ending = asked.includes('long one') ? 'length' : 'stop'
     const brokenAfter = wrong?.brokenAfter

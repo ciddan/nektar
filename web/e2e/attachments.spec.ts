@@ -286,6 +286,7 @@ test('Escape that closes something leaves the reply going', async ({ page, app, 
   flm.hold()
   await send(page, 'a slow one')
   await expect(answerOf(lastReply(page))).toContainText('xxx')
+  flm.trickle()
 
   const lightbox = page.locator('dialog.lightbox')
   await questionsIn(page).locator('.msgimg').click()

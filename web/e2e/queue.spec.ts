@@ -89,10 +89,12 @@ test('Escape holds the queue: Send sends one alone, Resume the rest', async ({
   await send(page, 'second')
   await expect(queued(page)).toHaveCount(2)
 
+  flm.trickle(20)
   await page.keyboard.press('Escape')
   await expect(lastReply(page)).toContainText('Stopped.')
   await expect(queued(page).filter({ hasText: 'Waiting' })).toHaveCount(2)
   await expect(page.locator('.queued__held')).toContainText('Stopped: the queued messages wait.')
+  flm.delay = 0
   flm.release()
 
   // Send: that one goes, alone, after the stopped reply
@@ -182,6 +184,7 @@ test('a reply joined before the server has saved it never takes another messageâ
   await send(page, 'next one')
   await expect(queued(page)).toHaveCount(1)
   await expect.poll(async () => (await getQueue(app)).length).toBe(1)
+  flm.trickle(20)
   await page.keyboard.press('Escape')
   await expect(lastReply(page)).toContainText('Stopped.')
   await expect(queued(page)).toContainText('Waiting')
@@ -196,13 +199,14 @@ test('a reply joined before the server has saved it never takes another messageâ
     served++
     await route.fulfill({ json: stale })
   })
-  // (the reply to it is held too, so it is still being written when the page joins it)
+  // (the reply to it trickles too, so it is still being written when the page joins it)
   await queued(page).getByTitle('Send it now').click()
 
   await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('next one')
   expect(served).toBe(2)
   await expect(repliesIn(page).first()).toContainText('Stopped.')
+  flm.delay = 0
   flm.release()
   await expect(answerOf(lastReply(page))).toHaveText('x'.repeat(200))
   await expect(repliesIn(page)).toHaveCount(2)

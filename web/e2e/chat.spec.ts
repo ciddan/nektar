@@ -66,6 +66,7 @@ test('Escape stops a reply', async ({ page, app, flm }) => {
   flm.hold()
   await send(page, 'a slow one')
   await expect(answerOf(lastReply(page))).toContainText('xxx')
+  flm.trickle(20)
   await page.keyboard.press('Escape')
   await expect(lastReply(page)).toContainText('Stopped.')
   await expect.poll(() => flm.disconnects).toBe(1) // FLM saw the reply end
