@@ -2,6 +2,7 @@
 // it as it opens, for its tile; the card can ask the server to measure the folders again.
 import type { DiskUse } from './server-types'
 import * as store from './store-api'
+import { errorMessage } from './util'
 
 export const diskUse = $state({
   /** null until the server answers */
@@ -18,7 +19,7 @@ export async function loadDiskUse(again = false) {
     diskUse.shown = await store.getDiskUse(again)
     diskUse.error = ''
   } catch (e) {
-    diskUse.error = e instanceof Error ? e.message : String(e)
+    diskUse.error = errorMessage(e)
   } finally {
     diskUse.measuring = false
   }

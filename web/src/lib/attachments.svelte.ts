@@ -11,7 +11,7 @@ import { engine, readsImages, refresh } from './engine.svelte'
 import { codeOn } from './sandbox.svelte'
 import { settings } from './settings.svelte'
 import { MAX_ORIGINAL, uploadOriginal, uploadPicture } from './store-api'
-import { byteSize } from './util'
+import { byteSize, errorMessage } from './util'
 
 /** the longer side of an attached picture: larger ones are scaled down before sending */
 const IMAGE_SIDE = 1280
@@ -141,7 +141,7 @@ export async function addDocs(files: File[], say: (message: string) => void) {
         if (d.images.length && !readsImages())
           say('Some pages are scans: only a model that reads images can see them.')
       } catch (e) {
-        const why = e instanceof Error ? e.message : String(e)
+        const why = errorMessage(e)
         const original = await kept
         const d = doc()
         if (!d) return

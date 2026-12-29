@@ -2,6 +2,7 @@
 // of its models to offer. Saving uses it at once, so the model menu is checked again after.
 import * as api from './api'
 import { refresh } from './engine.svelte'
+import { errorMessage } from './util'
 
 export const remoteApi = $state({
   /** null until the server answers, or when it doesn't */
@@ -43,7 +44,7 @@ export async function saveRemote(change: Partial<api.RemoteSettings>, key?: stri
     )
     remoteApi.error = ''
   } catch (e) {
-    remoteApi.error = e instanceof Error ? e.message : String(e)
+    remoteApi.error = errorMessage(e)
     await loadRemote()
   } finally {
     remoteApi.busy = false

@@ -6,7 +6,7 @@
   import { chosen, modelName } from './engine.svelte'
   import LimitField from './LimitField.svelte'
   import type { Bounds } from './limits'
-  import { addMemory, forgetMemory, loadAfterSettings, loadMemories, memories, places, reason, restoreMemory } from './memories.svelte'
+  import { addMemory, forgetMemory, loadAfterSettings, loadMemories, memories, places, restoreMemory } from './memories.svelte'
   import MemoryCard from './memories/MemoryCard.svelte'
   import MemoryEditor from './memories/MemoryEditor.svelte'
   import MemoryRow from './memories/MemoryRow.svelte'
@@ -15,7 +15,7 @@
   import { projects } from './projects.svelte'
   import type { Memory } from './server-types'
   import { type MemoryApproval, settings } from './settings.svelte'
-  import { fmt, nf } from './util'
+  import { fmt, nf, errorMessage } from './util'
 
   const range = ({ least, most }: Bounds) => `${nf(least)} to ${nf(most)}`
 
@@ -70,7 +70,7 @@
       await work()
       return true
     } catch (error) {
-      problem = reason(error)
+      problem = errorMessage(error)
       return false
     }
   }

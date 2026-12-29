@@ -4,6 +4,7 @@
 import * as api from './api'
 import { refresh } from './engine.svelte'
 import { pullFollower } from './pulls'
+import { errorMessage } from './util'
 
 export const llama = $state({
   data: null as api.LlamaListing | null,
@@ -25,7 +26,7 @@ export async function loadLlama(): Promise<void> {
     // a download started elsewhere, or before the page was reloaded
     if (data.pull && data.pull.id !== llama.pull?.id) void follow(data.pull)
   } catch (e) {
-    llama.error = e instanceof Error ? e.message : String(e)
+    llama.error = errorMessage(e)
   } finally {
     llama.loading = false
   }
@@ -73,6 +74,6 @@ export async function stopDownload(id: string): Promise<void> {
   try {
     await api.cancelLlamaPull(id)
   } catch (e) {
-    llama.pullError = e instanceof Error ? e.message : String(e)
+    llama.pullError = errorMessage(e)
   }
 }

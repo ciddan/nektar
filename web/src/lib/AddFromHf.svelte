@@ -6,7 +6,7 @@
   import type { HfFile, HfQuantization, HfRepo } from './api'
   import * as api from './api'
   import { download } from './llama-models.svelte'
-  import { byteSize } from './util'
+  import { byteSize, errorMessage } from './util'
 
   /** Called once the download has started, or to close without one. */
   let { onclose }: { onclose: () => void } = $props()
@@ -67,7 +67,7 @@
       preselect(repo)
     } catch (failure) {
       repo = null
-      error = failure instanceof Error ? failure.message : String(failure)
+      error = errorMessage(failure)
     } finally {
       looking = false
     }
@@ -125,7 +125,7 @@
       given = ''
       onclose()
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure)
+      error = errorMessage(failure)
     } finally {
       starting = false
     }

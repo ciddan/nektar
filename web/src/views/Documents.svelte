@@ -42,6 +42,7 @@
   import { exportDocuments } from '../lib/export'
   import Icon from '../lib/Icon.svelte'
   import { isObject, typeFrom, validTopic, validType, type JsonObject } from '../lib/json-doc'
+  import { errorMessage } from '../lib/util'
 
   const TOPIC_RULE =
     "A topic can't be empty, start with a dot, hold a slash, or be longer than 100 characters (200 bytes)."
@@ -107,8 +108,6 @@
     else if (wanted) choose(wanted)
   })
 
-  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
   /** Does `then`, which replaces the copy being edited: at once when it has no changes, else
    * once the user agrees to discard them. */
   function unlessChanged(then: () => void) {
@@ -133,7 +132,7 @@
         jsonText = JSON.stringify(view.document, null, 2)
         jsonProblem = null
       } catch (error) {
-        problem = `Couldn’t open the proposal. ${reason(error)}`.trim()
+        problem = `Couldn’t open the proposal. ${errorMessage(error)}`.trim()
       }
     })
   }
@@ -144,7 +143,7 @@
     try {
       show(await readDocument(id))
     } catch (error) {
-      problem = `Couldn’t open the document. ${reason(error)}`.trim()
+      problem = `Couldn’t open the document. ${errorMessage(error)}`.trim()
     }
   }
 
@@ -163,7 +162,7 @@
     try {
       versions = await documentVersions(saved.id)
     } catch (error) {
-      problem = `Couldn’t read the versions. ${reason(error)}`.trim()
+      problem = `Couldn’t read the versions. ${errorMessage(error)}`.trim()
     }
   }
 
@@ -189,7 +188,7 @@
       draft.document = parsed as JsonObject
       jsonProblem = null
     } catch (error) {
-      jsonProblem = `The JSON tab's text isn't JSON yet: ${reason(error)}`
+      jsonProblem = `The JSON tab's text isn't JSON yet: ${errorMessage(error)}`
     }
   }
 
@@ -219,7 +218,7 @@
       show(done)
       note = made ? `Saved as version ${done.version}.` : 'Saved.'
     } catch (error) {
-      problem = `Couldn’t save it. ${reason(error)}`.trim()
+      problem = `Couldn’t save it. ${errorMessage(error)}`.trim()
     }
     saving = false
   }
@@ -235,7 +234,7 @@
       show(done)
       note = `Approved as you edited it: version ${done.version}.`
     } catch (error) {
-      problem = `Couldn’t approve it. ${reason(error)}`.trim()
+      problem = `Couldn’t approve it. ${errorMessage(error)}`.trim()
     }
     saving = false
   }
@@ -264,7 +263,7 @@
       await loadVersions()
       note = `Version ${version} is back, as version ${editing.saved?.version}.`
     } catch (error) {
-      problem = `Couldn’t restore it. ${reason(error)}`.trim()
+      problem = `Couldn’t restore it. ${errorMessage(error)}`.trim()
     }
   }
 
@@ -294,7 +293,7 @@
       query = ''
       await open(id)
     } catch (error) {
-      newProblem = reason(error)
+      newProblem = errorMessage(error)
     }
   }
 
@@ -302,7 +301,7 @@
     try {
       await deleteDocument(id)
     } catch (error) {
-      problem = `Couldn’t delete it. ${reason(error)}`.trim()
+      problem = `Couldn’t delete it. ${errorMessage(error)}`.trim()
       return
     }
     const next = documents.items[0]?.id
@@ -324,7 +323,7 @@
     try {
       await exportDocuments(type)
     } catch (error) {
-      listProblem = `Couldn’t export the ${type} documents. ${reason(error)}`.trim()
+      listProblem = `Couldn’t export the ${type} documents. ${errorMessage(error)}`.trim()
     }
   }
 
@@ -349,7 +348,7 @@
       const next = saved?.id ?? documents.items[0]?.id
       if (next) await open(next)
     } catch (error) {
-      listProblem = `Couldn’t import ${zip.name}. ${reason(error)}`.trim()
+      listProblem = `Couldn’t import ${zip.name}. ${errorMessage(error)}`.trim()
     }
     importing = false
   }

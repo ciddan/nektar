@@ -2,6 +2,7 @@
 // to the thread count starts it again; turning it off stops it.
 import * as api from './api'
 import { serveStateText } from './runners'
+import { errorMessage } from './util'
 
 export const kokoroServe = $state({
   /** null until the server answers, or when it doesn't */
@@ -74,7 +75,7 @@ async function apply(change: () => Promise<api.KokoroServeStatus>) {
     kokoroServe.status = await change()
     kokoroServe.error = ''
   } catch (e) {
-    kokoroServe.error = e instanceof Error ? e.message : String(e)
+    kokoroServe.error = errorMessage(e)
     await loadKokoroServe()
   } finally {
     kokoroServe.busy = false

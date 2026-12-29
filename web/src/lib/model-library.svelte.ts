@@ -2,6 +2,7 @@ import * as api from './api'
 import { refresh } from './engine.svelte'
 import { isPulling, pullFollower } from './pulls'
 import { settings } from './settings.svelte'
+import { errorMessage } from './util'
 
 export const library = $state({
   data: null as api.ModelLibrary | null,
@@ -56,7 +57,7 @@ export function loadLibrary(fresh = false): Promise<void> {
         }
       }
     } catch (e) {
-      library.error = e instanceof Error ? e.message : String(e)
+      library.error = errorMessage(e)
     }
   })().finally(() => {
     loading = null
@@ -97,7 +98,7 @@ export async function download(model: string) {
   try {
     void watch(await api.beginPull(model))
   } catch (e) {
-    library.actionError = e instanceof Error ? e.message : String(e)
+    library.actionError = errorMessage(e)
     const current = await api.currentPull().catch(() => null)
     if (current && isPulling(current)) void watch(current)
   } finally {
@@ -111,7 +112,7 @@ export async function stopPull(id: string) {
   try {
     await api.cancelPull(id)
   } catch (e) {
-    library.actionError = e instanceof Error ? e.message : String(e)
+    library.actionError = errorMessage(e)
   } finally {
     library.working = false
   }

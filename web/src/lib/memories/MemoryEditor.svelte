@@ -2,9 +2,10 @@
   // A memory being written or edited: its line, its details, and where it applies. In Settings'
   // list, and on the card of one that waits.
   import { onMount } from 'svelte'
-  import { places, reason } from '../memories.svelte'
+  import { places } from '../memories.svelte'
   import type { MemoryText } from '../server-types'
   import { settings } from '../settings.svelte'
+  import { errorMessage } from '../util'
 
   let {
     memory = { line: '', details: '', project_id: null },
@@ -41,7 +42,7 @@
       await onsave({ line, details, project_id: project })
       onclose()
     } catch (error) {
-      problem = `Couldn’t save it. ${reason(error)}`.trim()
+      problem = `Couldn’t save it. ${errorMessage(error)}`.trim()
     }
     busy = false
   }

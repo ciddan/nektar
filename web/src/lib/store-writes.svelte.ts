@@ -1,6 +1,7 @@
 // Queue writes to the same entry in order. A failure keeps its unsaved work for the next edit
 // or an explicit retry. Other entries can still save.
 import { SvelteMap } from 'svelte/reactivity'
+import { errorMessage } from './util'
 
 interface Work {
   label: string
@@ -66,7 +67,7 @@ async function flush(key: string, queue: Queue) {
 }
 
 const failure = (work: Work, error: unknown) =>
-  `Couldn’t save ${work.label}. ${String(error instanceof Error ? error.message : error)}`
+  `Couldn’t save ${work.label}. ${errorMessage(error)}`
 
 /** One of those saving `queue` is done: the last goes on with what was queued meanwhile. */
 function finish(key: string, queue: Queue, failed: boolean) {

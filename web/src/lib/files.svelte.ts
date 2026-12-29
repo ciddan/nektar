@@ -10,6 +10,7 @@ import { RequestError } from './http'
 import { goToChat } from './router.svelte'
 import type { FileChat, FileCounts, FileFilter, KeptFile } from './server-types'
 import { deleteStoredFiles, getFilesPage } from './store-api'
+import { sleep } from './util'
 
 /** The most files a page has, read to select them all (the server's FILES_PAGE_MOST). */
 const MOST_AT_ONCE = 500
@@ -94,15 +95,13 @@ export async function loadMore(limit?: number) {
   }
 }
 
-const moment = () => new Promise((resolve) => setTimeout(resolve, 50))
-
 /** Reads every page left, to select them all. Answers whether it did, before another search. */
 export async function loadAll(): Promise<boolean> {
   const ask = asked
   const stillAsked = () => ask === asked
   while (files.next && !files.moreError && stillAsked()) {
     // a page being read as the list scrolled comes first
-    if (files.loading) await moment()
+    if (files.loading) await sleep(50)
     else await loadMore(MOST_AT_ONCE)
   }
   return stillAsked() && !files.next

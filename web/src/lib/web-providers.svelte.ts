@@ -5,6 +5,7 @@
 // names it. The server keeps the choices and asks only what is on.
 import * as api from './api'
 import { refresh } from './engine.svelte'
+import { errorMessage } from './util'
 
 export const webProviders = $state({
   /** null until the server answers */
@@ -69,7 +70,7 @@ async function save(choices: Parameters<typeof api.saveWebProviders>[0]) {
     webProviders.status = await api.saveWebProviders(choices)
     webProviders.error = ''
   } catch (e) {
-    webProviders.error = e instanceof Error ? e.message : String(e)
+    webProviders.error = errorMessage(e)
     await loadWebProviders()
   } finally {
     webProviders.busy = false

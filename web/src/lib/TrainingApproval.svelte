@@ -14,6 +14,7 @@
   } from './runpod-rental'
   import type { Training } from './server-types'
   import { watchTrainings } from './training-watch.svelte'
+  import { errorMessage } from './util'
 
   let {
     ask,
@@ -81,7 +82,7 @@
       onsettled(await how())
       void watchTrainings()
     } catch (error) {
-      problem = error instanceof Error ? error.message : String(error)
+      problem = errorMessage(error)
     }
     busy = false
   }

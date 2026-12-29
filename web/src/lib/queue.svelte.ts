@@ -20,6 +20,7 @@ import {
   type QueueAsk,
   type QueuedMsg,
 } from './turns-api'
+import { errorMessage } from './util'
 
 export const queue = $state({
   /** the conversation whose queued messages these are */
@@ -30,8 +31,6 @@ export const queue = $state({
    * back there if it couldn't be queued */
   reopen: null as { id: string; text: string; error: string } | null,
 })
-
-const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** The open chat's queued messages on the shown branch: those following one of its messages,
  * or the chat's first. */
@@ -156,7 +155,7 @@ export async function enqueue(
     if (at >= 0) queue.items[at] = saved
   } catch (e) {
     dequeued(ask.id)
-    return "Couldn't queue the message: " + failure(e)
+    return "Couldn't queue the message: " + errorMessage(e)
   } finally {
     posting.delete(ask.id)
   }

@@ -36,6 +36,11 @@ export const host = (u: string): string => {
 /** A text field's value, or null when it's empty. */
 export const textOrNull = (value: string): string | null => value.trim() || null
 
+/** Why something failed, in words, from whatever was thrown. */
+export const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+/** Settles after `ms` milliseconds. */
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** Bytes in a GB, as memory is sold and as the server counts: 1024³, so a 16 GB card reads 16. */

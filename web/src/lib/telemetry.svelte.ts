@@ -3,6 +3,7 @@
 // file has changed since, which a restart applies.
 import * as api from './api'
 import type { TelemetryStatus } from './server-types'
+import { errorMessage } from './util'
 
 export const telemetry = $state({
   /** null until the server answers */
@@ -16,7 +17,7 @@ export async function loadTelemetry() {
     telemetry.status = await api.telemetryStatus()
     telemetry.error = ''
   } catch (e) {
-    telemetry.error = e instanceof Error ? e.message : String(e)
+    telemetry.error = errorMessage(e)
   }
 }
 

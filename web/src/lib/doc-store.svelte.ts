@@ -31,6 +31,7 @@ import type {
   ProposalView,
   StoredDocument,
 } from './server-types'
+import { errorMessage } from './util'
 
 /** Documents, their versions and the model's proposals of changes to them, in the server's own
  * types. */
@@ -107,14 +108,12 @@ if (typeof window !== 'undefined')
     if (hasChanges()) event.preventDefault()
   })
 
-const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
 export async function loadDocuments() {
   try {
     documents.items = await getDocuments()
     documents.error = null
   } catch (error) {
-    documents.error = `Couldn’t read the documents. ${reason(error)}`.trim()
+    documents.error = `Couldn’t read the documents. ${errorMessage(error)}`.trim()
   }
   documents.loaded = true
 }
@@ -223,7 +222,7 @@ export async function loadProposals() {
     proposals.pending = await getProposals()
     proposals.error = null
   } catch (error) {
-    proposals.error = `Couldn’t read the proposals. ${reason(error)}`.trim()
+    proposals.error = `Couldn’t read the proposals. ${errorMessage(error)}`.trim()
   }
   proposals.loaded = true
 }

@@ -8,6 +8,7 @@
 import type { Phase } from '../turn-state.svelte'
 import { drawPose } from './draw'
 import { POSES, type Pose } from './poses'
+import { sleep } from '../util'
 
 const SCALE = 3
 /** his box, in px: 20 pixels a side */
@@ -243,7 +244,7 @@ export class Mascot {
   }
 
   private async wait(ms: number, t: number) {
-    await new Promise((resolve) => setTimeout(resolve, ms))
+    await sleep(ms)
     this.alive(t)
   }
 

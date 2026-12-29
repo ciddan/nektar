@@ -5,6 +5,7 @@
   import LoraFolder from './LoraFolder.svelte'
   import type { LoraPlaces, TrainingFile, TrainingFiles } from './server-types'
   import { type Checkpoint, comfyName, previewsFor } from './training-files'
+  import { errorMessage } from './util'
 
   let {
     id,
@@ -60,7 +61,7 @@
       folder = found.folder
       problem = found.problem ?? ''
     })
-    .catch((e) => (problem = e instanceof Error ? e.message : String(e)))
+    .catch((e) => (problem = errorMessage(e)))
 
   const picked = (file: TrainingFile | undefined) => (file ? { run: file.run, name: file.name } : null)
 
@@ -85,7 +86,7 @@
       }
       onclose()
     } catch (e) {
-      problem = `${saving}: ${e instanceof Error ? e.message : String(e)}`
+      problem = `${saving}: ${errorMessage(e)}`
     }
     busy = false
   }
@@ -99,7 +100,7 @@
       await changeComfyPreview(id, { run: one.run, name: one.lora.name, preview })
       said = `ComfyUI has the new preview of ${loraName(one.lora)}.`
     } catch (e) {
-      problem = e instanceof Error ? e.message : String(e)
+      problem = errorMessage(e)
     }
     busy = false
   }

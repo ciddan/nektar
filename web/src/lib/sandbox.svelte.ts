@@ -3,6 +3,7 @@
 // there.
 import * as api from './api'
 import { settings } from './settings.svelte'
+import { errorMessage } from './util'
 
 /** how often a build is asked after, in milliseconds */
 const FOLLOW_EVERY = 1000
@@ -21,7 +22,7 @@ export async function loadSandbox() {
     sandbox.status = await api.sandboxStatus()
     sandbox.error = ''
   } catch (e) {
-    sandbox.error = e instanceof Error ? e.message : String(e)
+    sandbox.error = errorMessage(e)
   }
   clearTimeout(following)
   if (sandbox.status?.building) following = setTimeout(loadSandbox, FOLLOW_EVERY)
@@ -48,7 +49,7 @@ export async function buildSandbox() {
     sandbox.status = await api.buildSandbox()
     sandbox.error = ''
   } catch (e) {
-    sandbox.error = e instanceof Error ? e.message : String(e)
+    sandbox.error = errorMessage(e)
   }
   await loadSandbox()
 }

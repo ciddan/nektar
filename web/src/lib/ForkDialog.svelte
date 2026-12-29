@@ -6,6 +6,7 @@
   import Dialog from './Dialog.svelte'
   import { forkConversation, store } from './convs.svelte'
   import type { Msg } from './conv-types'
+  import { errorMessage } from './util'
 
   let dialog = $state<Dialog>()
   let msg = $state<Msg | null>(null)
@@ -44,7 +45,7 @@
         summary = await summaryBefore(conv, m)
       } catch (e) {
         // closed or cancelled meanwhile: nothing to say
-        if (summarizing && dialog?.isOpen()) error = e instanceof Error ? e.message : String(e)
+        if (summarizing && dialog?.isOpen()) error = errorMessage(e)
         summarizing = false
         return
       }

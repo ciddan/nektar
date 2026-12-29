@@ -4,6 +4,7 @@ import * as api from './api'
 import { refresh } from './engine.svelte'
 import { loadLlama } from './llama-models.svelte'
 import { serveStateText } from './runners'
+import { errorMessage } from './util'
 
 export const llamaServe = $state({
   /** null until the server answers, or when it doesn't */
@@ -62,7 +63,7 @@ async function apply(change: () => Promise<api.LlamaServeStatus>) {
     llamaServe.status = await change()
     llamaServe.error = ''
   } catch (e) {
-    llamaServe.error = e instanceof Error ? e.message : String(e)
+    llamaServe.error = errorMessage(e)
     await loadLlamaServe()
   } finally {
     llamaServe.busy = false

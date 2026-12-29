@@ -3,8 +3,9 @@
   // go by themselves once they waited as long as a deleted chat does.
   import { goesIn } from '../bin-time'
   import Icon from '../Icon.svelte'
-  import { deleteForGood, memories, reason, restoreMemory } from '../memories.svelte'
+  import { deleteForGood, memories, restoreMemory } from '../memories.svelte'
   import { settings } from '../settings.svelte'
+  import { errorMessage } from '../util'
 
   let problem = $state<string | null>(null)
   /** the one whose deletion for good waits for a second click */
@@ -16,7 +17,7 @@
     try {
       await work
     } catch (error) {
-      problem = reason(error)
+      problem = errorMessage(error)
     }
   }
 </script>

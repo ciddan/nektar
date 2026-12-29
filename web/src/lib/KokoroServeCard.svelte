@@ -17,7 +17,7 @@
   import { owns } from './runners'
   import ServeCard from './ServeCard.svelte'
   import StartWithNektar from './StartWithNektar.svelte'
-  import { textOrNull } from './util'
+  import { textOrNull, errorMessage } from './util'
 
   const kokoro = $derived(kokoroServe.status)
   const standing = $derived(kokoroText())
@@ -43,7 +43,7 @@
     try {
       await trySample(kokoro.settings.voice ?? DEFAULT_VOICE, kokoro.settings.speed)
     } catch (e) {
-      sampleError = e instanceof Error ? e.message : String(e)
+      sampleError = errorMessage(e)
     } finally {
       sampling = false
     }

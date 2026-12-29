@@ -2,10 +2,10 @@
   // A reply's step with the memories: what the model remembered, updated or forgot, with Undo, or
   // what it read or searched for. One that waits for the user has a card under the reply instead
   // (MemoryCards.svelte).
-  import { memories, readChange, reason, undoChange } from '../memories.svelte'
+  import { memories, readChange, undoChange } from '../memories.svelte'
   import type { MemoryStep } from '../server-types'
   import StepLine from '../StepLine.svelte'
-  import { nf } from '../util'
+  import { nf, errorMessage } from '../util'
 
   let { step, live }: { step: MemoryStep; live: boolean } = $props()
 
@@ -45,7 +45,7 @@
     try {
       await undoChange(step.change)
     } catch (error) {
-      problem = reason(error)
+      problem = errorMessage(error)
     }
     busy = false
   }

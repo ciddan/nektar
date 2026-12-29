@@ -3,6 +3,7 @@ import * as api from '../api'
 import { chat } from '../turn-state.svelte'
 import { clock } from '../turn-clock.svelte'
 import { profileTurn, type ProfiledTurn } from './phases'
+import { errorMessage } from '../util'
 
 /** samples kept for the live speed chart: one a second, two minutes */
 export const LIVE_SAMPLES = 120
@@ -40,7 +41,7 @@ async function poll() {
     monitor.turns = turns.map(profileTurn)
     monitor.error = ''
   } catch (e) {
-    monitor.error = e instanceof Error ? e.message : String(e)
+    monitor.error = errorMessage(e)
   }
 }
 

@@ -8,7 +8,7 @@
   import Dialog from './Dialog.svelte'
   import Icon from './Icon.svelte'
   import { addModel, llama } from './llama-models.svelte'
-  import { byteSize, nf } from './util'
+  import { byteSize, nf, errorMessage } from './util'
 
   let { onadded }: { onadded: (id: string) => void } = $props()
 
@@ -66,7 +66,7 @@
       if (dirInput === typed && !typing) dirInput = listed.dir
       preselect()
     } catch (e) {
-      if (request === browseRequest) error = e instanceof Error ? e.message : String(e)
+      if (request === browseRequest) error = errorMessage(e)
     } finally {
       if (request === browseRequest) browsing = false
     }
@@ -126,7 +126,7 @@
       nameEdited = false
       onadded(model.id)
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure)
+      error = errorMessage(failure)
     }
   }
 </script>

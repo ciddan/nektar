@@ -45,6 +45,7 @@ import {
 import { findSkill } from './skills.svelte'
 import { composer } from './drafts.svelte'
 import { playSession, speaking, unlock } from './speech-player.svelte'
+import { errorMessage } from './util'
 
 /**
  * A summary of the shown branch's messages before `m`, for a conversation forked from it: the
@@ -62,8 +63,6 @@ export async function summaryBefore(cur: Conv, m: Msg): Promise<string> {
   if (end.summary) return end.summary
   throw new Error(end.stopped ? 'Stopped.' : (end.error ?? 'The model wrote nothing.'))
 }
-
-const failure = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Summarizes everything before the last question, to free up the open conversation's context.
  * The server writes the summary and keeps it on the question. */
@@ -352,7 +351,7 @@ async function startReply(
     if (ctl.signal.aborted) a.finish = 'aborted'
     else {
       a.finish = 'error'
-      a.error = 'Error: ' + failure(e)
+      a.error = 'Error: ' + errorMessage(e)
     }
     turnEnded(a)
     saveTurn(cur, kind === 'send' ? at : cur.messages.length - 1)
@@ -396,7 +395,7 @@ async function summaryTurn(
         : { conversation, settings: now, kind, message },
     )
   } catch (e) {
-    return { type: 'end', error: failure(e) }
+    return { type: 'end', error: errorMessage(e) }
   }
   if (signal.aborted) void stopTurn(turn).catch(() => {})
   const end = await followTurn(turn, (event) => applyEvent(cur, null, event))

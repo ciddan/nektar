@@ -3,6 +3,7 @@
 // and runs there. Settings makes them; the skill library offers skills to them. The server keeps
 // only a key's hash (store/apps.rs): a key is shown once, when it's made.
 import * as store from './store-api'
+import { errorMessage } from './util'
 
 export const clientApps = $state({
   /** null until the server answers, or when it doesn't */
@@ -31,7 +32,7 @@ async function change(work: () => Promise<void>): Promise<boolean> {
     await work()
     return true
   } catch (e) {
-    clientApps.error = e instanceof Error ? e.message : String(e)
+    clientApps.error = errorMessage(e)
     return false
   } finally {
     clientApps.busy = false

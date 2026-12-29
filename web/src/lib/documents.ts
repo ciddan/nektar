@@ -9,6 +9,7 @@ import { unzipSync, type UnzipFileInfo } from 'fflate'
 // Vite answers a ?url import with the file's URL, which the linter can't see.
 // oxlint-disable-next-line import/default
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import { errorMessage } from './util'
 
 const MB = 1 << 20
 const MAX_BYTES = 80 * MB
@@ -109,7 +110,7 @@ async function readPdf(data: Uint8Array): Promise<Read> {
     iccUrl: `${PDFJS_ASSETS}iccs/`,
   })
   const pdf = await loading.promise.catch((e: unknown) => {
-    throw new Error(`not a readable PDF (${e instanceof Error ? e.message : String(e)})`, {
+    throw new Error(`not a readable PDF (${errorMessage(e)})`, {
       cause: e,
     })
   })

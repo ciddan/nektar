@@ -1,6 +1,7 @@
 // flm serve as the desktop app runs it: the settings it starts with, and whether it runs.
 import * as api from './api'
 import { refresh } from './engine.svelte'
+import { errorMessage } from './util'
 
 export const flmServe = $state({
   /** null until the server answers, or when it doesn't */
@@ -41,7 +42,7 @@ export async function saveServe(change: Partial<api.ServeSettings>) {
     flmServe.status = await api.saveServeSettings({ ...flmServe.status.settings, ...change })
     flmServe.error = ''
   } catch (e) {
-    flmServe.error = e instanceof Error ? e.message : String(e)
+    flmServe.error = errorMessage(e)
   }
 }
 
@@ -52,7 +53,7 @@ export async function restartServe() {
     flmServe.status = await api.restartServe()
     flmServe.error = ''
   } catch (e) {
-    flmServe.error = e instanceof Error ? e.message : String(e)
+    flmServe.error = errorMessage(e)
     await loadServe()
   } finally {
     flmServe.restarting = false

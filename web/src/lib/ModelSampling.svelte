@@ -6,7 +6,7 @@
   import { modelName } from './engine.svelte'
   import { sampling, saveSampling } from './sampling.svelte'
   import { settings } from './settings.svelte'
-  import { fmt } from './util'
+  import { fmt, errorMessage } from './util'
 
   let { model }: { model: string } = $props()
 
@@ -49,7 +49,7 @@
       form = initial()
       saved = true
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e)
+      error = errorMessage(e)
     } finally {
       saving = false
     }

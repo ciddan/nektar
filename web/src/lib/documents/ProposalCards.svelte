@@ -13,6 +13,7 @@
   } from '../doc-store.svelte'
   import { go } from '../router.svelte'
   import ProposalCard from './ProposalCard.svelte'
+  import { errorMessage } from '../util'
 
   let { ids }: { ids: string[] } = $props()
 
@@ -25,15 +26,13 @@
   /** why the proposals couldn't be read */
   let failed = $state<string | null>(null)
 
-  const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
   // each proposal read once, as its id comes: a reply's arrive as it is written
   $effect(() => {
     for (const id of ids) {
       if (views[id]) continue
       readProposal(id)
         .then((view) => (views[id] = view))
-        .catch((error: unknown) => (failed = `Couldn’t read a proposal. ${reason(error)}`.trim()))
+        .catch((error: unknown) => (failed = `Couldn’t read a proposal. ${errorMessage(error)}`.trim()))
     }
   })
 
@@ -63,7 +62,7 @@
     try {
       await approveProposal(id)
     } catch (error) {
-      problems[id] = `Couldn’t approve it. ${reason(error)}`.trim()
+      problems[id] = `Couldn’t approve it. ${errorMessage(error)}`.trim()
       await reread(id)
     }
     busy[id] = false
@@ -75,7 +74,7 @@
     try {
       await rejectProposal(id)
     } catch (error) {
-      problems[id] = `Couldn’t reject it. ${reason(error)}`.trim()
+      problems[id] = `Couldn’t reject it. ${errorMessage(error)}`.trim()
       await reread(id)
     }
     busy[id] = false

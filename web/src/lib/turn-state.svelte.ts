@@ -6,6 +6,7 @@ import { engine } from './engine.svelte'
 import { settings } from './settings.svelte'
 import { afterAllWrites } from './store-writes.svelte'
 import { startClock } from './turn-clock.svelte'
+import { sleep } from './util'
 
 export type Phase =
   | 'idle'
@@ -110,5 +111,4 @@ export const turnSettings = () => ({
 
 /** Waits, a moment at most, for what the server reads a turn from: the conversation, its prompt,
  * the skills. */
-export const afterSaves = () =>
-  Promise.race([afterAllWrites(), new Promise((resolve) => setTimeout(resolve, 3000))])
+export const afterSaves = () => Promise.race([afterAllWrites(), sleep(3000)])

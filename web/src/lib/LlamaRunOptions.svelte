@@ -5,7 +5,7 @@
   // reads at once.
   import type { KvCache, LlamaModel, LlamaRunOptions } from './api'
   import { llama, setOptions } from './llama-models.svelte'
-  import { nf } from './util'
+  import { nf, errorMessage } from './util'
 
   /** `panel`: open, in a box with a heading, as Settings → Model shows it beside the sampling;
    * otherwise folded under "Run options", as the Models view shows it under each model */
@@ -49,7 +49,7 @@
       form = copy(now.options)
       saved = true
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e)
+      error = errorMessage(e)
     }
   }
 

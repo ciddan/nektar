@@ -10,6 +10,7 @@
 import * as api from './api'
 import { RequestError } from './http'
 import { readPcm } from './pcm'
+import { errorMessage } from './util'
 
 const SAMPLE_RATE = 24_000
 /** How far ahead the first part is put, so it starts whole. */
@@ -101,7 +102,7 @@ async function play(
     if (controller.signal.aborted) return
     const gone = e instanceof RequestError && e.status === 404
     if (!(quietIfGone && gone)) {
-      speaking.error = e instanceof Error ? e.message : String(e)
+      speaking.error = errorMessage(e)
       speaking.errorFor = message
     }
   } finally {

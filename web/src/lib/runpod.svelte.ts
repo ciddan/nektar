@@ -4,6 +4,7 @@
 // the pod it rents.
 import * as api from './api'
 import { dollars } from './runpod-rental'
+import { errorMessage } from './util'
 
 export const runpod = $state({
   /** null until the server answers, or when it doesn't */
@@ -51,7 +52,7 @@ async function checkAccount() {
   try {
     account = await api.runpodAccount()
   } catch (e) {
-    const why = e instanceof Error ? e.message : String(e)
+    const why = errorMessage(e)
     account = { balance: null, template: null, gpus: null, problems: [why], strays: [] }
   }
   if (mine !== asked) return
@@ -88,7 +89,7 @@ async function tell(how: () => Promise<api.RunPodRental | null>) {
     runpod.rental = await how()
     runpod.error = ''
   } catch (e) {
-    runpod.error = e instanceof Error ? e.message : String(e)
+    runpod.error = errorMessage(e)
   } finally {
     runpod.ending = false
   }
@@ -111,7 +112,7 @@ export async function stopTraining(id: string) {
     runpod.trainings = await api.stopTraining(id)
     runpod.error = ''
   } catch (e) {
-    runpod.error = e instanceof Error ? e.message : String(e)
+    runpod.error = errorMessage(e)
   }
 }
 
@@ -160,7 +161,7 @@ async function save(change: Partial<api.RunPodSettings>, key?: string | null): P
     )
     return ''
   } catch (e) {
-    return e instanceof Error ? e.message : String(e)
+    return errorMessage(e)
   } finally {
     runpod.busy = false
   }

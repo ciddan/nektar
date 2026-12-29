@@ -3,9 +3,10 @@
   // edit it first, or discard it, and nothing is saved until they do. MemoryCards.svelte lists them.
   import ApprovalCard from '../ApprovalCard.svelte'
   import Icon from '../Icon.svelte'
-  import { approveChange, discardChange, placeName, reason } from '../memories.svelte'
+  import { approveChange, discardChange, placeName } from '../memories.svelte'
   import type { MemoryChange } from '../server-types'
   import MemoryEditor from './MemoryEditor.svelte'
+  import { errorMessage } from '../util'
 
   let { change }: { change: MemoryChange } = $props()
 
@@ -38,7 +39,7 @@
     try {
       await work()
     } catch (error) {
-      problem = `It didn’t work. ${reason(error)}`.trim()
+      problem = `It didn’t work. ${errorMessage(error)}`.trim()
     }
     busy = false
   }

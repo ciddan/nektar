@@ -5,6 +5,7 @@
   import { tick, type Snippet } from 'svelte'
   import Dialog, { type DialogIds, type DialogProps } from './Dialog.svelte'
   import Icon from './Icon.svelte'
+  import { errorMessage } from './util'
 
   interface Props extends Omit<DialogProps, 'title' | 'oncancel'> {
     /** its heading; none when what it holds has one, of the id it is given */
@@ -64,7 +65,7 @@
       // (closed meanwhile, or about something else by now: not this one's to close)
       if ((await onconfirm(asked)) !== false && of === asked) dialog.close()
     } catch (error) {
-      if (of === asked) problem = error instanceof Error ? error.message : String(error)
+      if (of === asked) problem = errorMessage(error)
     }
   }
 </script>

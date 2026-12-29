@@ -9,7 +9,7 @@
   import SaveToComfy from './SaveToComfy.svelte'
   import type { TrainingFile, TrainingFiles } from './server-types'
   import { type Checkpoint, checkpoints, promptOf, toDelete, totalSize } from './training-files'
-  import { byteSize } from './util'
+  import { byteSize, errorMessage } from './util'
 
   let {
     id,
@@ -56,7 +56,7 @@
         made = files
         problem = ''
       })
-      .catch((e) => (problem = e instanceof Error ? e.message : String(e)))
+      .catch((e) => (problem = errorMessage(e)))
   })
 
   const nameOf = ({ step, run }: { step: number; run: number }) =>
@@ -77,7 +77,7 @@
       runpod.trainings = await deleteTrainingFiles(id, others)
       made = await trainingFiles(id)
     } catch (e) {
-      problem = e instanceof Error ? e.message : String(e)
+      problem = errorMessage(e)
     }
     busy = false
   }

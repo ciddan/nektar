@@ -3,6 +3,7 @@
   import { raiseCap, runpod } from './runpod.svelte'
   import { dollars, estimate, livePod, roomyCap } from './runpod-rental'
   import type { RunPodRental } from './server-types'
+  import { errorMessage } from './util'
 
   let { rental }: { rental: RunPodRental } = $props()
 
@@ -29,7 +30,7 @@
       await raiseCap(rental.id, cap)
       typed = null
     } catch (error) {
-      problem = error instanceof Error ? error.message : String(error)
+      problem = errorMessage(error)
     }
     busy = false
   }

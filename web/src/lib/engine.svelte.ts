@@ -2,7 +2,7 @@
 // or a remote API), their models, the server's health.
 import * as api from './api'
 import { settings } from './settings.svelte'
-import { pretty } from './util'
+import { pretty, errorMessage } from './util'
 
 export const engine = $state({
   online: false,
@@ -51,7 +51,7 @@ export function refresh(afterCurrent = false): Promise<void> {
     } catch (e) {
       engine.online = false
       engine.health = null
-      engine.error = e instanceof Error ? e.message : String(e)
+      engine.error = errorMessage(e)
     }
     if (engine.online) {
       if (settings.model && !engine.models.some((m) => m.id === settings.model))

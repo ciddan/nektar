@@ -12,7 +12,7 @@
   import { go } from '../lib/router.svelte'
   import { levelsSaid } from '../lib/reasoning'
   import { settings } from '../lib/settings.svelte'
-  import { byteSize, fmt, nf, pretty } from '../lib/util'
+  import { byteSize, fmt, nf, pretty, errorMessage } from '../lib/util'
 
   const FILTERS = ['All', 'Installed', 'Not installed'] as const
   const KINDS = { chat: 'Chat', embedding: 'Embeddings', transcription: 'Transcription', decision: 'Decision' }
@@ -64,7 +64,7 @@
       const details = await removalPreview(tag)
       if (request === previewRequest) preview = details
     } catch (e) {
-      if (request === previewRequest) removeError = e instanceof Error ? e.message : String(e)
+      if (request === previewRequest) removeError = errorMessage(e)
     }
   }
 
