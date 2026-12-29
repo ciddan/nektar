@@ -3,6 +3,7 @@
   // so each one's place is known (files-layout.ts), and only the rows on screen are drawn: the
   // list stays light however many files are read. Near its end, `onnearend` reads more. A row
   // opens, selects and is deleted as views/Files.svelte has it.
+  import { timeOfDay } from './dates'
   import type { SvelteSet } from 'svelte/reactivity'
   import { fileTag } from './chat-files'
   import { type Day, listLayout, onScreen, within } from './files-layout'
@@ -40,9 +41,6 @@
   $effect(() => {
     if (view.to >= layout.height) onnearend()
   })
-
-  const time = (created: number) =>
-    new Date(created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
   const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
 </script>
@@ -111,7 +109,7 @@
           ><Icon name={ORIGIN_ICONS[file.origin]} size="xs" /><span class="file-row__origin-text">{originLabel(file)}</span></span
         >
         <span class="file-row__size">{byteSize(file.size)}</span>
-        <span class="file-row__time">{time(file.created)}</span>
+        <span class="file-row__time">{timeOfDay(file.created)}</span>
         <button class="btn-icon file-row__delete" aria-label="Delete {name}" title="Delete" onclick={() => ondelete(file)}
           ><Icon name="trash" size="sm" /></button
         >

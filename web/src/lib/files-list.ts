@@ -1,5 +1,6 @@
 // The Files page's list (views/Files.svelte): the files as the server lists them, a page at a
 // time (store/files.rs), put under the day they came.
+import { dayOf } from './dates'
 import type { FileChat, KeptFile } from './server-types'
 
 /** Where a file came from, as the filters have it (store/files.rs, `FileFilter`): what the user
@@ -12,11 +13,9 @@ export function sourceOf(file: KeptFile): 'uploaded' | 'generated' | 'downloaded
 
 /** What a day is called above its files: Today, Yesterday, else its date. */
 export function dayLabel(created: number, now = new Date()): string {
+  const named = dayOf(created, now)
+  if (named !== 'Earlier') return named
   const day = new Date(created)
-  const yesterday = new Date(now)
-  yesterday.setDate(now.getDate() - 1)
-  if (day.toDateString() === now.toDateString()) return 'Today'
-  if (day.toDateString() === yesterday.toDateString()) return 'Yesterday'
   const sameYear = day.getFullYear() === now.getFullYear()
   return day.toLocaleDateString([], {
     day: 'numeric',

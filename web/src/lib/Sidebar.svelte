@@ -4,7 +4,7 @@
   import BinDialog from './BinDialog.svelte'
   import ChatRow from './ChatRow.svelte'
   import { commandKey, quickOpen } from './chat-switch.svelte'
-  import { group } from './chat-list'
+  import { dayOf } from './dates'
   import {
     addConversation,
     refreshConversations,
@@ -183,8 +183,8 @@
       {/if}
       <!-- a search lists its finds even with the section folded -->
       {#each searching || !settings.chatsFolded ? loose : [] as c, i (c.id)}
-        {#if i === 0 || group(c.updated) !== group(loose[i - 1]!.updated)}
-          <div class="navlabel navlabel--day">{group(c.updated)}</div>
+        {#if i === 0 || dayOf(c.updated) !== dayOf(loose[i - 1]!.updated)}
+          <div class="navlabel navlabel--day">{dayOf(c.updated)}</div>
         {/if}
         <ChatRow {c} onmoved={showMoved} showPath={searching} />
       {:else}

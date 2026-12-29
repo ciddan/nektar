@@ -4,6 +4,7 @@
   // other pictures; another file is saved. Each tile can go to its message, and the groups whose
   // messages are on screen say so. In the rail (FilesRail.svelte) and a phone's sheet
   // (FilesSheet.svelte).
+  import { timeOfDay } from './dates'
   import { SvelteSet } from 'svelte/reactivity'
   import { fileName, fileTag, groupLabel, ordered, type ChatFile, type FileGroup } from './chat-files'
   import { saveOriginal } from './export'
@@ -38,7 +39,7 @@
   /** when a message was saved: the time of day, and the day too when it isn't today */
   function when(created: number) {
     const at = new Date(created)
-    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const time = timeOfDay(created)
     if (at.toDateString() === new Date().toDateString()) return time
     return `${at.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
   }

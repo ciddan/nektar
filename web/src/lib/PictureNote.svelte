@@ -3,6 +3,7 @@
   // background are done, or couldn't be made. It names when they were asked for, links up to the
   // reply that asked, and shows them small. Nektar's look at them, when there is one, follows as a
   // reply.
+  import { timeOfDay } from './dates'
   import type { Msg } from './conv-types'
   import DeletedFiles from './DeletedFiles.svelte'
   import { storedPreview } from './stored-image'
@@ -32,8 +33,7 @@
   /** when the pictures were asked for, as a time of day */
   const when = $derived.by(() => {
     const started = step?.kind === 'image' ? step.started : undefined
-    if (!started) return ''
-    return new Date(started).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    return started ? timeOfDay(started) : ''
   })
   const why = $derived(note.state === 'err' && step?.kind === 'image' ? step.err : undefined)
 </script>
