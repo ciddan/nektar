@@ -25,9 +25,11 @@ mod ending;
 mod kept;
 
 use std::collections::VecDeque;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use futures_util::FutureExt;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -269,16 +271,15 @@ pub fn watch(app: &Arc<App>) -> JoinHandle<()> {
     let app = app.clone();
     tokio::spawn(async move {
         loop {
-            let more = match tend(&app).await {
+            let more = match unbroken(tend(&app)).await {
                 Ok(more) => more,
-                Err(error) => {
-                    app.pods
-                        .trouble(Some(format!("The data store failed: {error}")));
+                Err(why) => {
+                    app.pods.trouble(Some(why));
                     true
                 }
             };
-            if let Err(error) = tell(&app).await {
-                tracing::warn!("the notes of trainings: {error}");
+            if let Err(why) = unbroken(tell(&app)).await {
+                tracing::warn!("the notes of trainings: {why}");
             }
             if more {
                 tokio::select! {
@@ -291,6 +292,18 @@ pub fn watch(app: &Arc<App>) -> JoinHandle<()> {
             }
         }
     })
+}
+
+/// What `step` came to, or why it came to nothing. A step that panics is one of those: the next
+/// comes all the same, as a pod no one tends goes on costing money.
+async fn unbroken<T>(step: impl Future<Output = Result<T, Error>>) -> Result<T, String> {
+    match AssertUnwindSafe(step).catch_unwind().await {
+        Ok(done) => done.map_err(|error| format!("The data store failed: {error}")),
+        Err(_) => {
+            tracing::error!("a step of tending the pods panicked");
+            Err("Nektar failed while tending the pod, and tries again.".to_owned())
+        }
+    }
 }
 
 /// RunPod as the settings have it now.
@@ -978,6 +991,15 @@ mod tests {
             download.look(3 * MINUTE + at * 10_000, stuck_at, false);
         }
         assert_eq!(download.speed(), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn a_step_that_panics_is_one_that_failed() {
+        assert_eq!(unbroken(async { Ok(1) }).await, Ok(1));
+        let failed = unbroken::<()>(async { Err(Error::Missing("No pod.")) }).await;
+        assert!(failed.unwrap_err().starts_with("The data store failed: "));
+        let broken = unbroken::<()>(async { panic!("for the test") }).await;
+        assert!(broken.unwrap_err().starts_with("Nektar failed"));
     }
 
     #[test]
