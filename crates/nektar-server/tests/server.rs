@@ -19857,19 +19857,23 @@ async fn kokoro_keeps_just_ahead_of_the_listener() {
     let (nektar, kokoro) = nektar_with_kokoro("ahead_seconds = 2").await;
     // twenty pieces of about 150 characters: 1.5 s of audio each, 30 s in all
     let text = sentences("Paced", 20, 9).join(" ");
-    let opened = std::time::Instant::now();
     let stream = open_speech(&nektar, json!({"input": text})).await;
+    let heard = std::time::Instant::now();
     // it goes on as the audio plays: the fifth piece is for 4 s of listening
     eventually("five pieces are made", async || kokoro.inputs().len() >= 5).await;
-    // and none before the audio there is lasts no more than 2 s on, however soon it plays
+    // the audio began to play after the first piece was asked for, and before `heard`
+    let came = kokoro.came();
     let mut there = Duration::ZERO;
-    for (n, (input, came)) in kokoro.inputs().iter().zip(kokoro.came()).enumerate() {
-        let played = came - opened;
-        let ahead = there.saturating_sub(played);
+    for (n, (input, came_at)) in kokoro.inputs().iter().zip(&came).enumerate() {
+        // none is made before the audio there is lasts no more than 2 s on
+        let ahead = there.saturating_sub(*came_at - came[0]);
         assert!(
             ahead <= Duration::from_secs(2),
-            "piece {n}: {ahead:?} ahead, {played:?} in"
+            "piece {n}: {ahead:?} ahead"
         );
+        // nor after it has run out, which the listener would hear: those 2 s are the server's
+        let late = came_at.saturating_duration_since(heard + there);
+        assert_eq!(late, Duration::ZERO, "piece {n}: too late by this");
         there += fake_flm::AUDIO_PER_CHAR * u32::try_from(input.chars().count()).unwrap();
     }
 
