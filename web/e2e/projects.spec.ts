@@ -14,6 +14,7 @@ import {
   storeRequest,
   showActions,
 } from './helpers'
+import { settingsSaved } from './saved'
 
 interface SavedProject {
   id: string
@@ -591,11 +592,13 @@ test.describe('inside one another', () => {
     await projectRow(page, 'Garden').click()
     await projectRow(page, 'Roses').click()
     await expect.poll(() => titles(chatsIn(page, 'Roses'))).toEqual(['Beta'])
+    await settingsSaved(app, { openProjects: ['garden', 'roses'] })
 
     await openList(page, app)
     await expect.poll(() => titles(chatsIn(page, 'Roses'))).toEqual(['Beta'])
     await projectRow(page, 'Garden').click()
     await expect(projectRow(page, 'Roses')).toHaveCount(0)
+    await settingsSaved(app, { openProjects: ['roses'] })
     await openList(page, app)
     await expect(projectRow(page, 'Roses')).toHaveCount(0)
     await projectRow(page, 'Garden').click()

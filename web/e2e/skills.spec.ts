@@ -2,7 +2,7 @@
 // and descriptions, and loads the one that fits with use_skill; or the user picks one for a
 // message. A loaded skill goes with the conversation's later turns, and survives a summary.
 import { readFile } from 'node:fs/promises'
-import { answerOf, expectOnlyAnswer, lastReply } from './chat'
+import { answerOf, expectOnlyAnswer, lastReply, repliesIn } from './chat'
 import { SUMMARY, type ChatBody, type ChatMessage } from './fake-flm'
 import { expect, test } from './fixtures'
 import {
@@ -101,6 +101,7 @@ test('the model loads the skill that fits, and later turns keep it', async ({ pa
   // the next turn is sent the load again, before the reply that followed it
   flm.skillCall = null
   await send(page, 'now a dog')
+  await expect(repliesIn(page)).toHaveCount(2)
   await expectOnlyAnswer(lastReply(page), 'Hello there!')
   const later = flm.last
   const [call, result] = loads(later)
