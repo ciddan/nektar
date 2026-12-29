@@ -359,9 +359,10 @@ mod tests {
         let kokoro = kokoro(
             dir.path(),
             &format!(
-                "trap : TERM; touch {}; while [ ! -e {} ]; do sleep 0.02; done",
-                up.display(),
-                go.display()
+                "trap : TERM; touch {up}; \
+                 while [ -e {up} ] && [ ! -e {go} ]; do sleep 0.02; done",
+                up = up.display(),
+                go = go.display()
             ),
         );
         // before its start at launch has begun, it is one that starts
