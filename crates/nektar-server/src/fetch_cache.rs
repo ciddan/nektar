@@ -26,19 +26,38 @@ pub struct InUse {
 }
 
 impl InUse {
-    /// Ends it, and answers the cache, to be pruned.
-    pub fn end(self) -> Arc<Cache> {
+    /// Ends it, and answers the cache, to be pruned. Waits for a pruning going on: not for a
+    /// worker of the runtime.
+    pub fn end(mut self) -> Arc<Cache> {
+        no_longer(
+            &mut self.cache.in_use.lock(),
+            std::mem::take(&mut self.names),
+        );
         self.cache.clone()
     }
 }
 
 impl Drop for InUse {
+    /// Doesn't wait, wherever it is dropped: a pruning going on may have gigabytes to remove.
     fn drop(&mut self) {
-        let mut in_use = self.cache.in_use.lock();
-        for name in self.names {
-            if let Some(at) = in_use.iter().position(|used| used == name) {
-                in_use.swap_remove(at);
-            }
+        let names = std::mem::take(&mut self.names);
+        if names.is_empty() {
+            return;
+        }
+        if let Some(mut in_use) = self.cache.in_use.try_lock() {
+            no_longer(&mut in_use, names);
+            return;
+        }
+        let cache = self.cache.clone();
+        std::thread::spawn(move || no_longer(&mut cache.in_use.lock(), names));
+    }
+}
+
+/// Takes one use of each of `names` out of those `in_use`.
+fn no_longer(in_use: &mut Vec<&'static str>, names: &[&'static str]) {
+    for name in names {
+        if let Some(at) = in_use.iter().position(|used| used == name) {
+            in_use.swap_remove(at);
         }
     }
 }
@@ -194,6 +213,29 @@ mod tests {
         assert!(there("npm") && !there("yarn"));
         assert_eq!(second.end().prune(0, &[]), 0);
         assert!(!there("npm"));
+    }
+
+    /// An install that can't start gives its use of the cache back on a worker of the runtime.
+    #[test]
+    fn a_use_given_back_while_the_cache_is_pruned_doesn_t_wait_for_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(Cache::new(dir.path().to_owned()));
+        let (npm, uv) = (cache.use_folders(&["npm"]), cache.use_folders(&["uv"]));
+        let (gave_back, has) = std::sync::mpsc::channel();
+        let pruning = cache.in_use.lock();
+        std::thread::spawn(move || {
+            drop(npm);
+            gave_back.send(()).unwrap();
+        });
+        let given_back = has.recv_timeout(Duration::from_secs(20));
+        assert_eq!(given_back, Ok(()), "it waits for the pruning");
+        assert_eq!(*pruning, ["npm", "uv"]);
+        drop(pruning);
+        while *cache.in_use.lock() != ["uv"] {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(uv);
+        assert!(cache.in_use.lock().is_empty());
     }
 
     /// The container's part in these tests: `does` it, then goes on until it is removed. Its
