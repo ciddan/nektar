@@ -4,15 +4,8 @@
 // message's reply when the turn before it says it has begun (chat.svelte.ts). A message that steers
 // doesn't wait for the reply being written to end: its turn takes it up between its tool calls. An
 // edited question can wait too: it is sent as a new version beside the question it edits.
-import {
-  afterSaves,
-  answeringHere,
-  catchUp,
-  chat,
-  joinTurn,
-  turnSettings,
-  turnStarted,
-} from './chat.svelte'
+import { catchUp, joinTurn } from './chat.svelte'
+import { afterSaves, answeringHere, chat, turnSettings, turnStarted } from './turn-state.svelte'
 import { keepCur, newConv, refreshConversations, store } from './convs.svelte'
 import { summaryOf, known } from './conv-tree'
 import type { Conv, Msg } from './conv-types'

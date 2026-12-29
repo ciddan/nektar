@@ -2,7 +2,7 @@
   // One step of a reply: what the model did on the way to its answer, as a line that says how it
   // went (a run, a picture made, a page read, a file downloaded, pictures searched for).
   // WorkPanel.svelte lists them.
-  import { chat } from './chat.svelte'
+  import { chat } from './turn-state.svelte'
   import { documentsView } from './doc-store.svelte'
   import { go } from './router.svelte'
   import type { DownloadStep, Step, ViewStep, ProposalStep, TrainingStep } from './server-types'

@@ -7,7 +7,8 @@
 // the page has stay as they are, and so do the draft, a question being changed, and the reader's
 // place in the thread.
 import { tick } from 'svelte'
-import { chat, joinTurn, takeSaved } from './chat.svelte'
+import { joinTurn, takeSaved } from './chat.svelte'
+import { chat } from './turn-state.svelte'
 import { mayCatchUp, readsElsewhere, type Reader } from './chat-catch-up'
 import { store, unsaved } from './convs.svelte'
 import type { Conv } from './conv-types'

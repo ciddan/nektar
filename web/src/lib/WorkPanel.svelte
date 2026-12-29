@@ -9,7 +9,7 @@
   // With the work drawn between the text (settings.workView), a panel holds one stretch of it,
   // and the reply has one between each two texts: the one being written heads with the whole
   // turn's time and counts, the others with what they hold.
-  import { chat } from './chat.svelte'
+  import { chat } from './turn-state.svelte'
   import type { Msg } from './conv-types'
   import { FollowEnd } from './follow-end.svelte'
   import Icon from './Icon.svelte'

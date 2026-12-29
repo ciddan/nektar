@@ -3,7 +3,7 @@
   // As Markdown, like a reply (AssistantMessage.svelte), but without citations or the HTML page
   // preview; editing and Copy keep the raw text.
   import BranchSwitch from './BranchSwitch.svelte'
-  import { answeringHere } from './chat.svelte'
+  import { answeringHere } from './turn-state.svelte'
   import type { Msg, StoredFile } from './conv-types'
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'

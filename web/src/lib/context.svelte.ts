@@ -9,7 +9,7 @@
 // page asks it, and draws what it answers.
 import { untrack } from 'svelte'
 import * as api from './api'
-import { chat } from './chat.svelte'
+import { chat } from './turn-state.svelte'
 import { whenSaved } from './convs.svelte'
 import type { Conv, Msg } from './conv-types'
 import { engine } from './engine.svelte'

@@ -2,7 +2,7 @@
   // A chat as Ctrl+Tab's switcher and the quick-open box list it: its title, "this chat" for the
   // open one, the projects it is in, its marks as the sidebar shows them, and when it last
   // changed. What is typed in the box is marked in the title or the projects' names.
-  import { chat } from './chat.svelte'
+  import { chat } from './turn-state.svelte'
   import { when } from './chat-list'
   import { store } from './convs.svelte'
   import type { ConvSummary } from './conv-types'

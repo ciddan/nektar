@@ -15,10 +15,8 @@ import {
   setReplyAside,
   summaryOf,
 } from './conv-tree'
-import { engine } from './engine.svelte'
 import { getConversation, markRead } from './store-api'
 import { loadJobs } from './jobs.svelte'
-import { afterAllWrites } from './store-writes.svelte'
 import { followStream } from './follow-stream'
 import { RequestError } from './http'
 import {
@@ -34,77 +32,19 @@ import { dequeued, enqueue, followSteered, loadQueue, queue, shownQueue } from '
 import { leftWriting, loadBegan, readBegan, startClock, tokenCame } from './turn-clock.svelte'
 import type { TurnPhase } from './server-types'
 import { settings } from './settings.svelte'
+import {
+  afterSaves,
+  begin,
+  chat,
+  finish,
+  starting,
+  stopBeginning,
+  turnSettings,
+  type Phase,
+} from './turn-state.svelte'
 import { findSkill } from './skills.svelte'
 import { composer } from './drafts.svelte'
 import { playSession, speaking, unlock } from './speech-player.svelte'
-
-export type Phase =
-  | 'idle'
-  | 'waiting'
-  | 'loading'
-  | 'reading'
-  /** the model couldn't be reached, was busy or broke off: it is asked again in a moment */
-  | 'retrying'
-  | 'thinking'
-  | 'writing'
-  /** writing calls to its tools */
-  | 'calling'
-  | 'searching'
-  /** looking places up for a map */
-  | 'locating'
-  | 'running'
-  | 'cloning'
-  | 'installing'
-  | 'downloading'
-  | 'generating'
-  | 'summarizing'
-  | 'error'
-  | 'stopped'
-
-export const chat = $state({
-  busy: false,
-  /** the busy work is a reply, not only a summary of the earlier messages */
-  replying: false,
-  phase: 'idle' as Phase,
-  /** the newest preview of a picture being made: the reply's, its step's, as a data URL */
-  preview: null as { reply: string; step: number; src: string } | null,
-  /** what the reply is written with, as its turn began: a message that steers it must be for the
-   * same model and web search */
-  writtenWith: null as { model: string; web: boolean } | null,
-  /** why the earlier messages of a conversation couldn't be summarized when asked */
-  compactFailed: null as { conv: string; message: string } | null,
-})
-
-/** What stops the turn the page is busy with, before the server has it. */
-let abort: AbortController | null = null
-/** Settles once the reply the page last asked for has started on the server, or couldn't: a
- * message queued after it needs it saved. */
-let started: Promise<void> = Promise.resolve()
-export const turnStarted = () => started
-
-/** A turn begins: the page is busy with it, a reply's or only a summary's, and its clock runs.
- * Answers what stops it. */
-function begin(replying: boolean): AbortController {
-  chat.busy = true
-  chat.replying = replying
-  chat.writtenWith = null
-  chat.compactFailed = null
-  startClock()
-  abort = new AbortController()
-  return abort
-}
-
-/** The turn is over, and leaves the page in `phase`. */
-function finish(phase: Phase) {
-  chat.busy = false
-  chat.preview = null
-  chat.phase = phase
-  abort = null
-  store.answering = null
-}
-
-/** A reply, or a summary, is being written in the open conversation. */
-export const answeringHere = () => chat.busy && store.answering?.id === store.cur?.id
 
 /**
  * A summary of the shown branch's messages before `m`, for a conversation forked from it: the
@@ -174,7 +114,7 @@ export async function regenerate() {
 }
 
 export function stop() {
-  abort?.abort()
+  stopBeginning()
   if (following) void stopTurn(following).catch(() => {})
 }
 
@@ -326,19 +266,6 @@ function turnEnded(a: Msg) {
   void loadQueue()
 }
 
-/** The settings a turn is written with, as the page has them now. */
-export const turnSettings = () => ({
-  model: settings.model!,
-  temperature: settings.temp,
-  web: settings.web && engine.webOk,
-  maxTokens: settings.maxTok || null,
-})
-
-/** Waits, a moment at most, for what the server reads a turn from: the conversation, its prompt,
- * the skills. */
-export const afterSaves = () =>
-  Promise.race([afterAllWrites(), new Promise((resolve) => setTimeout(resolve, 3000))])
-
 /**
  * A reply written by the server, in the open conversation: to its last question, new ("send")
  * or answered again beside the reply set aside ("again"); or the last reply going on
@@ -366,9 +293,7 @@ async function replyTurn(kind: 'send' | 'again' | 'continue') {
   // the skill chosen in the open chat's draft, which goes with it
   const chosen = kind === 'send' ? findSkill(composer.draft.skill) : undefined
   if (kind === 'send') composer.draft.skill = null
-  let markStarted!: () => void
-  started = new Promise((resolve) => (markStarted = resolve))
-  const turn = await startReply(kind, cur, a, at, ctl, chosen?.id ?? null).finally(markStarted)
+  const turn = await starting(startReply(kind, cur, a, at, ctl, chosen?.id ?? null))
   if (!turn) return
   void refreshConversations()
   // stopped while it started

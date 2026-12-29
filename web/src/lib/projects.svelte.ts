@@ -3,7 +3,7 @@
 // at most three levels deep (project-tree.ts). Projects keep the order the user drags them into,
 // among their siblings; deleting one deletes the projects inside it and puts their chats in the
 // bin (bin.svelte.ts). Which are shown open is a setting.
-import { chat } from './chat.svelte'
+import { chat } from './turn-state.svelte'
 import {
   binConversations,
   moveConversation,

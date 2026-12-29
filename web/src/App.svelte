@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { loadKokoroServe } from './lib/kokoro-serve.svelte'
-  import { chat } from './lib/chat.svelte'
+  import { chat } from './lib/turn-state.svelte'
   import { noteViewed } from './lib/chat-switch.svelte'
   import ChatSwitcher from './lib/ChatSwitcher.svelte'
   import { newConv, refreshConversations, store } from './lib/convs.svelte'

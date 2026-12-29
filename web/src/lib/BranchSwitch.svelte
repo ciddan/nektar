@@ -3,7 +3,7 @@
   // again, or a question sent again.
   import { showBranch, store } from './convs.svelte'
   import type { Msg } from './conv-types'
-  import { answeringHere } from './chat.svelte'
+  import { answeringHere } from './turn-state.svelte'
   import Icon from './Icon.svelte'
 
   let { msg, siblings }: { msg: Msg; siblings: Msg[] } = $props()

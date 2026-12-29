@@ -1,7 +1,7 @@
 <script lang="ts">
   // Deletes a message, once asked in place. The messages after it stay.
   import AskInPlace from './AskInPlace.svelte'
-  import { answeringHere } from './chat.svelte'
+  import { answeringHere } from './turn-state.svelte'
   import { deleteMessage, store } from './convs.svelte'
   import type { Msg } from './conv-types'
   import Icon from './Icon.svelte'

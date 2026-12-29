@@ -2,7 +2,8 @@
   // A message's text, edited in place. A question can be saved, or sent again as a new branch
   // beside it, queued while Nektar answers; a reply can only be saved. Ctrl+Enter is the first
   // button, Escape cancels.
-  import { answeringHere, chat, sendEdited } from './chat.svelte'
+  import { sendEdited } from './chat.svelte'
+  import { answeringHere, chat } from './turn-state.svelte'
   import { sentFrom } from './context.svelte'
   import { editMessage, store } from './convs.svelte'
   import type { Msg } from './conv-types'

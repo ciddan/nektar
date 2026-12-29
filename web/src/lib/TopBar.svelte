@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { answeringHere, chat } from './chat.svelte'
+  import { answeringHere, chat } from './turn-state.svelte'
   import { clock, writingSeconds } from './turn-clock.svelte'
   import ChatSheet from './ChatSheet.svelte'
   import { modelName, modelRunner } from './engine.svelte'

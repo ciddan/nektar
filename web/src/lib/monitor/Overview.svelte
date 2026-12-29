@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Monitor's overview: what the runner of the model in use is doing now, the last finished
   // turn, the context and the machine, and the recent turns.
-  import { chat } from '../chat.svelte'
+  import { chat } from '../turn-state.svelte'
   import { clock, writingSeconds } from '../turn-clock.svelte'
   import { PHASES, type PhaseActivity } from '../turn-phases'
   import Trend from '../charts/Trend.svelte'

@@ -2,7 +2,8 @@
   // A conversation: the thread of its messages, which follows the reply being written, over the
   // message box. A new chat shows the model and prompt pickers in the thread's place.
   import AssistantMessage from '../lib/AssistantMessage.svelte'
-  import { answeringHere, chat, joinTurn, stop } from '../lib/chat.svelte'
+  import { joinTurn, stop } from '../lib/chat.svelte'
+  import { answeringHere, chat } from '../lib/turn-state.svelte'
   import { NEAR_END, type Reader } from '../lib/chat-catch-up'
   import { arrival, catchUpOpenChat } from '../lib/chat-catch-up.svelte'
   import Composer from '../lib/Composer.svelte'

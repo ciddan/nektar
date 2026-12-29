@@ -1,6 +1,7 @@
 <script lang="ts">
   import BranchSwitch from './BranchSwitch.svelte'
-  import { answeringHere, chat, compactNow, continueReply, regenerate } from './chat.svelte'
+  import { compactNow, continueReply, regenerate } from './chat.svelte'
+  import { answeringHere, chat } from './turn-state.svelte'
   import { PICTURE_TYPES } from './chat-files'
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'

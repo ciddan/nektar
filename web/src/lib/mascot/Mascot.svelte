@@ -1,7 +1,7 @@
 <script lang="ts">
   // The hummingbird on top of the message box (mascot.ts does the moving).
   import { onMount, untrack } from 'svelte'
-  import { chat, type Phase } from '../chat.svelte'
+  import { chat, type Phase } from '../turn-state.svelte'
   import { Mascot, SIZE, setMascot } from './mascot'
 
   let el: HTMLDivElement

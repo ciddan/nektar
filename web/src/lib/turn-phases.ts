@@ -1,6 +1,6 @@
 // What the page says and shows of each phase of a turn, in one table: a new phase is a type error
 // here until it has its words.
-import type { Phase } from './chat.svelte'
+import type { Phase } from './turn-state.svelte'
 
 /** What the Monitor counts a phase as (monitor/Overview.svelte). */
 export type PhaseActivity =

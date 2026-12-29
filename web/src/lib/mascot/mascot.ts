@@ -5,7 +5,7 @@
 //
 // Ported from colibri's page (Apache-2.0). He is drawn on a canvas and moved with CSS
 // transforms, one animation frame at a time, outside Svelte's reactivity.
-import type { Phase } from '../chat.svelte'
+import type { Phase } from '../turn-state.svelte'
 import { drawPose } from './draw'
 import { POSES, type Pose } from './poses'
 

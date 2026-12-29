@@ -1,6 +1,6 @@
 // What the Monitor shows, polled once a second while it is open.
 import * as api from '../api'
-import { chat } from '../chat.svelte'
+import { chat } from '../turn-state.svelte'
 import { clock } from '../turn-clock.svelte'
 import { profileTurn, type ProfiledTurn } from './phases'
 

@@ -3,7 +3,7 @@
 // reply, RoundEnd in server-types.ts); a reply saved before it kept them, or edited since, has
 // none, and its work is one round, its text all answer. WorkPanel.svelte draws the rounds.
 import type { Msg } from './conv-types'
-import type { Phase } from './chat.svelte'
+import type { Phase } from './turn-state.svelte'
 import type { RoundEnd, StepState, Step } from './server-types'
 import { PHASES } from './turn-phases'
 

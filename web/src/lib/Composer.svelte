@@ -16,7 +16,8 @@
     stillReading,
     take,
   } from './attachments.svelte'
-  import { answeringHere, chat, stop, submit } from './chat.svelte'
+  import { stop, submit } from './chat.svelte'
+  import { answeringHere, chat } from './turn-state.svelte'
   import ComposerPickers from './ComposerPickers.svelte'
   import { chatLevel, chatRemembers, chatSpeaks, chooseMemories, chooseReasoning, chooseSpeak, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'

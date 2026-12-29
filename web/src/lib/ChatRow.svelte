@@ -3,7 +3,7 @@
   // a long press, where it's renamed, moved to a project, exported or deleted: to the bin, at
   // once, with Undo in the list's notice. A mouse drags it onto a project (list-drag.svelte.ts).
   import { restore, toBin } from './bin.svelte'
-  import { chat } from './chat.svelte'
+  import { chat } from './turn-state.svelte'
   import { when } from './chat-list'
   import { openConv, renameListed, store } from './convs.svelte'
   import type { ConvSummary } from './conv-types'
