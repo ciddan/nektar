@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::attachments::valid_hash;
 use super::{Error, Result, Store};
-use crate::turns::steps::{ImageStep, Step, steps_of};
+use crate::turns::steps::{Step, steps_of};
 
 /// Where a file came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
@@ -418,16 +418,18 @@ fn forget(role: &str, body: &mut Map<String, Value>, gone: &HashSet<String>) -> 
     keep("files", body, true);
     if let Some(Value::Array(steps)) = body.get_mut("steps") {
         for step in steps {
-            Step::change(step, |step| match step {
-                Step::Image(ImageStep {
-                    pictures: Some(pictures),
-                    ..
-                }) => {
+            Step::change(step, |step| {
+                // those a workflow made, and the samples of a training
+                let pictures = match step {
+                    Step::Image(step) => step.pictures.as_mut(),
+                    Step::Training(step) => step.samples.as_mut().map(|got| &mut got.pictures),
+                    _ => None,
+                };
+                pictures.is_some_and(|pictures| {
                     let before = pictures.len();
                     pictures.retain(|hash| !gone.contains(hash));
                     pictures.len() < before
-                }
-                _ => false,
+                })
             });
         }
     }
@@ -1232,6 +1234,31 @@ mod tests {
         for hash in [&first, &second] {
             assert!(!store.attachments.join(hash).exists());
         }
+    }
+
+    #[test]
+    fn a_training_s_sample_deleted_goes_from_the_step_that_got_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let gone = store.upload("image/png", b"sample one").unwrap();
+        let kept = store.upload("image/png", b"sample two").unwrap();
+        store.save_conversation(chat("lora"), true).unwrap();
+        let mut reply = message("r", None, "two samples", &[]);
+        reply.role = crate::store::Role::Assistant;
+        let step = |pictures: &[&String]| {
+            json!({"kind": "training", "action": "samples", "jobs": [], "overrides": {},
+                   "samples": {"steps": [250], "pictures": pictures}, "state": "ok"})
+        };
+        let files = [&gone, &kept].map(|hash| file("sample.png", hash, "image/png"));
+        let body = json!({"files": files, "steps": [step(&[&gone, &kept])]});
+        store.save_message("lora", with(reply, 2, body)).unwrap();
+
+        store
+            .delete_files(std::slice::from_ref(&gone), |_| false)
+            .unwrap();
+        let (_, messages) = store.conversation("lora").unwrap();
+        assert_eq!(messages[0].body["steps"], json!([step(&[&kept])]));
+        assert_eq!(messages[0].body["files"].as_array().unwrap().len(), 1);
     }
 
     #[test]
