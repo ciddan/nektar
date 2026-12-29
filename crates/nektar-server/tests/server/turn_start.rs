@@ -48,6 +48,56 @@ async fn a_turn_whose_reply_can_t_be_saved_saves_no_question_either() {
 }
 
 #[tokio::test]
+async fn a_page_that_reads_a_turn_which_can_t_start_is_told_it_is_no_more() {
+    let nektar = nektar().await;
+    // the turn is listed, and waits to save its question
+    let writes = nektar.server.hold_writes();
+    let settings = json!({"model": "qwen3:0.6b"});
+    let start = turn_request("c", question("q1", None, "Hello"), "r1", settings).to_string();
+    let started = sent(
+        nektar.server.addr,
+        "POST",
+        "/turns",
+        Some(start.as_bytes()),
+        &PAGE,
+    )
+    .await;
+    let turn = eventually("the turn begins", async || {
+        let turns = call(&nektar, "GET", "/turns", None, &PAGE).await.json();
+        turns[0]["turn"].as_str().map(str::to_owned)
+    })
+    .await;
+    // a page reads its events: once the head of the answer has come, the server has the turn
+    let path = format!("/turns/{turn}/events");
+    let (name, value) = PAGE[0];
+    let reading = reqwest::Client::new()
+        .get(format!("{}{path}", nektar.server.url()))
+        .header(name, value);
+    let events = in_time("the turn's events", reading.send()).await.unwrap();
+    assert_eq!(events.status(), 200);
+
+    database(&nektar)
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON messages
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+        .unwrap();
+    drop(writes);
+    let refused = in_time("the turn is refused", answer_on(started)).await;
+    assert_eq!(refused.status, 500, "{}", refused.text());
+
+    // the events end, with none that says how the reply did, and the turn is no more
+    let read = in_time("the turn's events end", events.text()).await;
+    let told: Vec<String> = read.unwrap().lines().map(str::to_owned).collect();
+    let nothing = |line: &String| line.is_empty() || line.starts_with(':');
+    assert!(told.iter().all(nothing), "{told:?}");
+    let again = call(&nektar, "GET", &path, None, &PAGE).await;
+    assert_eq!(again.status, 404, "{}", again.text());
+    let chat = conversation(&nektar, "c").await;
+    assert_eq!(chat.status, 404, "{}", chat.text());
+}
+
+#[tokio::test]
 async fn a_reply_that_can_t_end_the_shown_branch_isn_t_left_as_being_written() {
     let nektar = nektar().await;
     let settings = json!({"model": "qwen3:0.6b"});

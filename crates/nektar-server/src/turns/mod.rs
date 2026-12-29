@@ -391,9 +391,13 @@ impl Turns {
         Ok(turn)
     }
 
-    /// Forgets a turn that couldn't start.
+    /// Forgets a turn that couldn't start, or one that had only a note to save. A page may read
+    /// its events already: they stop without an "end", as no reply ended, and when the page
+    /// asks for them again there is no such turn, so it reads what is saved.
     fn forget(&self, turn: &Turn) {
         self.turns.lock().retain(|t| t.id != turn.id);
+        // (after that, or the page could ask again while the turn is still here)
+        turn.end();
     }
 }
 
@@ -895,7 +899,7 @@ fn event_stream(turn: Arc<Turn>, after: After, headers: &HeaderMap) -> Response 
                 }
                 match tokio::time::timeout(KEEP_ALIVE, changes.changed()).await {
                     Ok(Ok(())) => {}
-                    // the turn is gone: what it wrote is saved
+                    // (it can't be: the turn, which has the sender, is held here)
                     Ok(Err(_)) => return None,
                     Err(_) => {
                         return Some((
