@@ -17225,6 +17225,8 @@ async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
     comfy.state.lock().unwrap().progress = true;
     let positive = |r: &Value| r["steps"][0]["node"] == "Positive";
     once_saved(&nektar, "chat", "r1", positive).await;
+    let stepped = |e: &Value| e["fields"]["steps"][0]["progress"] == json!([3, 20]);
+    once_told(&nektar, &turn, "3 of its 20 steps are done", stepped).await;
 
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
