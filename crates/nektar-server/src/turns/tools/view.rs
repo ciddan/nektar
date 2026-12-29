@@ -6,7 +6,7 @@
 //! again. The reply's step names it, with the file where the store has it.
 
 use std::io::Cursor;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -21,6 +21,7 @@ use super::code::{self, Coding};
 use super::outcome::{Failure, Outcome, failed};
 use super::shared::{Calling, Shared};
 use crate::App;
+use crate::paths::only_names_from_here;
 use crate::preview::{self, PREVIEW_SIDE};
 use crate::turns::reply::Reply;
 use crate::turns::request::{UsedSkill, size_text};
@@ -408,10 +409,7 @@ fn places(given: &str) -> Result<Vec<(Place, PathBuf)>, String> {
         }
     };
     let relative = Path::new(rest);
-    let plain = relative
-        .components()
-        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
-    if !plain || rest.is_empty() {
+    if rest.is_empty() || !only_names_from_here(relative) {
         return Err(format!(
             "{given} isn't a file's path in the sandbox: give one such as /work/out/crop.png."
         ));

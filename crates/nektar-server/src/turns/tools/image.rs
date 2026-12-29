@@ -20,6 +20,7 @@ use super::shared::Calling;
 use super::skills::{file_bytes, loaded_file};
 use crate::comfy::{self, JobState, Workflow};
 use crate::page_limits::{AppPictureLimits, ImageLimits};
+use crate::paths::only_names;
 use crate::turns::answer::{Stop, Stopped, stopped};
 use crate::turns::jobs::{self, Job, Landed};
 use crate::turns::reply::Reply;
@@ -752,11 +753,7 @@ pub(super) async fn scratch_file(
         return Ok(None);
     };
     let relative = std::path::Path::new(rest);
-    let plain = !rest.is_empty()
-        && relative
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
-    if !plain {
+    if rest.is_empty() || !only_names(relative) {
         return Err(format!(
             "{text} isn't a file's path in /work/scratch: give one such as /work/scratch/crop.png."
         ));

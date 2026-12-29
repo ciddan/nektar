@@ -12,7 +12,7 @@ pub(super) mod samples;
 mod save;
 
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -28,6 +28,7 @@ use super::family::no_tool;
 use super::outcome::{Outcome, failed};
 use super::shared::Calling;
 use crate::App;
+use crate::paths::only_names;
 use crate::runpod::{More, Room, log_end, outlook, time_text, told_of_pod, up_key};
 use crate::serve_settings::RunPodLimits;
 use crate::store::{Ask, AskNews, Files, Message, Pod, PodState, Rental, Training, TrainingState};
@@ -330,13 +331,10 @@ fn read_zip(root: &Path, given: &str, limits: &RunPodLimits) -> Result<Vec<u8>, 
         .or_else(|| given.strip_prefix("work/"))
         .unwrap_or(given);
     let relative = PathBuf::from(within);
-    let mut parts = relative.components();
-    let place = match parts.next() {
-        Some(Component::Normal(place)) => place.to_str(),
-        _ => None,
-    };
+    let mut parts = relative.iter();
+    let place = parts.next().and_then(|place| place.to_str());
     let place = place.filter(|p| ["out", "scratch", "in"].contains(p));
-    let plain = parts.clone().next().is_some() && parts.all(|p| matches!(p, Component::Normal(_)));
+    let plain = parts.next().is_some() && only_names(&relative);
     let Some(place) = place.filter(|_| plain) else {
         return Err(format!(
             "{given} isn't a zip's path in the sandbox: give one such as /work/out/mira.zip."

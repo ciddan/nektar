@@ -2,7 +2,7 @@
 //! turn's files or a list, kept with the conversation and given to its runs read-only (see
 //! packages.rs, and manifests/ for what of a manifest is kept).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer};
@@ -18,6 +18,7 @@ use crate::App;
 use crate::fetch::{blocked_lines, blocked_note};
 use crate::manifests::{self, Dropped, Language, Lock, Rebuilt};
 use crate::packages::Installed;
+use crate::paths::only_names;
 use crate::repos;
 use crate::sandbox::TurnFolder;
 use crate::turns::reply::Reply;
@@ -299,7 +300,7 @@ fn in_turn_folder(folder: &TurnFolder, given: &str) -> Result<PathBuf, String> {
              there, as /work/in/repos/<name>/package.json."
         ));
     };
-    if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
+    if !only_names(rest) {
         return Err(format!("{given} isn't a path within the turn's files."));
     }
     Ok(base.join(rest))
