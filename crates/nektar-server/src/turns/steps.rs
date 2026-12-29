@@ -803,6 +803,12 @@ impl ImageStep {
         }
     }
 
+    /// The job runs: it waits no longer.
+    pub fn runs(&mut self) {
+        self.state = State::Running;
+        self.ahead = None;
+    }
+
     /// Takes off what only holds while the job runs.
     pub fn no_longer_running(&mut self) {
         (self.ahead, self.node, self.progress) = (None, None, None);

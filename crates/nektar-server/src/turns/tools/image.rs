@@ -18,7 +18,7 @@ use super::loras;
 use super::outcome::{CanFail, Failure, Outcome, failed};
 use super::shared::Calling;
 use super::skills::{file_bytes, loaded_file};
-use crate::comfy::{self, JobState, Workflow};
+use crate::comfy::{self, News, Workflow};
 use crate::fs_util::mime_for;
 use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::paths::only_names;
@@ -121,29 +121,21 @@ pub(super) async fn generate_image(
     if !background {
         reply.phase(Phase::Generating);
     }
-    // what ComfyUI says of the job as it runs: the node, and the sampler's steps
-    let following = match app.comfy.follow(base, &reply.message.id).await {
-        Ok(following) => Some(following),
-        Err(why) => {
-            tracing::warn!("following the picture's progress: {why}");
-            None
-        }
-    };
-    let id = match app
-        .comfy
-        .submit(base, &filled.graph, &reply.message.id, app.comfy_previews())
-        .await
-    {
-        Ok(id) => id,
+    let started = app.comfy.start(
+        base,
+        filled.graph,
+        &reply.message.id,
+        app.comfy_previews(),
+        images.limits.time(),
+    );
+    let run = match started.await {
+        Ok(run) => run,
         Err(why) => return Ok(not_made(reply, at, step, why)),
     };
 
     let comfy = Queued {
-        base: base.to_owned(),
-        id,
-        following,
-        filled,
-        limit: images.limits.time(),
+        run,
+        set: filled.set,
     };
     if background {
         let settings = images.settings.clone();
@@ -177,7 +169,7 @@ async fn make_in_reply(
     let made = follow_comfy(
         app,
         &mut Sink::Reply(reply),
-        &mut comfy,
+        &mut comfy.run,
         at,
         &mut step,
         stop,
@@ -209,15 +201,14 @@ async fn make_in_reply(
         step.file,
         seconds,
         kept.lines.join("\n"),
-        slots_set(&comfy.filled),
+        slots_set(&comfy.set),
     );
     Ok((answer.into(), kept.hashes))
 }
 
 /// The slots a run set, as the model is told them.
-fn slots_set(filled: &comfy::Filled) -> String {
-    let set: Vec<String> = filled
-        .set
+fn slots_set(set: &Map<String, Value>) -> String {
+    let set: Vec<String> = set
         .iter()
         .map(|(name, value)| format!("{name} = {value}"))
         .collect();
@@ -228,18 +219,11 @@ fn slots_set(filled: &comfy::Filled) -> String {
     }
 }
 
-/// A job ComfyUI was given, and what follows it.
+/// Pictures ComfyUI was given to make.
 struct Queued {
-    /// ComfyUI's address
-    base: String,
-    /// the job's id there
-    id: String,
-    /// what ComfyUI's websocket says of it as it runs, while that is open
-    following: Option<comfy::Following>,
-    /// the workflow as it was filled in
-    filled: comfy::Filled,
-    /// how long it may take
-    limit: Duration,
+    run: comfy::Run,
+    /// the slots set, as the workflow was filled in
+    set: Map<String, Value>,
 }
 
 /// Where a picture being made shows how it goes: on the reply being written, or, made in the
@@ -273,87 +257,59 @@ impl Sink<'_> {
     }
 }
 
-/// Follows ComfyUI's job until it ends, keeping `step` up to date in `sink`, and stops it if the
+/// Follows ComfyUI's run until it ends, keeping `step` up to date in `sink`, and stops it if the
 /// user stops it. Answers the pictures made, or why there are none.
 async fn follow_comfy(
     app: &Arc<App>,
     sink: &mut Sink<'_>,
-    comfy: &mut Queued,
+    run: &mut comfy::Run,
     at: usize,
     step: &mut ImageStep,
     stop: &mut Stop,
 ) -> Result<Result<Vec<comfy::Made>, String>, Stopped> {
-    let Queued {
-        base,
-        id,
-        following,
-        filled,
-        limit,
-    } = comfy;
-    let graph = &filled.graph;
-    let previews_from = previews_from(graph);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let waiting = app.comfy.wait(base, id, graph, *limit, move |state| {
-        let _ = tx.send(state.clone());
-    });
-    tokio::pin!(waiting);
-    let made = loop {
-        tokio::select! {
-            made = &mut waiting => break made,
-            Some(state) = rx.recv() => {
-                match state {
-                    // (the websocket said it is running: a poll from before can't say otherwise)
-                    JobState::Queued { .. } if step.node.is_some() => continue,
-                    JobState::Queued { ahead } => {
-                        step.state = State::Queued;
-                        step.ahead = Some(ahead);
-                    }
-                    _ => {
-                        step.state = State::Running;
-                        step.ahead = None;
-                    }
-                }
-                sink.step(at, step, true).await;
+    let mut follower = app.comfy.news(run);
+    let ended = loop {
+        let news = tokio::select! {
+            news = follower.next() => news,
+            why = stopped(stop) => break Err(why),
+        };
+        match news {
+            News::Ended(made) => break Ok(made),
+            News::Preview(src) => {
+                sink.preview(Some((at, &src)));
+                continue;
             }
-            Some((job, progress)) = next_progress(following) => {
-                if job != *id {
-                    continue;
-                }
-                if let comfy::Progress::Preview(preview) = progress {
-                    if preview.from == previews_from {
-                        let src = format!("data:{};base64,{}", preview.mime, preview.data);
-                        sink.preview(Some((at, &src)));
-                    }
-                    continue;
-                }
-                step.state = State::Running;
-                step.ahead = None;
-                match progress {
-                    comfy::Progress::Node(node) => {
-                        step.node = Some(comfy::node_name(graph, &node));
-                        step.progress = None;
-                    }
-                    comfy::Progress::Steps { done, of } => step.progress = Some([done, of]),
-                    comfy::Progress::Preview(_) => {}
-                }
+            News::Queued { ahead } => {
+                step.state = State::Queued;
+                step.ahead = Some(ahead);
+            }
+            News::Running => step.runs(),
+            News::Node(node) => {
+                step.runs();
+                step.node = Some(node);
+                step.progress = None;
+            }
+            News::Steps(progress) => {
+                step.runs();
+                step.progress = Some(progress);
                 // a node is news to a page that reloads; a step of one is soon old
-                let now = step.progress.is_none();
-                sink.step(at, step, now).await;
-            }
-            why = stopped(stop) => {
-                sink.preview(None);
-                app.comfy.cancel(base, id).await;
-                step.state = State::Stopped;
-                step.no_longer_running();
                 sink.step(at, step, false).await;
-                return Err(why);
+                continue;
             }
         }
+        sink.step(at, step, true).await;
     };
-    *following = None;
+    drop(follower);
     sink.preview(None);
+    if ended.is_err() {
+        app.comfy.stop(run).await;
+        step.state = State::Stopped;
+    }
     step.no_longer_running();
-    Ok(made)
+    if ended.is_err() {
+        sink.step(at, step, false).await;
+    }
+    ended
 }
 
 /// Pictures made, kept in the store: as the reply names them (`files`), their hashes, and a line
@@ -419,7 +375,15 @@ async fn run_job(app: Arc<App>, job: Arc<Job>, mut comfy: Queued, mut step: Imag
     let started = Instant::now();
     let file = step.file.clone();
     let mut sink = Sink::Job(&app, &job);
-    let made = follow_comfy(&app, &mut sink, &mut comfy, job.at, &mut step, &mut stop).await;
+    let made = follow_comfy(
+        &app,
+        &mut sink,
+        &mut comfy.run,
+        job.at,
+        &mut step,
+        &mut stop,
+    )
+    .await;
     let landed = match made {
         Err(_) => Landed {
             note: format!("(Nektar: the user stopped the pictures you queued with {file}.)"),
@@ -461,7 +425,7 @@ async fn run_job(app: Arc<App>, job: Arc<Job>, mut comfy: Queued, mut step: Imag
                      {it} here, tell the user briefly how {how} out. Don't make others unless \
                      the user asks.)",
                     kept.lines.join("\n"),
-                    slots_set(&comfy.filled),
+                    slots_set(&comfy.set),
                 ),
                 state: State::Ok,
                 pictures: kept.hashes,
@@ -473,32 +437,6 @@ async fn run_job(app: Arc<App>, job: Arc<Job>, mut comfy: Queued, mut step: Imag
     job.set_step(&app, step, None, true).await;
     job.land(landed);
     jobs::post_waiting(app.clone()).await;
-}
-
-/// Where the previews of a job of `graph` are taken from: KJNodes' Model Preview Override where
-/// the workflow has it, which stops ComfyUI's own while it samples; else ComfyUI.
-pub(crate) fn previews_from(graph: &serde_json::Map<String, Value>) -> comfy::PreviewFrom {
-    if graph
-        .values()
-        .any(|node| node["class_type"] == comfy::KJ_PREVIEW_NODE)
-    {
-        comfy::PreviewFrom::Kj
-    } else {
-        comfy::PreviewFrom::Comfy
-    }
-}
-
-/// What ComfyUI's websocket says next, if it is open; never, once it has closed.
-pub(crate) async fn next_progress(
-    following: &mut Option<comfy::Following>,
-) -> Option<(String, comfy::Progress)> {
-    if let Some(open) = following {
-        if let Some(event) = open.next().await {
-            return Some(event);
-        }
-        *following = None;
-    }
-    std::future::pending().await
 }
 
 /// Marks the reply's step `at` failed, and answers what the model is told.
@@ -920,8 +858,7 @@ pub(super) fn pictures_parts(hashes: &[String]) -> Vec<Value> {
 mod tests {
     use serde_json::{Map, Value, json};
 
-    use super::{ImageLimits, find_picture, loras_switched_on, previews_from};
-    use crate::comfy::PreviewFrom;
+    use super::{ImageLimits, find_picture, loras_switched_on};
     use crate::turns::request::Picture;
 
     #[test]
@@ -945,18 +882,6 @@ mod tests {
         // not a whole number: the default
         assert_eq!(runs(json!({"imageRuns": "lots"})), 4);
         assert_eq!(runs(json!({"imageRuns": -3})), 4);
-    }
-
-    #[test]
-    fn a_workflow_with_kjnodes_preview_node_has_its_previews_and_another_comfyui_s() {
-        let graph = |nodes: Value| nodes.as_object().unwrap().clone();
-        let kj = graph(json!({
-            "3": {"class_type": "KSampler", "inputs": {}},
-            "12": {"class_type": "ModelPreviewOverrideKJ", "inputs": {}},
-        }));
-        assert_eq!(previews_from(&kj), PreviewFrom::Kj);
-        let plain = graph(json!({"3": {"class_type": "KSampler", "inputs": {}}}));
-        assert_eq!(previews_from(&plain), PreviewFrom::Comfy);
     }
 
     #[test]

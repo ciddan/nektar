@@ -110,7 +110,7 @@ fn extra_data(
     if let Some(method) = previews
         && !graph
             .values()
-            .any(|node| node["class_type"] == super::KJ_PREVIEW_NODE)
+            .any(|node| node["class_type"] == super::progress::KJ_PREVIEW_NODE)
     {
         extra.insert("preview_method".into(), json!(method));
     }

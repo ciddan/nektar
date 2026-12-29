@@ -45,7 +45,7 @@ use tracing::Instrument;
 use tracing::field::Empty;
 
 use crate::App;
-use crate::comfy::{self, JobState, Kind, Workflow};
+use crate::comfy::{self, Kind, Workflow};
 use crate::fs_util::mime_for;
 use crate::guards::CallerApp;
 use crate::json::{error, reply};
@@ -53,7 +53,7 @@ use crate::page_limits::{AppPictureLimits, ImageLimits};
 use crate::store::Skill;
 use crate::telemetry::metrics;
 use crate::turns::request::UsedSkill;
-use crate::turns::tools::image::{fill_for_app, next_progress, previews_from};
+use crate::turns::tools::image::fill_for_app;
 
 /// The version of the routes here: raised when one changes in a way an app would notice.
 pub const VERSION: u32 = 5;
@@ -134,6 +134,12 @@ enum RunState {
 }
 
 impl News {
+    /// It runs: it waits no longer.
+    fn runs(&mut self) {
+        self.state = RunState::Running;
+        self.ahead = None;
+    }
+
     fn is_over(&self) -> bool {
         matches!(
             self.state,
@@ -428,18 +434,18 @@ async fn start(
         workflow: carried.name.clone(),
         started: Instant::now(),
     };
-    let prepared = prepare(&app, &base, carried, &values, &caller.id, &id);
+    let settings = app.store.run(|store| store.settings()).await;
+    let limit = ImageLimits::from_settings(&settings.unwrap_or_default()).time();
+    let prepared = prepare(&app, &base, carried, &values, &caller.id, &id, limit);
     let prepared = prepared.instrument(tracing::info_span!(parent: &span, "prepare"));
-    let (filled, following, prompt) = match prepared.await {
+    let (making, set) = match prepared.await {
         Ok(prepared) => prepared,
         Err(refusal) => {
             span.record("nektar.outcome", "refused");
             return refusal;
         }
     };
-    span.record("comfy.prompt_id", prompt.as_str());
-    let settings = app.store.run(|store| store.settings()).await;
-    let limit = ImageLimits::from_settings(&settings.unwrap_or_default()).time();
+    span.record("comfy.prompt_id", making.id.as_str());
     let run = Arc::new(Run {
         app: caller.id.clone(),
         news: watch::Sender::new(News::default()),
@@ -447,14 +453,7 @@ async fn start(
         pictures: Mutex::new(Vec::new()),
     });
     app.app_runs.runs.lock().insert(id.clone(), run.clone());
-    let queued = Queued {
-        base,
-        prompt,
-        following,
-        graph: filled.graph,
-        limit,
-    };
-    let following = follow(app.clone(), id.clone(), run, queued, traced).instrument(span);
+    let following = follow(app.clone(), id.clone(), run, making, traced).instrument(span);
     tokio::spawn({
         let (app, id) = (app.clone(), id.clone());
         async move {
@@ -463,11 +462,11 @@ async fn start(
             app.app_runs.runs.lock().remove(&id);
         }
     });
-    reply(StatusCode::OK, json!({"run": id, "slots": filled.set}))
+    reply(StatusCode::OK, json!({"run": id, "slots": set}))
 }
 
-/// A run's workflow filled in and given to ComfyUI: the graph and the values set, what ComfyUI
-/// says of the run as it goes, and its job's id there.
+/// A run's workflow filled in and given to ComfyUI, for at most `limit` (Settings' "Time a
+/// workflow run may take", as for the chat's): the run there, and the values set.
 async fn prepare(
     app: &Arc<App>,
     base: &str,
@@ -475,19 +474,18 @@ async fn prepare(
     values: &Map<String, Value>,
     caller: &str,
     id: &str,
-) -> Result<(comfy::Filled, Option<comfy::Following>, String), Response> {
+    limit: Duration,
+) -> Result<(comfy::Run, Map<String, Value>), Response> {
     let filled = fill_for_app(app, base, carried, values, caller)
         .await
         .map_err(|why| error(StatusCode::BAD_REQUEST, why))?;
-    let client_id = format!("nektar-app-{id}");
-    // what ComfyUI says of the run as it goes: without it, only whether it is queued or done
-    let following = app.comfy.follow(base, &client_id).await.ok();
-    let prompt = app
+    let client = format!("nektar-app-{id}");
+    let making = app
         .comfy
-        .submit(base, &filled.graph, &client_id, app.comfy_previews())
+        .start(base, filled.graph, &client, app.comfy_previews(), limit)
         .await
         .map_err(|why| error(StatusCode::BAD_GATEWAY, why))?;
-    Ok((filled, following, prompt))
+    Ok((making, filled.set))
 }
 
 /// What telemetry is told of a run: its span, and its metrics' labels.
@@ -503,7 +501,7 @@ struct Traced {
 struct Stages {
     queued: Option<tracing::Span>,
     running: Option<tracing::Span>,
-    began: Arc<std::sync::OnceLock<Instant>>,
+    began: Option<Instant>,
 }
 
 impl Stages {
@@ -511,13 +509,13 @@ impl Stages {
         Stages {
             queued: Some(tracing::info_span!("queued")),
             running: None,
-            began: Arc::default(),
+            began: None,
         }
     }
 
     /// The run is running: its wait in the queue ends.
     fn running(&mut self) {
-        let _ = self.began.set(Instant::now());
+        self.began.get_or_insert_with(Instant::now);
         if self.queued.take().is_some() {
             self.running = Some(tracing::info_span!("running"));
         }
@@ -525,7 +523,7 @@ impl Stages {
 
     /// How long the run waited in ComfyUI's queue, once it ran.
     fn queue_wait(&self, started: Instant) -> Option<Duration> {
-        Some(self.began.get()?.saturating_duration_since(started))
+        Some(self.began?.saturating_duration_since(started))
     }
 }
 
@@ -538,88 +536,52 @@ fn find_skill<'a>(skills: &'a [Skill], asked: &str) -> Option<&'a Skill> {
         .or_else(|| skills.iter().find(|s| s.name.trim().to_lowercase() == name))
 }
 
-/// A run ComfyUI was given: where, its job's id there, what its websocket says of it, and the
-/// graph as it was filled in.
-struct Queued {
-    base: String,
-    prompt: String,
-    following: Option<comfy::Following>,
-    graph: Map<String, Value>,
-    /// how long it may take: Settings' "Time a workflow run may take", as for the chat's
-    limit: Duration,
-}
-
 /// Follows a run until it ends, or is stopped, telling its events. (It is kept for [`KEPT`]
 /// after.)
-async fn follow(app: Arc<App>, id: String, run: Arc<Run>, queued: Queued, traced: Traced) {
-    let Queued {
-        base,
-        prompt,
-        mut following,
-        graph,
-        limit,
-    } = queued;
-    let previews = previews_from(&graph);
+async fn follow(app: Arc<App>, id: String, run: Arc<Run>, mut making: comfy::Run, traced: Traced) {
     let mut stages = Stages::new();
-    let (tx, mut states) = tokio::sync::mpsc::unbounded_channel();
-    let began = stages.began.clone();
-    let waiting = app.comfy.wait(&base, &prompt, &graph, limit, move |state| {
-        if !matches!(state, JobState::Queued { .. }) {
-            let _ = began.set(Instant::now());
-        }
-        let _ = tx.send(state.clone());
-    });
-    tokio::pin!(waiting);
     let mut stop = run.stop.subscribe();
+    let mut follower = app.comfy.news(&mut making);
     let made = loop {
-        if run.news.borrow().state == RunState::Running {
-            stages.running();
-        }
-        tokio::select! {
-            made = &mut waiting => break Some(made),
-            Some(state) = states.recv() => run.news.send_modify(|news| match state {
-                // (the websocket said it is running: a poll from before can't say otherwise)
-                JobState::Queued { .. } if news.node.is_some() => {}
-                JobState::Queued { ahead } => {
-                    news.state = RunState::Queued;
-                    news.ahead = Some(ahead);
-                }
-                _ => {
-                    news.state = RunState::Running;
-                    news.ahead = None;
-                }
+        let new = tokio::select! {
+            new = follower.next() => new,
+            () = stopped(&mut stop) => break None,
+        };
+        match new {
+            comfy::News::Ended(made) => break Some(made),
+            comfy::News::Preview(url) => run.news.send_modify(|news| {
+                news.preview = Some(url.into());
+                news.previews += 1;
             }),
-            Some((job, progress)) = next_progress(&mut following) => {
-                if job != prompt {
-                    continue;
-                }
-                run.news.send_modify(|news| match progress {
-                    comfy::Progress::Preview(preview) => {
-                        if preview.from == previews {
-                            let url = format!("data:{};base64,{}", preview.mime, preview.data);
-                            news.preview = Some(url.into());
-                            news.previews += 1;
-                        }
-                    }
-                    comfy::Progress::Node(node) => {
-                        news.state = RunState::Running;
-                        news.ahead = None;
-                        news.node = Some(comfy::node_name(&graph, &node));
-                        news.steps = None;
-                    }
-                    comfy::Progress::Steps { done, of } => {
-                        news.state = RunState::Running;
-                        news.steps = Some([done, of]);
-                    }
+            comfy::News::Queued { ahead } => run.news.send_modify(|news| {
+                news.state = RunState::Queued;
+                news.ahead = Some(ahead);
+            }),
+            comfy::News::Running => {
+                stages.running();
+                run.news.send_modify(News::runs);
+            }
+            comfy::News::Node(node) => {
+                stages.running();
+                run.news.send_modify(|news| {
+                    news.runs();
+                    news.node = Some(node);
+                    news.steps = None;
                 });
             }
-            () = stopped(&mut stop) => {
-                app.comfy.cancel(&base, &prompt).await;
-                break None;
+            comfy::News::Steps(steps) => {
+                stages.running();
+                run.news.send_modify(|news| {
+                    news.runs();
+                    news.steps = Some(steps);
+                });
             }
         }
     };
-    drop(following);
+    drop(follower);
+    if made.is_none() {
+        app.comfy.stop(&making).await;
+    }
     trace_run(&traced, stages, made.as_ref());
     match made {
         None => run.news.send_modify(|news| news.state = RunState::Stopped),
