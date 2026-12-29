@@ -4,6 +4,7 @@
 // and the thumbnails fetched, are the server's tests': no test here reaches another site.
 import { expect, test } from './fixtures'
 import { lastReply, openConversation, png, seedConversations } from './helpers'
+import { settingsSaved } from './saved'
 
 /** Keeps a picture in the store, as a thumbnail the server fetched: its hash. */
 async function kept(app: string, width: number, height: number): Promise<string> {
@@ -143,6 +144,7 @@ test('Settings lists the image engines, with DuckDuckGo off, and keeps the choic
   await rounds.blur()
   await expect(rounds).toHaveValue('100')
 
+  await settingsSaved(app, { imageResults: 20, imageSafeSearch: 'strict', webRounds: 100 })
   await page.reload()
   await expect(rounds).toHaveValue('100')
   await expect(

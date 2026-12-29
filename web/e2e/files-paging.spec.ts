@@ -4,6 +4,7 @@ import type { Page } from '@playwright/test'
 import { seedFiles } from '../scripts/seed-files'
 import { expect, test } from './fixtures'
 import { storeRequest } from './helpers'
+import { settingsSaved } from './saved'
 
 test.describe.configure({ timeout: 60_000 })
 
@@ -16,11 +17,19 @@ async function seeded(app: string) {
   return page.counts.all
 }
 
+/** Once the page has drawn what it was scrolled to: it hears of the scroll in the next frame, and
+ * has drawn by the one after. */
+const drawn = (page: Page) =>
+  page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  )
+
 /** Scrolls the Files page to its end, a screen at a time, and answers every file's name it
  * showed on the way, in order, each once. */
 async function scrollThrough(page: Page) {
-  await page.locator('.page__body').evaluate((body) => body.scrollTo(0, 0))
-  await page.waitForTimeout(100)
+  const body = page.locator('.page__body')
+  await body.evaluate((el) => el.scrollTo(0, 0))
+  await drawn(page)
   const seen: string[] = []
   for (let screens = 0; screens < 200; screens++) {
     const names = await page
@@ -29,12 +38,18 @@ async function scrollThrough(page: Page) {
         all.map((element) => element.getAttribute('aria-label') ?? element.textContent ?? ''),
       )
     for (const name of names) if (!seen.includes(name)) seen.push(name)
-    const atEnd = await page.locator('.page__body').evaluate((body) => {
-      body.scrollBy(0, body.clientHeight)
-      return body.scrollTop + body.clientHeight >= body.scrollHeight - 1
+    const { atEnd, more, height } = await body.evaluate((el) => {
+      el.scrollBy(0, el.clientHeight)
+      return {
+        atEnd: el.scrollTop + el.clientHeight >= el.scrollHeight - 1,
+        more: document.querySelector('.files-more') !== null,
+        height: el.scrollHeight,
+      }
     })
-    if (atEnd && !(await page.locator('.files-more').count())) break
-    await page.waitForTimeout(60)
+    if (atEnd && !more) break
+    // the end of those read so far: the next ones make the page longer
+    if (atEnd) await expect.poll(() => body.evaluate((el) => el.scrollHeight)).not.toBe(height)
+    await drawn(page)
   }
   return seen
 }
@@ -133,6 +148,7 @@ test('the gallery draws only the tiles on screen, and all of them can be selecte
   expect(await tiles.count()).toBeLessThan(200)
 
   // Select all reads what is left, and the bar counts them all
+  await settingsSaved(app, { filesView: 'gallery', filesTile: 'small' })
   await page.reload()
   await page.getByRole('button', { name: 'Select', exact: true }).click()
   await tiles.first().getByRole('checkbox').check()

@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures'
 import { VISION_MODEL, chooseModel, png, send } from './helpers'
+import { repliesSaved, settingsSaved } from './saved'
 
 const imagePicker = "input[type=file][accept='image/*']"
 
@@ -40,6 +41,8 @@ test("the files rail shows a chat's pictures, large and in their message", async
   await expect(lightbox).toHaveCount(0)
 
   // the rail and its order stay as they were left
+  await repliesSaved(app, 'compare them')
+  await settingsSaved(app, { filesRail: true, filesOrder: 'oldest' })
   await page.reload()
   await expect(rail.locator('.tile__open img')).toHaveCount(2)
   await expect(rail.getByRole('button', { name: 'Oldest first' })).toHaveAttribute(

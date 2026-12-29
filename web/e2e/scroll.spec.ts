@@ -106,7 +106,7 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: /^Send/ }).tap()
   }
 
-  /** Moves a finger over the box, `step` pixels at a time: down by `dy`, or up if negative. */
+  /** Moves a finger over the box, `step` pixels a frame: down by `dy`, or up if negative. */
   async function drag(page: Page, box: Locator, dy: number, step = 2) {
     const at = (await box.boundingBox())!
     const x = at.x + at.width / 2
@@ -116,7 +116,7 @@ test.describe('on a phone', () => {
     for (let moved = 0; moved < Math.abs(dy); moved += step) {
       y += step * Math.sign(dy)
       await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] })
-      await page.waitForTimeout(10)
+      await page.evaluate(() => new Promise(requestAnimationFrame))
     }
     await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     await touch.detach()
@@ -225,6 +225,8 @@ test.describe('a box opened while the reply is written', () => {
   const WORDS = Array.from({ length: 1000 }, (_, k) => `word${k} `)
 
   const isOpen = (box: Locator) => box.evaluate((el) => (el as HTMLDetailsElement).open)
+  /** how many characters `box` holds, those in what is closed too */
+  const textLength = (box: Locator) => box.evaluate((el) => el.textContent.length)
   const topOf = (box: Locator) => box.evaluate((el) => el.getBoundingClientRect().top)
 
   test('the thinking opens and closes at each click, however fast it is written', async ({
@@ -247,7 +249,9 @@ test.describe('a box opened while the reply is written', () => {
     for (let k = 0; k < 16; k++) {
       const was = await isOpen(thinking)
       await thinking.locator('summary').click()
-      await page.waitForTimeout(100)
+      // the next dozen words don't change it back
+      const words = await textLength(thinking)
+      await expect.poll(() => textLength(thinking)).toBeGreaterThan(words + 100)
       expect(await isOpen(thinking), `click ${k + 1}`).toBe(!was)
     }
     await expect(thinking.locator('.tlabel')).toHaveText('Thinking')
@@ -285,7 +289,10 @@ test.describe('a box opened while the reply is written', () => {
     expect(await topOf(head)).toBe(pressed)
     await page.mouse.up()
     await expect.poll(() => isOpen(thinking)).toBe(true)
-    await page.waitForTimeout(700)
+    // nor does it move with the next few lines of the reply
+    const reply = page.locator('.msg-asst').last()
+    const words = await textLength(reply)
+    await expect.poll(() => textLength(reply)).toBeGreaterThan(words + 200)
     expect(await topOf(head)).toBe(pressed)
   })
 })

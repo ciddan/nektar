@@ -12,6 +12,7 @@ import {
   send,
   showActions,
 } from './helpers'
+import { repliesSaved } from './saved'
 
 test('choose a model and chat', async ({ page, app, flm }) => {
   await page.goto(app)
@@ -174,6 +175,7 @@ test('conversations survive a reload', async ({ page, app }) => {
   await page.goto(app)
   await send(page, 'remember me')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await repliesSaved(app, 'remember me')
   await page.reload()
   await openConversation(page, 'remember me')
   await expect(page.locator('.msg-user')).toHaveText('remember me')

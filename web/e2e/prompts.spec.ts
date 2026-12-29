@@ -7,6 +7,7 @@ import {
   chooseModelAlone,
   lastReply,
   openConversation,
+  savedConversations,
   savedMessages,
   seedConversations,
   storeRequest,
@@ -116,6 +117,9 @@ test('prompts are selected per conversation and their current text is sent and e
   await chat(page, 'Without a prompt')
   expect(flm.last.messages.some((m) => m.role === 'system')).toBe(false)
   await expect.poll(async () => (await savedMessages(app, 'Second chat')).length).toBe(4)
+  await expect
+    .poll(async () => (await savedConversations(app)).find((c) => c.title === 'Second chat'))
+    .toMatchObject({ promptId: null })
   await page.reload()
   await openConversation(page, 'Second chat')
   await expect(picker(page)).toHaveText('No system prompt')
@@ -200,6 +204,9 @@ test('a prompt that asks for them has suggested replies shown under the latest r
   expect(ask.startsWith('Offer two.\n\n')).toBe(true)
 
   // kept with the reply
+  await expect
+    .poll(() => savedMessages(app, 'Hi'))
+    .toContainEqual(expect.objectContaining({ suggestions: ['Tell me more', 'Show an example'] }))
   await page.reload()
   await openConversation(page, 'Hi')
   await expect(suggested.getByRole('button')).toHaveCount(2)

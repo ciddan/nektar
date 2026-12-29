@@ -12,6 +12,7 @@ import {
   send,
   storeRequest,
 } from './helpers'
+import { repliesSaved } from './saved'
 
 const add = (app: string, line: string, more: object = {}) =>
   storeRequest(app, '/memories', 'POST', { line, details: '', project_id: null, ...more })
@@ -214,6 +215,7 @@ test('a chat has its memories turned off in the + menu, and Settings turns them 
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   expect(JSON.stringify(flm.last)).not.toContain('Likes tea')
   await expect.poll(async () => (await savedConversations(app)).length).toBe(1)
+  await repliesSaved(app, 'Hello')
   await page.reload()
   await page.getByRole('button', { name: 'Options' }).click()
   await expect(menu.getByRole('button', { name: 'Memories' })).toContainText('Off')

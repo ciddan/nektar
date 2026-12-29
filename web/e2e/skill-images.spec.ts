@@ -18,6 +18,7 @@ import {
   send,
   storeRequest,
 } from './helpers'
+import { repliesSaved } from './saved'
 
 const WORKFLOW = {
   // a LoraManager stacker with the LoRAs the model may switch on, as its editor exports it
@@ -254,6 +255,7 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   expect(JSON.stringify(tools.at(-1)?.content)).toContain('nektar_00001_.png (8×6)')
 
   // the reply shows the picture's preview; enlarged, it is the picture itself
+  await repliesSaved(app, 'a fox, please')
   await page.reload()
   await openConversation(page, 'a fox, please')
   const shown = lastReply(page).locator('.outpic img')
@@ -324,7 +326,11 @@ test('Stop takes the picture being made off ComfyUI’s queue', async ({ page, a
   const speed = page.locator('header.top').getByText('tok/s')
   const was = await speed.textContent()
   expect(was).toMatch(/^~[\d.,]+ tok\/s$/)
-  await page.waitForTimeout(1500)
+  // (over a second, as the step counts them)
+  const seconds = async () =>
+    Number(/(\d+) s$/.exec((await step.locator('summary small').textContent()) ?? '')?.[1])
+  const since = await seconds()
+  await expect.poll(seconds).toBeGreaterThanOrEqual(since + 2)
   await expect(speed).toHaveText(was ?? '')
   // on a narrow page the line wraps, but the busy dots stay in one row
   const wide = page.viewportSize()

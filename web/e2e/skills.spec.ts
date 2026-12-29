@@ -15,6 +15,7 @@ import {
   send,
   storeRequest,
 } from './helpers'
+import { repliesSaved, skillSaved, storedSettings } from './saved'
 
 const IMAGE_SKILL = {
   name: 'Image prompts',
@@ -58,7 +59,11 @@ test('a skill is written in the library and offered to the model', async ({ page
   await expect(editor).not.toContainText('needs a name and instructions')
   await expect(page.getByRole('region', { name: 'Skills' })).toContainText(IMAGE_SKILL.description)
 
-  // kept on the server
+  // kept on the server, once the last edit has reached it: it is sent after a pause in the typing
+  await skillSaved(app, 'Image prompts', {
+    description: IMAGE_SKILL.description,
+    text: IMAGE_SKILL.text,
+  })
   await page.reload()
   await expect(
     page.getByRole('region', { name: 'Skill editor' }).getByLabel('Instructions'),
@@ -112,6 +117,7 @@ test('the model loads the skill that fits, and later turns keep it', async ({ pa
   await expect(lastReply(page).locator('.used-skill')).toHaveCount(0)
 
   // saved with its reply
+  await repliesSaved(app, 'a cat in the rain', 3)
   await page.reload()
   await openConversation(page, 'a cat in the rain')
   await expect(page.locator('.used-skill')).toHaveCount(1)
@@ -225,6 +231,10 @@ test('a skill carries files, each with its description', async ({ page, app }) =
   await expect(files.getByLabel(/^What .* is$/)).toHaveCount(2)
 
   // kept on the server, in order, with the description
+  const workflowIs = 'The portrait workflow.\n`prompt`: comma-separated tags, subject first.'
+  await skillSaved(app, 'image', {
+    files: [{ name: 'portrait.json', description: workflowIs }, { name: 'negatives.txt' }],
+  })
   await page.reload()
   await page.getByRole('button', { name: /^Image prompts when/ }).click()
   await expect(files.getByLabel(/^What .* is$/)).toHaveCount(2)
@@ -484,6 +494,7 @@ test("a skill that comes with Nektar is read-only, turned off in the library, an
   await page.goto(app + '#skills')
   await page.getByRole('switch', { name: 'Use this skill' }).click()
   await expect(row.locator('.badge')).toHaveText('Off')
+  await expect.poll(async () => (await storedSettings(app)).skillsOff).toHaveLength(1)
   await page.reload()
   await expect(page.getByRole('switch', { name: 'Use this skill' })).toHaveAttribute(
     'aria-checked',

@@ -15,9 +15,11 @@ import {
   openConversation,
   png,
   seedConversations,
+  savedMessages,
   send,
   storeRequest,
 } from './helpers'
+import { repliesSaved, settingsSaved } from './saved'
 
 test.use({ podman: true })
 
@@ -103,6 +105,7 @@ test('the work shows in order in a panel while written, and closes above the ans
   )
 
   // through a reload, as saved: the rounds where they were
+  await repliesSaved(app, 'Crop it.')
   await page.reload()
   await openConversation(page, 'Crop it.')
   const saved = parts(lastReply(page))
@@ -117,6 +120,9 @@ test('the work shows in order in a panel while written, and closes above the ans
   await page.locator('.msg-asst textarea').fill('Cropped, and it looks right.')
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(saved.answer).toHaveText('Cropped, and it looks right.')
+  await expect
+    .poll(() => savedMessages(app, 'Crop it.'))
+    .toContainEqual(expect.objectContaining({ content: 'Cropped, and it looks right.' }))
   await page.reload()
   await openConversation(page, 'Crop it.')
   await expect(parts(lastReply(page)).answer).toHaveText('Cropped, and it looks right.')
@@ -329,6 +335,8 @@ test('chosen in the top bar, the work shows between the text, which stays where 
   await expect(stretches.nth(1).locator('.why-line')).toHaveText('the crop went wrong')
 
   // through a reload, as saved, with the choice kept (the chat is named for its first message)
+  await repliesSaved(app, 'Hello', 2)
+  await settingsSaved(app, { workView: 'between' })
   await page.reload()
   await openConversation(page, 'Hello')
   await expectLayout()

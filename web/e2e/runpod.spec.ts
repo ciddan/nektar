@@ -98,6 +98,7 @@ test('RunPod is set up in Settings, and says what the account has', async ({
   await expect
     .poll(() => readFileSync(`${backend}/config.toml`, 'utf8'))
     .toContain('lora_folder = "krea 2/characters"')
+  expect(readFileSync(`${backend}/config.toml`, 'utf8')).toContain('cap_usd = 20')
 
   // and it is all there again on a new visit
   await page.reload()

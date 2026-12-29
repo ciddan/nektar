@@ -18,6 +18,7 @@ import {
   send,
   storeRequest,
 } from './helpers'
+import { repliesSaved } from './saved'
 
 test.use({ podman: true })
 
@@ -137,6 +138,7 @@ test('code the model runs shows with what it printed, and the files it wrote can
   ])
 
   // through a reload, as saved
+  await repliesSaved(app, 'Draw a dot.')
   await page.reload()
   await openConversation(page, 'Draw a dot.')
   await expect(lastReply(page).locator('details.run summary small')).toHaveText([
@@ -187,6 +189,7 @@ test('a picture the model looks at is a step of the reply, not one of its pictur
   await expect(lightbox).toHaveCount(0)
 
   // through a reload, as saved
+  await repliesSaved(app, 'Crop it.')
   await page.reload()
   await openConversation(page, 'Crop it.')
   await expect(lastReply(page).locator('.wstep.view small')).toHaveText('1600×10, seen at 1280×8')

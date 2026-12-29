@@ -1,5 +1,10 @@
 import { expect, test } from './fixtures'
 import { VISION_MODEL, chooseModel, png, send, storeRequest } from './helpers'
+import { settingsSaved } from './saved'
+
+/** Longer than the half second a finger must rest to select a file (long-press.ts). Nothing is to
+ * happen meanwhile, so there is nothing to wait for but the time. */
+const LONGER_THAN_A_PRESS = 700
 
 const imagePicker = "input[type=file][accept='image/*']"
 
@@ -94,7 +99,7 @@ test('on a phone, a long press on a file selects it', async ({ page, app }) => {
   // a finger that moves is a scroll
   await name.dispatchEvent('pointerdown', touch)
   await name.dispatchEvent('pointermove', { ...touch, clientY: 240 })
-  await page.waitForTimeout(700)
+  await page.waitForTimeout(LONGER_THAN_A_PRESS)
   await expect(rows.first().getByRole('checkbox')).toHaveCount(0)
   await name.dispatchEvent('pointerup', touch)
 
@@ -134,6 +139,7 @@ test('the Files page shows the files as a gallery, as the user left it', async (
   expect(shapes.toSorted()).toEqual([0.5, 2])
 
   await page.getByRole('button', { name: 'Large tiles' }).click()
+  await settingsSaved(app, { filesView: 'gallery', filesTile: 'large' })
   await page.reload()
   await expect(page.getByRole('button', { name: 'Gallery' })).toHaveAttribute(
     'aria-pressed',

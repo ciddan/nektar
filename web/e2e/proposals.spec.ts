@@ -3,6 +3,7 @@
 // edit it; they may reject it instead. A skill only the user chooses isn't offered to the model.
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, lastReply, openWork, send, storeRequest } from './helpers'
+import { repliesSaved } from './saved'
 
 const RECIPES = {
   name: 'Recipes',
@@ -49,6 +50,7 @@ test('a proposal changes nothing until it is approved', async ({ page, app, flm 
   expect(documents.map((d: { topic: string }) => d.topic)).toEqual(['Quiche'])
 
   // settled, as it is after a reload
+  await repliesSaved(app, 'My quiche serves four')
   await page.reload()
   await expect(
     lastReply(page).getByRole('article', { name: 'Proposal: recipe Quiche' }),

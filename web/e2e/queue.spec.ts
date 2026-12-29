@@ -19,6 +19,7 @@ import {
   send,
   storeRequest,
 } from './helpers'
+import { repliesSaved } from './saved'
 
 /** The queued messages the server has, of the newest chat. */
 async function getQueue(app: string) {
@@ -244,6 +245,7 @@ test('a queue outlasts a reload', async ({ page, app, flm }) => {
   await send(page, 'after the reload')
   await expect(queued(page)).toHaveCount(1)
   await expect.poll(() => savedMessages(app, 'a slow one')).toHaveLength(2)
+  await expect.poll(async () => (await getQueue(app)).length).toBe(1)
 
   await page.reload()
   await openConversation(page, 'a slow one')
@@ -382,6 +384,7 @@ test.describe('a reply that runs code', () => {
     expect(flm.last.messages.at(-1)!.content).toBe('Make it blue')
 
     // and it is saved so
+    await repliesSaved(app, 'Work on it', 2)
     await page.reload()
     await openConversation(page, 'Work on it')
     await expect(userTexts(page)).toHaveCount(2)
@@ -460,6 +463,7 @@ test.describe('a reply that runs code', () => {
     go()
     await expect(userTexts(page)).toHaveCount(2)
     await expect(lastReply(page).locator('.md')).toContainText('xxx')
+    await expect.poll(() => savedMessages(app, 'Work on it')).toHaveLength(4)
 
     await page.reload()
     await openConversation(page, 'Work on it')
