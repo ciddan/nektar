@@ -84,7 +84,7 @@ jobs:
         run: |
           cargo build --workspace --all-targets
           tar -cf programs.tar -C target/debug nektar-server fake-flm-cli fake-llama-server \
-            fake-openai fake-hf libfake_nvml.so
+            fake-openai fake-hf fake-runpod libfake_nvml.so
       - uses: actions/upload-artifact@v7
         with:
           name: programs
