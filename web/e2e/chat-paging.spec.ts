@@ -121,7 +121,9 @@ test('a question asked in a long chat goes to the top, and its reply is followed
   const drawnBefore = await drawnCount(page)
 
   flm.replyPieces = LINES
-  flm.delay = 25
+  // at a pace, as the thread follows it as it grows
+  flm.delay = 5
+  flm.hold(6)
   await send(page, 'A question with a long answer')
   const reply = page.locator('.msg-asst').last()
   await expect(reply).toContainText('Line 5 of')
@@ -139,13 +141,16 @@ test('a question asked in a long chat goes to the top, and its reply is followed
   expect(await drawnCount(page)).toBeLessThanOrEqual(drawnBefore + 2)
 
   // following the reply's end, until the reader scrolls up
+  flm.more(30)
   await page.locator('.jumpdown').click()
+  flm.more(25)
   await expect(reply).toContainText('Line 60 of')
   await expect.poll(async () => (await position(page)).fromEnd).toBeLessThan(4)
   await page.locator('.stage').hover()
   await page.mouse.wheel(0, -600)
   await expect.poll(async () => (await position(page)).fromEnd).toBeGreaterThan(300)
   const left = (await position(page)).top
+  flm.release()
   await expect(reply).toContainText('Line 159 of')
   expect((await position(page)).top).toBe(left)
 })

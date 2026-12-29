@@ -97,7 +97,7 @@ test('files being deleted keep their dialog open, and a refusal is said in it', 
 })
 
 test('Escape in the fork dialog stops the summary it waits for', async ({ page, app, flm }) => {
-  flm.delay = 3000
+  flm.hold(0)
   await chooseModel(app, TEXT_MODEL)
   const messages = [
     { role: 'user', content: 'A slow start' },
@@ -168,13 +168,14 @@ test('Escape takes back the question of a message, and leaves the reply being wr
   await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused()
 
   // a reply starts meanwhile, as one of another device's may
-  flm.delay = 15
+  flm.hold()
   await send(page, 'slow, please')
   await expect(page.locator('.msg-asst.live')).toBeVisible()
   await ask.getByRole('button', { name: 'Cancel' }).focus()
   await page.keyboard.press('Escape')
   await expect(ask).toHaveCount(0)
   // to its end, all 200 pieces of it
-  await expect(page.locator('.msg-asst.live')).toHaveCount(0, { timeout: 15_000 })
+  flm.release()
+  await expect(page.locator('.msg-asst.live')).toHaveCount(0)
   await expect(page.locator('.msg-asst').last()).toContainText('x'.repeat(200))
 })

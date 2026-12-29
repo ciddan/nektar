@@ -283,6 +283,7 @@ test('Escape that closes something leaves the reply going', async ({ page, app, 
     .locator(imagePicker)
     .setInputFiles([{ name: 'orange.png', mimeType: 'image/png', buffer: png() }])
   await expect(page.locator('.cchip img.thumb')).toHaveCount(1)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
 

@@ -1,6 +1,9 @@
 // How the thread moves while a reply is written: a question asked goes to the top, and the reply
 // is written under it while the thread stays still. Following the reply's end is the reader's
 // choice, and any scroll of theirs lets go of it at once, however fast the reply comes.
+//
+// These tests are about the growing itself, so their replies are written at a pace (`flm.delay`).
+// They are held as well, wherever a test needs the reply no further than a line, or still going.
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, send } from './helpers'
@@ -34,7 +37,8 @@ test('a question goes to the top, and its reply is written under it with the thr
   await expect(page.locator('.msg-asst')).toContainText('Hello there!')
 
   flm.replyPieces = LINES
-  flm.delay = 25
+  flm.delay = 5
+  flm.hold(6)
   await send(page, 'A question with a long answer')
   const reply = page.locator('.msg-asst').last()
   await expect(reply).toContainText('Line 5 of')
@@ -42,6 +46,7 @@ test('a question goes to the top, and its reply is written under it with the thr
   const pinned = (await position(page)).top
 
   // the reply grows past the page, and the thread doesn't move
+  flm.more(75)
   await expect(reply).toContainText('Line 80 of')
   expect((await position(page)).top).toBe(pinned)
   expect(await questionFromTop(page)).toBeLessThan(30)
@@ -51,6 +56,7 @@ test('a question goes to the top, and its reply is written under it with the thr
   await expect(jump).toHaveClass(/writing/)
   await jump.click()
   await expect.poll(async () => (await position(page)).fromEnd).toBeLessThan(4)
+  flm.release()
   await expect(reply).toContainText('Line 159 of')
   await expect.poll(async () => (await position(page)).fromEnd).toBeLessThan(4)
 })
@@ -63,7 +69,7 @@ test('a wheel turned up lets go of a fast reply at once, and the reply no longer
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   flm.replyPieces = LINES
-  flm.delay = 4
+  flm.hold(41)
   await send(page, 'A question with a long answer')
   const reply = page.locator('.msg-asst').last()
   await expect(reply).toContainText('Line 40 of')
@@ -72,9 +78,13 @@ test('a wheel turned up lets go of a fast reply at once, and the reply no longer
 
   // a token or more comes every frame: the wheel wins all the same
   await page.locator('.stage').hover()
+  flm.delay = 8
+  flm.more(100)
+  await expect(reply).toContainText('Line 45 of')
   await page.mouse.wheel(0, -400)
   await expect.poll(async () => (await position(page)).fromEnd).toBeGreaterThan(300)
   const left = (await position(page)).top
+  flm.release()
   await expect(reply).toContainText('Line 159 of')
   expect((await position(page)).top).toBe(left)
   await expect(page.locator('.jumpdown')).toBeVisible()
@@ -88,7 +98,7 @@ test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true })
 
   /** written a word at a time, so that the end moves a line now and then, not every frame */
-  const WORDS = Array.from({ length: 1200 }, (_, k) => `word${k} `)
+  const WORDS = Array.from({ length: 2400 }, (_, k) => `word${k} `)
 
   /** Enter makes a new line on a touchscreen: the button sends. */
   async function ask(page: Page, text: string) {
@@ -126,7 +136,7 @@ test.describe('on a phone', () => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
     flm.replyPieces = WORDS
-    flm.delay = 12
+    flm.hold(251)
     await ask(page, 'A question with a long answer')
     const stage = page.locator('.stage')
     const reply = page.locator('.msg-asst').last()
@@ -135,15 +145,21 @@ test.describe('on a phone', () => {
     await expect.poll(async () => (await place(stage)).fromEnd).toBeLessThan(4)
 
     const followed = (await place(stage)).top
+    flm.delay = 25
+    flm.more(250)
     await drag(page, stage, 100)
     // the finger's last step may still be on its way to the page
     const left = await place(stage)
     // no further than the text that came before the finger scrolled
     expect(left.top).toBeLessThan(followed + 40)
+    flm.delay = 0
+    flm.more(100)
     await expect(reply).toContainText('word600 ')
     expect(Math.abs((await place(stage)).top - left.top)).toBeLessThan(4)
 
     // the button, then a drag up and swipes down, until they reach the end of the growing reply
+    flm.delay = 12
+    flm.release()
     await page.locator('.jumpdown').tap()
     await drag(page, stage, 40)
     await expect(async () => {
@@ -164,15 +180,19 @@ test.describe('on a phone', () => {
     await page.goto(app)
     flm.thinkPieces = WORDS
     flm.replyPieces = ['Done.']
-    flm.delay = 12
+    flm.hold(301)
     await ask(page, 'A question to think about')
     const thinking = page.locator('.thinking__body')
     await expect(thinking).toContainText('word300 ')
     await expect.poll(async () => (await place(thinking)).fromEnd).toBeLessThan(4)
     const followed = await place(thinking)
+    flm.delay = 25
+    flm.more(200)
     await drag(page, thinking, 100)
     const left = await place(thinking)
     expect(left.top).toBeLessThan(followed.top + 40)
+    flm.delay = 0
+    flm.more(100)
     await expect(thinking).toContainText('word600 ')
     expect(Math.abs((await place(thinking)).top - left.top)).toBeLessThan(4)
   })
@@ -187,12 +207,14 @@ test.describe('on a phone', () => {
     await ask(page, 'First question')
     await expect(page.locator('.msg-asst')).toContainText('Hello there!')
     flm.replyPieces = WORDS
-    flm.delay = 12
+    flm.delay = 4
+    flm.hold(6)
     await page.setViewportSize({ width: 375, height: 512 })
     await ask(page, 'A question with a long answer')
     const reply = page.locator('.msg-asst').last()
     await expect(reply).toContainText('word5 ')
     await page.setViewportSize({ width: 375, height: 812 })
+    flm.release()
     await expect(reply).toContainText('word400 ')
     expect((await place(page.locator('.stage'))).fromEnd).toBeGreaterThan(300)
     await expect(page.locator('.turn-user').last()).toBeInViewport()
@@ -239,7 +261,7 @@ test.describe('a box opened while the reply is written', () => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
     flm.replyPieces = WORDS
-    flm.delay = 25
+    flm.delay = 4
     await page.setViewportSize({ width: 700, height: 600 })
     await send(page, 'A question with a long answer')
     const thinking = page.locator('details.thinking')
@@ -250,11 +272,10 @@ test.describe('a box opened while the reply is written', () => {
     // the thread follows the reply from the moment it is longer than the page
     const stage = page.locator('.stage')
     await expect
-      .poll(() => stage.evaluate((el) => el.scrollHeight - el.clientHeight), {
-        intervals: [20],
-        timeout: 10_000,
-      })
+      .poll(() => stage.evaluate((el) => el.scrollHeight - el.clientHeight), { intervals: [20] })
       .toBeGreaterThan(10)
+    // written for longer than the test takes, from here
+    flm.delay = 25
     await stage.evaluate((el) => (el.scrollTop = el.scrollHeight))
     await head.hover()
     await page.mouse.down()

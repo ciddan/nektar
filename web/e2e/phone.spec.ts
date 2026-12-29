@@ -302,7 +302,7 @@ for (const viewport of [PHONE, SMALL_PHONE]) {
     test.use({ viewport })
 
     test('keeps every control on screen and cuts the title', async ({ page, app, flm }) => {
-      flm.delay = 100
+      flm.hold()
       await openLongChat(page, app)
       const top = page.locator('header.top')
       const title = top.getByTitle('Rename the conversation')

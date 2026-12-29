@@ -291,13 +291,14 @@ test('a code block being written is highlighted as it grows, and whole at the en
   await chooseModel(app, TEXT_MODEL)
   const lines = Array.from({ length: 60 }, (_, k) => `const value${k} = "text ${k}"\n`)
   flm.replyPieces = ['Here:\n\n```js\n', ...lines, '```\n\nDone.']
-  flm.delay = 25
+  flm.hold(30)
   await page.goto(app)
   await send(page, 'Write some code')
   const block = page.locator('.msg-asst .codeblock')
   // highlighted while still growing, with the newest lines after the highlighted part
   await expect(block.locator('.hljs-keyword').first()).toHaveText('const')
   expect(await page.locator('.msg-asst').textContent()).not.toContain('Done.')
+  flm.release()
   await expect(page.locator('.msg-asst')).toContainText('Done.')
   await expect(block.locator('.hljs-keyword')).toHaveCount(60)
   await expect(block.locator('.hljs-string')).toHaveCount(60)

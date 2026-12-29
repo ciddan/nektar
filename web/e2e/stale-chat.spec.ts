@@ -100,8 +100,8 @@ test('a reply being written for another page is followed once this one comes bac
   app,
   flm,
 }) => {
-  // a reply of twenty seconds: stopped below, long before
-  flm.delay = 100
+  // still being written until it is stopped below
+  flm.hold()
   await chooseModel(app, TEXT_MODEL)
   await seedLine(app)
   await page.goto(app)

@@ -6,18 +6,19 @@ import type { FakeFlm } from './fake-flm'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, lastReply, openConversation, seedLine, send } from './helpers'
 
-/** Asks for a reply that takes twenty seconds to write, far longer than a test needs to open
- * and close something under it, and waits for its first words. */
-async function askSlowly(page: Page, flm: FakeFlm) {
-  flm.delay = 100
+/** Asks for a reply that is held after its first words, for a test to open and close something
+ * under it, and waits for those. */
+async function askAndHold(page: Page, flm: FakeFlm) {
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page)).toContainText('xxx')
 }
 
-/** The reply is still being written: it grows, nothing says it stopped, and it can be stopped. */
+/** The reply is still being written: let go on, it grows, nothing says it stopped, and it can be stopped. */
 async function expectStillWriting(page: Page, flm: FakeFlm) {
   const written = async () => (await lastReply(page).innerText()).length
   const before = await written()
+  flm.more()
   await expect.poll(written).toBeGreaterThan(before)
   await expect(page.getByText('Stopped.')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
@@ -63,7 +64,7 @@ for (const { menu, button, shown } of MENUS) {
   }) => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
-    await askSlowly(page, flm)
+    await askAndHold(page, flm)
 
     await page.getByRole('button', { name: button }).click()
     await expect(shown(page)).toBeVisible()
@@ -89,7 +90,7 @@ test('Escape on the question of deleting a message takes it back, and the reply 
   await page.getByTitle('Delete this message').last().click()
   const question = page.getByRole('group', { name: 'Delete this message?' })
   await expect(question).toBeVisible()
-  await askSlowly(page, flm)
+  await askAndHold(page, flm)
 
   await question.getByRole('button', { name: 'Cancel' }).focus()
   await page.keyboard.press('Escape')
@@ -103,7 +104,7 @@ test('Escape on the question of deleting a message takes it back, and the reply 
 test('Escape with nothing open stops the reply at once', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
-  await askSlowly(page, flm)
+  await askAndHold(page, flm)
   await page.keyboard.press('Escape')
   await expectStopped(page, flm)
 })

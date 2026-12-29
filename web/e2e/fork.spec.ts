@@ -176,7 +176,7 @@ test('the model writes the summary for a fork, and the fork is sent it', async (
 })
 
 test('Cancel stops the summary, and nothing is forked', async ({ page, app, flm }) => {
-  flm.delay = 3000
+  flm.hold(0)
   await chooseModel(app, TEXT_MODEL)
   await seedConversations(app, [
     {

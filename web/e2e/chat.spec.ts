@@ -37,9 +37,11 @@ test('a reply whose model breaks off is written again', async ({ page, app, flm 
   // broken off after some words, then busy for two seconds
   flm.wrong.push({ brokenAfter: 40 }, { status: 429, retryAfter: 2 })
   flm.replyPieces = Array<string>(60).fill('x')
+  flm.hold()
   await send(page, 'hello')
   const text = lastReply(page).locator('.md')
   await expect(text).toContainText('xxx')
+  flm.release()
   await expect(page.locator('.top')).toContainText('Trying again')
   // what it had written is taken back, and the reply says what it waits for
   await expect(text).toHaveText('')
@@ -52,6 +54,7 @@ test('a reply whose model breaks off is written again', async ({ page, app, flm 
 test('Escape stops a reply', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await page.keyboard.press('Escape')
@@ -74,6 +77,7 @@ test('another chat can be read while a reply is written, and the reply goes on i
     },
   ])
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
 
@@ -104,7 +108,8 @@ test('another chat can be read while a reply is written, and the reply goes on i
   await expect(page.locator('.msg-user')).toHaveCount(0)
 
   // the reply went on, and is all there when its chat is opened again
-  await expect.poll(() => savedMessages(app, 'a slow one'), { timeout: 15_000 }).toHaveLength(2)
+  flm.release()
+  await expect.poll(() => savedMessages(app, 'a slow one')).toHaveLength(2)
   expect(flm.disconnects).toBe(0)
   expect(flm.requests).toHaveLength(1)
   await answered.click()
@@ -230,11 +235,13 @@ test('a name the user gives while the first reply is written stays', async ({ pa
   flm.title = 'A model title'
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await page.getByTitle('Rename the conversation').click()
   await page.getByLabel('Conversation title').fill('My own name')
   await page.getByLabel('Conversation title').press('Enter')
+  flm.release()
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   await expect(page.locator('.top__title')).toHaveText('My own name')
   expect(flm.titleRequests).toHaveLength(0)

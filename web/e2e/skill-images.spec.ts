@@ -277,7 +277,8 @@ test('Escape that closes the reply’s picture leaves the reply going', async ({
   flm.skillCall = 'Portraits'
   flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
   await page.goto(app)
-  // the reply after the picture is a slow one, still going while the picture is shown large
+  // the reply after the picture is held, still going while the picture is shown large
+  flm.hold()
   await send(page, 'a slow fox, please')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
 
@@ -455,9 +456,9 @@ test('a message queued in another chat makes its picture there, and the page sho
     },
   ])
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
-  flm.delay = 40
   await page.getByTitle('Conversations').click()
   await page.locator('.navsession', { hasText: 'An older chat' }).click()
   await page.getByTitle('Conversations').click()
@@ -466,13 +467,11 @@ test('a message queued in another chat makes its picture there, and the page sho
   flm.skillCall = 'Portraits'
   flm.imageCall = { skill: 'Portraits', file: 'portrait.json', wait: true }
   flm.thinkBeforeTools = 'A portrait then.'
-  flm.delay = 2
+  flm.release()
 
-  await expect(page.locator('.msg-user')).toHaveCount(2, { timeout: 20_000 })
+  await expect(page.locator('.msg-user')).toHaveCount(2)
   const step = lastReply(page).locator('.img')
-  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json', {
-    timeout: 15_000,
-  })
+  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   comfy.close()
@@ -488,9 +487,9 @@ test('a picture queued in a new chat, sent while another is shown, is all there 
   await chooseModel(app, TEXT_MODEL)
   await withWorkflow(app, comfy.url)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
-  flm.delay = 40
   // a new chat, where the picture waits its turn
   await page.keyboard.press('Control+Shift+O')
   await send(page, 'a fox, please')
@@ -502,9 +501,9 @@ test('a picture queued in a new chat, sent while another is shown, is all there 
   await sidebar.click()
   await page.locator('.navsession', { hasText: 'a slow one' }).click()
   if (await page.locator('.navsession').first().isVisible()) await sidebar.click()
-  flm.delay = 2
-  await expect(lastReply(page).locator('.msg-stats')).toBeVisible({ timeout: 20_000 })
-  await expect.poll(() => comfy.prompts.length, { timeout: 15_000 }).toBe(1)
+  flm.release()
+  await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
+  await expect.poll(() => comfy.prompts.length).toBe(1)
 
   await sidebar.click()
   await page.locator('.navsession', { hasText: 'a fox, please' }).click()
@@ -512,9 +511,7 @@ test('a picture queued in a new chat, sent while another is shown, is all there 
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   comfy.hold = false
-  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json', {
-    timeout: 15_000,
-  })
+  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
   comfy.close()

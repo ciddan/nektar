@@ -6,7 +6,10 @@
 //   POST /v1/chat/completions    streamed: reasoning (unless think is false), content, a finish
 //                                chunk, a usage chunk with FLM's timings, and [DONE]
 //
-// A message containing "slow" streams 200 pieces `delay` ms apart, so a test can stop it midway.
+// A chat with "slow" in it gets a reply of 200 pieces. A test that acts while a reply is written
+// holds it: after `hold(n)`, each reply stops after n pieces and is still being written until the
+// test calls `release()`, or `more(n)` for the next few. A test about the stream itself, such as
+// the thread following a growing reply, sets `delay` for a pause between the pieces.
 // A request ending in a message containing "long one" is cut off (finish_reason "length"); one
 // asking for a summary of the conversation is answered with SUMMARY. A request for a
 // conversation's title goes in `titleRequests` instead, and gets `title`: nothing, unless a test
@@ -230,9 +233,9 @@ export class FakeFlm {
   /** what the model says before it calls a tool, by the tool: its words come after its
    * thinking, as the text of the round */
   sayBeforeTools: Record<string, string> = {}
-  /** a reply to stream piece by piece, `delay` ms apart, in place of the usual one */
+  /** a reply to stream piece by piece, in place of the usual one */
   replyPieces: string[] | null = null
-  /** what the model thinks before that reply, piece by piece, `delay` ms apart */
+  /** what the model thinks before that reply, or a "slow" one, piece by piece */
   thinkPieces: string[] = []
   /** how the next chat requests go wrong, in order: answered with an HTTP status, and the wait
    * it asks for in seconds, or the connection broken after some words */
@@ -242,8 +245,13 @@ export class FakeFlm {
   readonly searches: string[] = []
   /** the query strings of the backend's searches through the stand-in SearXNG */
   readonly searxSearches: string[] = []
-  /** ms between the pieces of a "slow" reply */
-  delay = 20
+  /** ms between the pieces of a "slow" reply, of `replyPieces` and of `thinkPieces`; without it
+   * they come at once */
+  delay = 0
+  /** how many pieces of thinking and text each reply may send by now */
+  private allowed = Infinity
+  /** the replies held, each waiting for more to be allowed */
+  private readonly held = new Set<() => void>()
   private loaded: string | null = null
   private readonly server: Server = createServer((req, res) => void this.handle(req, res))
 
@@ -259,6 +267,41 @@ export class FakeFlm {
 
   start(): Promise<void> {
     return new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve))
+  }
+
+  /** Holds replies, those to chat messages and summaries, after `pieces` pieces: the ones being
+   * written, and those asked for from now on. A stopped one ends as it would. */
+  hold(pieces = 10) {
+    this.allowed = pieces
+  }
+
+  /** Lets each held reply send `pieces` more, and holds it again. */
+  more(pieces = 10) {
+    this.allow(this.allowed + pieces)
+  }
+
+  /** Lets the held replies go on to their end, and holds no more. */
+  release() {
+    this.allow(Infinity)
+  }
+
+  private allow(pieces: number) {
+    this.allowed = pieces
+    for (const goOn of this.held) goOn()
+  }
+
+  /** Waits until a reply may send its piece `n` (from 0), or its client has left. */
+  private async maySend(n: number, res: ServerResponse) {
+    while (n >= this.allowed && !res.destroyed)
+      await new Promise<void>((resolve) => {
+        const goOn = () => {
+          this.held.delete(goOn)
+          res.off('close', goOn)
+          resolve()
+        }
+        this.held.add(goOn)
+        res.once('close', goOn)
+      })
   }
 
   stop(): Promise<void> {
@@ -329,7 +372,7 @@ export class FakeFlm {
     const suggesting = asked.includes('each on a line of its own')
     if (suggesting) {
       this.suggestRequests.push(body)
-      return this.stream(res, body, [this.suggestions.join('\n')], false, 'stop')
+      return this.stream(res, body, [this.suggestions.join('\n')])
     }
     ;(naming ? this.titleRequests : this.requests).push(body)
     this.loaded = body.model
@@ -419,7 +462,8 @@ export class FakeFlm {
         : (this.replyPieces ?? (slow ? Array<string>(200).fill('x') : ['Hello', ' there', '!']))
     const paced = slow || (!naming && this.replyPieces !== null)
     const ending = asked.includes('long one') ? 'length' : 'stop'
-    await this.stream(res, body, words, paced, ending, wrong?.brokenAfter)
+    const brokenAfter = wrong?.brokenAfter
+    await this.stream(res, body, words, { paced, holds: !naming, ending, brokenAfter })
   }
 
   /** A reply that only calls a tool, as FLM streams a tool call. */
@@ -459,9 +503,7 @@ export class FakeFlm {
     res: ServerResponse,
     body: ChatBody,
     words: string[],
-    slow: boolean,
-    ending: string,
-    brokenAfter = Infinity,
+    { paced = false, holds = false, ending = 'stop', brokenAfter = Infinity } = {},
   ) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     let left = false
@@ -481,18 +523,26 @@ export class FakeFlm {
     })
 
     if (body.think !== false) send(chunk({ role: 'assistant', reasoning_content: 'Let me think.' }))
-    if (slow)
-      for (const piece of this.thinkPieces) {
-        if (left) return
-        send(chunk({ reasoning_content: piece }))
-        await sleep(this.delay)
-      }
-    for (const [i, word] of words.entries()) {
-      if (left) return
-      if (i >= brokenAfter) return res.destroy()
-      send(chunk({ content: word }))
-      if (slow) await sleep(this.delay)
+    let sent = 0
+    /** One piece, once it may go. False when the client has left. */
+    const piece = async (delta: object) => {
+      if (holds) await this.maySend(sent, res)
+      if (left) return false
+      send(chunk(delta))
+      sent++
+      if (paced && this.delay) await sleep(this.delay)
+      return true
     }
+    if (paced)
+      for (const thought of this.thinkPieces)
+        if (!(await piece({ reasoning_content: thought }))) return
+    for (const [i, word] of words.entries()) {
+      if (i >= brokenAfter) return res.destroy()
+      if (!(await piece({ content: word }))) return
+    }
+    // its end is held as one more piece: `hold(n)` of a reply of n has all its text, and goes on
+    if (holds) await this.maySend(sent, res)
+    if (left) return
     send(chunk({}, ending))
     if (body.stream_options?.include_usage)
       send({ id: 'c1', object: 'chat.completion.chunk', choices: [], usage: USAGE })

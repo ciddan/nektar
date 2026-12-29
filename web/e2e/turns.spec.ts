@@ -29,16 +29,19 @@ test('a reply goes on through a reload, and the page shows it being written', as
   app,
   flm,
 }) => {
-  flm.delay = 30
+  flm.hold(10)
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await page.reload()
+  flm.more(20)
   await openConversation(page, 'a slow one')
   // caught up with what was written meanwhile, and following on
   await expect(writing(page)).toBeVisible()
-  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(30))
+  flm.release()
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL)
   await expect(writing(page)).toHaveCount(0)
   await expect.poll(async () => (await savedReply(app, 'a slow one'))?.finish).toBe('stop')
   expect((await savedReply(app, 'a slow one'))?.content).toBe(FULL)
@@ -51,7 +54,7 @@ test('another page follows the reply being written, and can stop it', async ({
   app,
   flm,
 }) => {
-  flm.delay = 40
+  flm.hold()
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'a slow one')
@@ -77,7 +80,7 @@ test('a stream of the reply that drops is followed again from where it was', asy
   app,
   flm,
 }) => {
-  flm.delay = 15
+  flm.hold()
   await chooseModel(app, TEXT_MODEL)
   let drops = 1
   await page.route('**/turns/*/events', async (route) => {
@@ -86,7 +89,10 @@ test('a stream of the reply that drops is followed again from where it was', asy
   })
   await page.goto(app)
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  // followed again while it is still being written
+  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(10))
+  flm.release()
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL)
   await expect(writing(page)).toHaveCount(0)
 })
 
@@ -96,7 +102,7 @@ test('a message from a second page waits in its queue for the reply being writte
   app,
   flm,
 }) => {
-  flm.delay = 30
+  flm.hold()
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'a slow one')
@@ -107,7 +113,8 @@ test('a message from a second page waits in its queue for the reply being writte
   await send(other, 'Hello')
   await expect(other.locator('.queued__turn')).toContainText('Hello')
   await expect(other.locator('.msg-user')).toHaveCount(0)
-  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  flm.release()
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL)
   // then sent, and answered, on that page
   await expect(other.locator('.msg-user')).toHaveText('Hello')
   await expect(lastReply(other).locator('.md')).toHaveText('Hello there!')
@@ -122,14 +129,15 @@ test('a reply written again goes on through a reload, beside the one before', as
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
   await send(page, 'a slow one')
-  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
-  flm.delay = 30
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL)
+  flm.hold()
   await page.getByTitle('Write the reply again').click()
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await page.reload()
   await openConversation(page, 'a slow one')
   await expect(writing(page)).toBeVisible()
-  await expect(lastReply(page).locator('.md')).toHaveText(FULL, { timeout: 15_000 })
+  flm.release()
+  await expect(lastReply(page).locator('.md')).toHaveText(FULL)
   await expect(writing(page)).toHaveCount(0)
   await expect.poll(async () => (await savedMessages(app, 'a slow one')).length).toBe(3)
 })

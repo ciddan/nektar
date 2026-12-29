@@ -40,6 +40,7 @@ test('a message written while Nektar answers waits under the reply, then is sent
 }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await expect(page.locator('.dock .hint')).toContainText(
@@ -53,10 +54,10 @@ test('a message written while Nektar answers waits under the reply, then is sent
   // the reply goes on, and the stop button is still there beside the box
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
   await expect(userTexts(page)).toHaveCount(1)
-  flm.delay = 2
+  flm.release()
 
   // sent once the reply is done, and answered
-  await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
+  await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('and then?')
   await expect(queued(page)).toHaveCount(0)
   await expect(page.locator('.msg-asst')).toHaveCount(2)
@@ -72,6 +73,7 @@ test('Escape holds the queue: Send sends one alone, Resume the rest', async ({
 }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await send(page, 'first')
@@ -82,11 +84,11 @@ test('Escape holds the queue: Send sends one alone, Resume the rest', async ({
   await expect(lastReply(page)).toContainText('Stopped.')
   await expect(queued(page).filter({ hasText: 'Waiting' })).toHaveCount(2)
   await expect(page.locator('.queued__held')).toContainText('Stopped: the queued messages wait.')
-  flm.delay = 2
+  flm.release()
 
   // Send: that one goes, alone, after the stopped reply
   await queued(page).filter({ hasText: 'second' }).getByTitle('Send it now').click()
-  await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
+  await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('second')
   await expect(page.locator('.msg-asst')).toHaveCount(2)
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -96,7 +98,7 @@ test('Escape holds the queue: Send sends one alone, Resume the rest', async ({
 
   // Resume: the rest go on
   await page.getByRole('button', { name: 'Resume' }).click()
-  await expect(userTexts(page)).toHaveCount(3, { timeout: 15_000 })
+  await expect(userTexts(page)).toHaveCount(3)
   await expect(userTexts(page).last()).toHaveText('first')
   await expect(queued(page)).toHaveCount(0)
   await expect(page.locator('.queued__held')).toHaveCount(0)
@@ -120,9 +122,9 @@ test('a message queued in another chat is sent there, and one can be edited or r
     },
   ])
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
-  flm.delay = 60
 
   await page.getByTitle('Conversations').click()
   await page.locator('.navsession', { hasText: 'An older chat' }).click()
@@ -148,10 +150,10 @@ test('a message queued in another chat is sent there, and one can be edited or r
   await box.fill('meanwhile, edited')
   await box.press('Enter')
   await expect(queued(page)).toContainText('meanwhile, edited')
-  flm.delay = 2
+  flm.release()
 
   // the reply in the other chat ends, then this one is sent here, as the page shows it
-  await expect(userTexts(page)).toHaveCount(2, { timeout: 20_000 })
+  await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('meanwhile, edited')
   await expect(lastReply(page).locator('.md')).toHaveText('Hello there!')
   await expect(queued(page)).toHaveCount(0)
@@ -161,9 +163,11 @@ test('a message queued in another chat is sent there, and one can be edited or r
 test('a reply joined before the server has saved it never takes another message’s place', async ({
   page,
   app,
+  flm,
 }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
   await send(page, 'next one')
@@ -183,13 +187,15 @@ test('a reply joined before the server has saved it never takes another message�
     served++
     await route.fulfill({ json: stale })
   })
+  // (the reply to it is held too, so it is still being written when the page joins it)
   await queued(page).getByTitle('Send it now').click()
 
-  await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
+  await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('next one')
   expect(served).toBe(2)
   await expect(page.locator('.msg-asst').first()).toContainText('Stopped.')
-  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200), { timeout: 15_000 })
+  flm.release()
+  await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200))
   await expect(page.locator('.msg-asst')).toHaveCount(2)
 })
 
@@ -202,20 +208,27 @@ test('a message queued as the reply ends stays, and is answered, when it reaches
   await page.goto(app)
   // the queued message reaches the server only after the page has read the queue again, as the
   // reply ended
+  let arrive!: () => void
+  const late = new Promise<void>((resolve) => (arrive = resolve))
   await page.route('**/queue', async (route) => {
-    if (route.request().method() === 'POST') await new Promise((done) => setTimeout(done, 1500))
+    if (route.request().method() === 'POST') await late
     await route.continue()
   })
   flm.replyPieces = ['one ', 'two ', 'three']
-  flm.delay = 300
+  flm.hold(1)
   await send(page, 'First question')
   await expect(lastReply(page)).toContainText('one')
   flm.replyPieces = null
-  flm.delay = 2
   await send(page, 'Second question')
   await expect(queued(page)).toHaveCount(1)
+  const readAgain = page.waitForResponse((r) => r.url().includes('/queue?conversation='))
+  flm.release()
+  await readAgain
+  await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0)
+  await expect(queued(page)).toHaveCount(1)
+  arrive()
 
-  await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
+  await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('Second question')
   await expect(page.locator('.msg-asst')).toHaveCount(2)
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -225,9 +238,9 @@ test('a message queued as the reply ends stays, and is answered, when it reaches
 test('a queue outlasts a reload', async ({ page, app, flm }) => {
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
-  flm.delay = 40
   await send(page, 'after the reload')
   await expect(queued(page)).toHaveCount(1)
   await expect.poll(() => savedMessages(app, 'a slow one')).toHaveLength(2)
@@ -235,8 +248,8 @@ test('a queue outlasts a reload', async ({ page, app, flm }) => {
   await page.reload()
   await openConversation(page, 'a slow one')
   await expect(queued(page)).toContainText('after the reload')
-  flm.delay = 2
-  await expect(userTexts(page)).toHaveCount(2, { timeout: 20_000 })
+  flm.release()
+  await expect(userTexts(page)).toHaveCount(2)
   await expect(userTexts(page).last()).toHaveText('after the reload')
   await expect(queued(page)).toHaveCount(0)
 })
@@ -248,6 +261,7 @@ test.describe('on a touchscreen', () => {
     await chooseModel(app, TEXT_MODEL)
     await page.goto(app)
     const box = page.getByPlaceholder('Write a message...')
+    flm.hold()
     await box.fill('a slow one')
     await page.getByRole('button', { name: 'Send' }).click()
     await expect(lastReply(page).locator('.md')).toContainText('xxx')
@@ -259,8 +273,8 @@ test.describe('on a touchscreen', () => {
     await expect(queued(page)).toContainText('next, please')
     // its actions show without hovering
     await expect(queued(page).getByTitle('Send it now')).toBeVisible()
-    flm.delay = 2
-    await expect(userTexts(page)).toHaveCount(2, { timeout: 15_000 })
+    flm.release()
+    await expect(userTexts(page)).toHaveCount(2)
   })
 })
 
@@ -269,37 +283,36 @@ test('an edit written while Nektar answers waits in the queue, then is sent as a
   app,
   flm,
 }) => {
-  flm.delay = 60
   await chooseModel(app, TEXT_MODEL)
   await page.goto(app)
+  flm.hold()
   await send(page, 'a slow one')
   await expect(lastReply(page).locator('.md')).toContainText('xxx')
 
-  // the thread moves as the reply grows: clicked where it is
   const question = page.locator('.turn-user').first()
-  await question.getByTitle('Edit the message').dispatchEvent('click')
+  await question.getByTitle('Edit the message').click()
   const box = page.getByRole('textbox', { name: 'Edit the message' })
   await box.fill('a quick one')
   // only sent again, later: its text can't change under the reply being written
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
-  await page.getByRole('button', { name: 'Save and queue' }).dispatchEvent('click')
+  await page.getByRole('button', { name: 'Save and queue' }).click()
   await expect(queued(page)).toHaveCount(1)
   await expect(queued(page)).toContainText('New version of “a slow one”')
   await expect(queued(page)).toContainText('a quick one')
   await expect.poll(async () => (await getQueue(app)).length).toBe(1)
 
   // Edit takes it back into its question's box, with the queued text
-  await queued(page).getByTitle("Edit: back into its question's box").dispatchEvent('click')
+  await queued(page).getByTitle("Edit: back into its question's box").click()
   await expect(queued(page)).toHaveCount(0)
   await expect(box).toHaveValue('a quick one')
   await box.fill('a quick one, please')
   await box.press('Control+Enter')
   await expect(queued(page)).toContainText('a quick one, please')
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
-  flm.delay = 2
+  flm.release()
 
   // sent once the reply is done, beside the question it edits, and shown in its place
-  await expect(userTexts(page).first()).toHaveText('a quick one, please', { timeout: 15_000 })
+  await expect(userTexts(page).first()).toHaveText('a quick one, please')
   await expect(queued(page)).toHaveCount(0)
   await expect(userTexts(page)).toHaveCount(1)
   await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -398,9 +411,7 @@ test.describe('a reply that runs code', () => {
       .toEqual([false, true, false])
     go()
 
-    await expect(userTexts(page)).toHaveText(['Work on it', 'Or at once', 'Afterwards', 'Or not'], {
-      timeout: 15_000,
-    })
+    await expect(userTexts(page)).toHaveText(['Work on it', 'Or at once', 'Afterwards', 'Or not'])
     await expect(queued(page)).toHaveCount(0)
     await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
     // the steered turn's last request had only the one that steered it
@@ -427,9 +438,7 @@ test.describe('a reply that runs code', () => {
       .dispatchEvent('click')
 
     // nothing was stopped but the code: the other message goes after the reply
-    await expect(userTexts(page)).toHaveText(['Work on it', 'Never mind that', 'Afterwards'], {
-      timeout: 15_000,
-    })
+    await expect(userTexts(page)).toHaveText(['Work on it', 'Never mind that', 'Afterwards'])
     await expect(queued(page)).toHaveCount(0)
     await expect(page.locator('.queued__held')).toHaveCount(0)
     await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
@@ -445,7 +454,7 @@ test.describe('a reply that runs code', () => {
     flm,
   }) => {
     const { go } = await runsCode(page, app, flm)
-    flm.delay = 60
+    flm.hold()
     await send(page, 'a slow one now')
     await expect.poll(async () => (await getQueue(app)).length).toBe(1)
     go()
@@ -457,8 +466,8 @@ test.describe('a reply that runs code', () => {
     await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible()
     await expect(lastReply(page).locator('.md')).toContainText('xxx')
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
-    flm.delay = 2
-    await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200), { timeout: 15_000 })
+    flm.release()
+    await expect(lastReply(page).locator('.md')).toHaveText('x'.repeat(200))
     await expect(lastReply(page).locator('.msg-stats')).toBeVisible()
     await expect(page.locator('.msg-asst').first()).toContainText('Python')
   })
