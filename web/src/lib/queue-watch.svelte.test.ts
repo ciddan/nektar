@@ -1,14 +1,14 @@
 import { flushSync } from 'svelte'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Msg, StoredConv } from './conv-types'
-import { eventServer } from './event-streams.test-server'
+import { eventServer, refusal } from './event-streams.test-server'
 import type { QueuedMsg } from './turns-api'
 
 let server = eventServer()
 
 const { fromStored } = await import('./conv-tree')
 const { store } = await import('./convs.svelte')
-const { queue } = await import('./queue.svelte')
+const { loadQueue, queue, resumeQueue, sendNow } = await import('./queue.svelte')
 const { watchQueue } = await import('./queue-watch.svelte')
 const { chat, turnSettings } = await import('./turn-state.svelte')
 
@@ -83,6 +83,54 @@ async function onlyThere(ms: number) {
     await pass(1000)
   }
 }
+
+test.each(['Resume', 'Send'])(
+  '%s is followed though the server is slow to hear of it',
+  async (how) => {
+    const held = { ...waiting, held: true }
+    queue.items = [held]
+    server.answers['GET /queue'] = () => [held]
+    let hear = () => {}
+    const heard = () => new Promise((resolve) => (hear = () => resolve(null)))
+    server.answers['POST /queue/resume'] = heard
+    server.answers['POST /queue/q3/send'] = heard
+    void (how === 'Resume' ? resumeQueue('q1', 'resume') : sendNow(queue.items[0]!))
+    // the queue is read meanwhile, as the server still has it
+    await pass(5000)
+    const shown = how === 'Resume' ? { held: false } : { ahead: true }
+    expect(queue.items).toMatchObject([shown])
+    // heard at last: the server sends the message, and has it no longer in the queue
+    const sent: Msg = { ...question, id: 'q3', parent: 'q1', created: 3, content: 'sent' }
+    server.answers['GET /queue'] = () => []
+    server.answers['GET /store/conversations/c'] = () => ({ ...saved, messages: [question, sent] })
+    hear()
+    await pass(2000)
+    expect(store.cur?.messages.map((m) => m.content)).toEqual(['q1', 'sent'])
+  },
+)
+
+test('a queue read before it was resumed doesn’t show it held again', async () => {
+  const held = { ...waiting, held: true }
+  queue.items = [held]
+  let answer = () => {}
+  server.answers['GET /queue'] = () =>
+    new Promise((resolve) => (answer = () => resolve([{ ...held }])))
+  const reading = loadQueue()
+  await resumeQueue('q1', 'resume')
+  answer()
+  await reading
+  expect(queue.items).toMatchObject([{ held: false }])
+})
+
+test('one the server refuses to resume is held again', async () => {
+  const held = { ...waiting, held: true }
+  queue.items = [held]
+  server.answers['GET /queue'] = () => [held]
+  server.answers['POST /queue/resume'] = () => refusal(500, 'The disk is full.')
+  await resumeQueue('q1', 'resume')
+  await pass(2000)
+  expect(queue.items).toMatchObject([{ held: true }])
+})
 
 test('the queue is looked at again after a turn that never began', async () => {
   lists('lost')

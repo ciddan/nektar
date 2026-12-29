@@ -20,7 +20,7 @@ import {
   type QueueAsk,
   type QueuedMsg,
 } from './turns-api'
-import { errorMessage } from './util'
+import { errorMessage, latest } from './util'
 
 export const queue = $state({
   /** the conversation whose queued messages these are */
@@ -90,6 +90,23 @@ export function followSteered(ended: string, reply: string) {
   for (const q of queue.items) if (q.after === ended) q.after = reply
 }
 
+/** What the user asked of queued messages that the server is still to hear of: they are shown so,
+ * whatever it says of them meanwhile. */
+const asking = new Set<{ of: Set<string>; as: Partial<QueuedMsg> }>()
+const reads = latest()
+
+/** Has queued messages `of` be as the user asked, on the page at once and by `tell` on the
+ * server. If it can't be, the next look at the queue shows them as they are there. */
+async function tellServer(of: QueuedMsg[], as: Partial<QueuedMsg>, tell: () => Promise<void>) {
+  for (const q of of) Object.assign(q, as)
+  const asked = { of: new Set(of.map((q) => q.id)), as }
+  asking.add(asked)
+  // the queue as it was read before this no longer counts
+  reads.next()
+  await tell().catch(() => {})
+  asking.delete(asked)
+}
+
 /** Reads the queued messages of the open chat, or of `id`, again. */
 export async function loadQueue(id = store.cur?.id ?? '') {
   if (!id) {
@@ -97,8 +114,11 @@ export async function loadQueue(id = store.cur?.id ?? '') {
     queue.items = []
     return
   }
+  const newest = reads.next()
+  const asked = [...asking]
   const items = await getQueue(id).catch(() => null)
-  if (!items || (store.cur?.id ?? '') !== id) return
+  if (!items || !newest() || (store.cur?.id ?? '') !== id) return
+  for (const q of items) for (const { of, as } of asked) if (of.has(q.id)) Object.assign(q, as)
   // those still on their way to the server stay, after what it has
   const sending = queue.conv === id ? queue.items.filter((q) => posting.has(q.id)) : []
   queue.conv = id
@@ -222,17 +242,16 @@ export async function unqueue(q: QueuedMsg, edit: boolean) {
 /** Sends a queued message now: the reply being written takes it up at once, leaving what it is
  * doing; one it can't take stops the reply, whose queue then waits. */
 export async function sendNow(q: QueuedMsg) {
-  q.ahead = true
-  await sendQueued(q.id).catch(() => {})
+  await tellServer([q], { ahead: true }, () => sendQueued(q.id))
 }
 
 /** A held queue, the one after `after`, goes on; or is emptied. */
 export async function resumeQueue(after: string | null, how: 'resume' | 'clear') {
   const conv = queue.conv
   if (!conv) return
-  for (const q of queue.items) if (q.after === after) q.held = false
+  const these = queue.items.filter((q) => q.after === after)
   if (how === 'clear') queue.items = queue.items.filter((q) => q.after !== after)
-  await changeQueue(how, conv, after).catch(() => {})
+  await tellServer(these, { held: false }, () => changeQueue(how, conv, after))
   void refreshConversations()
   // (a queue that goes on is read again by its watch, queue-watch.svelte.ts)
   if (how === 'clear') await loadQueue()
