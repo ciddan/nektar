@@ -4,6 +4,7 @@
   // menu (⋯, a right-click, a long press) starts one too, makes a project inside it, moves it into
   // another, renames it in place, or deletes it with everything inside. A chat dragged onto it goes
   // in; a mouse drags it before, after or into another project.
+  import AskInPlace from './AskInPlace.svelte'
   import ChatRow from './ChatRow.svelte'
   import { store } from './convs.svelte'
   import Icon from './Icon.svelte'
@@ -175,26 +176,18 @@
     node.focus()
   }
 
-  function cancelOnEscape(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      event.stopPropagation()
-      asking = false
-    }
-  }
 </script>
 
 {#if asking}
-  <div class="navsession navsession--ask proj-ask" role="group" aria-label="Delete {project.name}?">
-    <span title={project.name}>Delete this project?</span>
-    <button
-      class="sbtn navask__delete"
-      onclick={() => deleteProject(project.id)}
-      onkeydown={cancelOnEscape}>Delete</button
-    >
-    <button class="sbtn" use:focusOnShow onclick={() => (asking = false)} onkeydown={cancelOnEscape}
-      >Cancel</button
-    >
-  </div>
+  <AskInPlace
+    row
+    kind="navsession"
+    question="Delete this project?"
+    label="Delete {project.name}?"
+    title={project.name}
+    onyes={() => deleteProject(project.id)}
+    onno={() => (asking = false)}
+  />
 {:else if renaming}
   <div class="proj proj--rename">
     <span class="proj__chev"><Icon name={open ? 'chev' : 'chev-r'} size="xs" /></span>
@@ -460,31 +453,6 @@
     color: var(--ink-muted);
     font-size: 12.5px;
     white-space: normal;
-  }
-  .proj-ask {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 36px;
-    padding: 0 6px 0 10px;
-    border-radius: 10px;
-    background: var(--surface-2);
-    font-size: 12.5px;
-    white-space: nowrap;
-  }
-  .proj-ask span {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .proj-ask .sbtn {
-    height: 26px;
-    padding: 0 9px;
-    font-size: 12px;
-  }
-  .proj-ask .navask__delete {
-    color: var(--del);
   }
   /* On a phone there's no hover: ⋯ is always there; + is in its menu. */
   @media (max-width: 700px) {

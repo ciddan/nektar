@@ -95,6 +95,24 @@
   background: var(--accent);
   color: var(--accent-ink);
 }
+/* a button that deletes: its text red, */
+.sbtn--danger:not(:disabled) {
+  color: var(--del);
+}
+/* all of it red, where nothing comes back, */
+.sbtn--danger-solid:not(:disabled) {
+  background: var(--del);
+  border-color: var(--del);
+  color: var(--bg);
+}
+.sbtn--danger-solid:not(:disabled):hover {
+  background: color-mix(in srgb, var(--del) 88%, var(--ink));
+  color: var(--bg);
+}
+/* or its text red once pointed at */
+.sbtn--danger-hover:not(:disabled):hover {
+  color: var(--del);
+}
 
 /* the model and prompt pickers: a chip in the top bar, a large button in the empty chat, and
    the menu under either */

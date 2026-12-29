@@ -209,17 +209,6 @@
   max-width: 44ch;
   margin: 0 0 4px;
 }
-.library-delete {
-  color: var(--ink);
-  max-width: min(440px, calc(100vw - 32px));
-  overflow-wrap: anywhere;
-}
-.library-delete::backdrop {
-  background: #0008;
-}
-.library-delete .row {
-  justify-content: flex-end;
-}
 @container (max-width: 730px) {
   /* never wider than the page, however long a line in it */
   .library {

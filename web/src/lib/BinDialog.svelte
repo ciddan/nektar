@@ -4,11 +4,12 @@
   // once, as nothing comes back from it; the rest happens at once.
   import { bin, deleteForGood, emptyBin, loadBin, restore } from './bin.svelte'
   import { goesIn } from './bin-time'
+  import Dialog from './Dialog.svelte'
   import Icon from './Icon.svelte'
   import { pathName } from './projects.svelte'
   import { settings } from './settings.svelte'
 
-  let dialog = $state<HTMLDialogElement>()
+  let dialog = $state<Dialog>()
   /** Empty bin was pressed: it asks before anything goes */
   let emptying = $state(false)
   /** when it was opened, for how long each chat has left */
@@ -20,7 +21,7 @@
   export function open() {
     emptying = false
     now = Date.now()
-    dialog?.showModal()
+    dialog?.open()
     void loadBin()
   }
 
@@ -30,18 +31,21 @@
   }
 </script>
 
-<dialog
-  class="card bin"
-  aria-labelledby="bin-title"
-  aria-describedby="bin-what"
+<Dialog
   bind:this={dialog}
+  kind="bin"
+  width={480}
+  tallest={640}
+  stacked
+  described
   onclose={() => (emptying = false)}
 >
+  {#snippet children(ids)}
   <div class="bin__head">
     <span class="bin__icon"><Icon name="trash" /></span>
     <div>
-      <h2 class="h2" id="bin-title">Bin</h2>
-      <p class="sub" id="bin-what">
+      <h2 class="h2" id={ids.title}>Bin</h2>
+      <p class="sub" id={ids.about}>
         Deleted chats wait here {days}, then go for good with the files only they use. The number
         of days is in Settings, under General.
       </p>
@@ -74,35 +78,22 @@
   {:else}
     <p class="bin__empty">The bin is empty.</p>
   {/if}
-  <div class="row bin__foot">
+  {/snippet}
+  {#snippet actions()}
     {#if emptying}
       <span class="bin__ask" role="alert">Delete {count} for good? This can’t be undone.</span>
       <button class="sbtn" onclick={() => (emptying = false)}>Cancel</button>
-      <button class="sbtn bin__go" onclick={empty}>Delete for good</button>
+      <button class="sbtn sbtn--danger-solid" onclick={empty}>Delete for good</button>
     {:else}
       <button class="sbtn" disabled={!bin.chats.length} onclick={() => (emptying = true)}>
         Empty bin…
       </button>
       <button class="sbtn" onclick={() => dialog?.close()}>Done</button>
     {/if}
-  </div>
-</dialog>
+  {/snippet}
+</Dialog>
 
 <style>
-  .bin {
-    width: min(480px, calc(100vw - 32px));
-    max-height: min(640px, calc(100dvh - 32px));
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .bin[open] {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  .bin::backdrop {
-    background: #0008;
-  }
   .bin__head {
     display: flex;
     gap: 12px;
@@ -181,24 +172,10 @@
     text-align: center;
     font-size: 13px;
   }
-  .bin__foot {
-    justify-content: flex-end;
-    flex-wrap: wrap;
-  }
   .bin__ask {
     flex: 1;
     min-width: 12em;
     color: var(--ink-soft);
     font-size: 13px;
-  }
-  /* the one button here that can't be taken back */
-  .bin__go {
-    background: var(--del);
-    border-color: var(--del);
-    color: var(--bg);
-  }
-  .bin__go:hover {
-    background: color-mix(in srgb, var(--del) 88%, var(--ink));
-    color: var(--bg);
   }
 </style>

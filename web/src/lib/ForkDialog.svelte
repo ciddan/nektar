@@ -3,9 +3,10 @@
   // or from it on. A fork from a message can start with a summary of the messages before it: the
   // one already made, or one the model writes while the dialog waits.
   import { stop, summaryBefore } from './chat.svelte'
+  import Dialog from './Dialog.svelte'
   import { forkConversation, store, type Msg } from './convs.svelte'
 
-  let dialog = $state<HTMLDialogElement>()
+  let dialog = $state<Dialog>()
   let msg = $state<Msg | null>(null)
   let mode = $state<'to' | 'from'>('to')
   let withSummary = $state(false)
@@ -22,7 +23,7 @@
     withSummary = !!m.summary
     error = ''
     summarizing = false
-    dialog?.showModal()
+    dialog?.open()
   }
 
   function close() {
@@ -42,29 +43,29 @@
         summary = await summaryBefore(conv, m)
       } catch (e) {
         // closed or cancelled meanwhile: nothing to say
-        if (summarizing && dialog?.open) error = e instanceof Error ? e.message : String(e)
+        if (summarizing && dialog?.isOpen()) error = e instanceof Error ? e.message : String(e)
         summarizing = false
         return
       }
       summarizing = false
       // closed while the summary was written
-      if (!dialog?.open || store.cur !== conv) return
+      if (!dialog?.isOpen() || store.cur !== conv) return
     }
     forkConversation(conv, m, mode, summary)
     dialog?.close()
   }
 </script>
 
-<dialog
-  class="card fork-dialog"
-  aria-labelledby="fork-title"
+<Dialog
   bind:this={dialog}
+  title="Fork the conversation"
+  kind="fork-dialog"
+  width={440}
   oncancel={(e) => {
     e.preventDefault()
     close()
   }}
 >
-  <h2 class="h2" id="fork-title">Fork the conversation</h2>
   <p class="sub">A new conversation with part of this one. This one stays as it is.</p>
 
   <fieldset class="choices" disabled={summarizing} aria-label="What the new conversation keeps">
@@ -99,20 +100,13 @@
     <p class="notice" role="alert">Couldn't summarize the earlier messages: {error}</p>
   {/if}
 
-  <div class="row">
+  {#snippet actions()}
     <button class="sbtn" onclick={close}>Cancel</button>
     <button class="sbtn sbtn--primary" disabled={summarizing} onclick={fork}>Fork</button>
-  </div>
-</dialog>
+  {/snippet}
+</Dialog>
 
 <style>
-  .fork-dialog {
-    color: var(--ink);
-    width: min(440px, calc(100vw - 32px));
-  }
-  .fork-dialog::backdrop {
-    background: #0008;
-  }
   .choices {
     display: flex;
     flex-direction: column;
@@ -143,8 +137,5 @@
   .status-line,
   .notice {
     margin: 0 0 14px;
-  }
-  .row {
-    justify-content: flex-end;
   }
 </style>

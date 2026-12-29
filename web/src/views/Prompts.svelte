@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
+  import ConfirmDialog from '../lib/ConfirmDialog.svelte'
   import { store } from '../lib/convs.svelte'
   import Icon from '../lib/Icon.svelte'
   import {
@@ -18,10 +19,9 @@
 
   let selectedId = $state(findPrompt(store.cur?.promptId)?.id ?? prompts.items[0]?.id)
   let query = $state('')
-  let pending = $state<Prompt | null>(null)
   let nameInput = $state<HTMLInputElement>()
   let promptBox = $state<HTMLTextAreaElement>()
-  let deleteDialog: HTMLDialogElement
+  let deleteDialog: ConfirmDialog<Prompt>
 
   const selected = $derived(findPrompt(selectedId))
   const filtered = $derived.by(() => {
@@ -53,16 +53,9 @@
     nameInput?.select()
   }
 
-  function askDelete(p: Prompt) {
-    pending = p
-    deleteDialog.showModal()
-  }
-
-  function remove() {
-    if (!pending) return
-    deletePrompt(pending.id)
-    if (selectedId === pending.id) selectedId = prompts.items[0]?.id
-    deleteDialog.close()
+  function remove(prompt: Prompt) {
+    deletePrompt(prompt.id)
+    if (selectedId === prompt.id) selectedId = prompts.items[0]?.id
   }
 </script>
 
@@ -91,7 +84,7 @@
               <button class="btn-icon" aria-label={'Duplicate ' + name} title="Duplicate" onclick={() => add(p)}>
                 <Icon name="copy" size="sm" />
               </button>
-              <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => askDelete(p)}>
+              <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => deleteDialog.ask(p)}>
                 <Icon name="x" size="sm" />
               </button>
             </div>
@@ -151,14 +144,17 @@
   </div>
 </div>
 
-<dialog class="card library-delete" aria-labelledby="library-delete-title" bind:this={deleteDialog}>
-  <h2 class="h2" id="library-delete-title">Delete {pending ? promptName(pending) : 'prompt'}?</h2>
+<ConfirmDialog
+  bind:this={deleteDialog}
+  title={(p) => `Delete ${promptName(p)}?`}
+  width={440}
+  snug
+  go="Delete prompt"
+  danger="hover"
+  onconfirm={remove}
+>
   <p class="sub">Chats that use this prompt will continue without a system prompt.</p>
-  <div class="row">
-    <form method="dialog"><button class="sbtn">Cancel</button></form>
-    <button class="sbtn library-row__delete" onclick={remove}>Delete prompt</button>
-  </div>
-</dialog>
+</ConfirmDialog>
 
 <style>
   .slots {

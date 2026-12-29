@@ -7,6 +7,7 @@
   // together: with Select, a Ctrl- or Shift-click, or on a touch screen a long press.
   import { SvelteSet } from 'svelte/reactivity'
   import { fileTag } from '../lib/chat-files'
+  import ConfirmDialog from '../lib/ConfirmDialog.svelte'
   import { byDay, chatsOf, displayName, originLabel, totalSize } from '../lib/files-list'
   import { deleteFiles, files, loadAll, loadFiles, loadMore, saveFile, showInChat } from '../lib/files.svelte'
   import FilesGallery from '../lib/FilesGallery.svelte'
@@ -126,26 +127,26 @@
 
   // ---- deleting
 
-  let doomed = $state<KeptFile[]>([])
+  let asked = $state<KeptFile[] | null>(null)
+  const doomed = $derived(asked ?? [])
   let deleting = $state(false)
   let refusal = $state('')
-  let deleteDialog: HTMLDialogElement
+  let deleteDialog: ConfirmDialog<KeptFile[]>
 
   function askDelete(list: KeptFile[]) {
     if (!list.length) return
-    doomed = list
     refusal = ''
-    deleteDialog.showModal()
+    void deleteDialog.ask(list)
   }
 
-  async function confirmDelete() {
+  async function confirmDelete(list: KeptFile[]) {
     deleting = true
-    refusal = (await deleteFiles(doomed)) ?? ''
+    refusal = (await deleteFiles(list)) ?? ''
     deleting = false
-    if (refusal) return
-    for (const file of doomed) selected.delete(file.hash)
+    if (refusal) return false
+    for (const file of list) selected.delete(file.hash)
     if (!selected.size) stopSelecting()
-    deleteDialog.close()
+    return true
   }
 
   /** "A", "A and B", "A, B and C" */
@@ -288,7 +289,7 @@
         <span class="files-bar__about">{byteSize(totalSize(chosen))}, in {plural(chats, 'chat')}</span>
         <button class="sbtn" disabled={selectingAll} onclick={selectAll}>Select all {total}</button>
         <button class="sbtn" onclick={() => selected.clear()}>Clear</button>
-        <button class="sbtn files-bar__delete" onclick={() => askDelete(chosen)}
+        <button class="sbtn sbtn--danger" onclick={() => askDelete(chosen)}
           ><Icon name="trash" size="sm" />Delete {plural(chosen.length, 'file')}</button
         >
       </div>
@@ -300,15 +301,24 @@
   <Lightbox images={pictures.map((file) => file.hash)} bind:index={enlarged} {details} onclose={() => (enlarged = null)} />
 {/if}
 
-<dialog class="card library-delete files-delete" aria-labelledby="files-delete-title" bind:this={deleteDialog}>
-  {#if doomed.length}
-    {@const one = doomed.length === 1}
-    {@const names = doomedChats.map(({ chat, count }) =>
-      one || doomedChats.length === 1 ? chat.title : `${chat.title} (${plural(count, 'file')})`,
-    )}
-    <h2 class="h2" id="files-delete-title">
-      Delete {one ? displayName(doomed[0]!) : `${doomed.length} files`}?
-    </h2>
+<ConfirmDialog
+  bind:this={deleteDialog}
+  bind:of={asked}
+  title={({ length, 0: first }) => `Delete ${length === 1 ? displayName(first!) : `${length} files`}?`}
+  kind="files-delete"
+  width={440}
+  snug
+  go={doomed.length === 1 ? 'Delete file' : `Delete ${doomed.length} files`}
+  icon="trash"
+  danger="text"
+  busy={deleting}
+  onconfirm={confirmDelete}
+>
+  {@const one = doomed.length === 1}
+  {@const names = doomedChats.map(({ chat, count }) =>
+    one || doomedChats.length === 1 ? chat.title : `${chat.title} (${plural(count, 'file')})`,
+  )}
+  <div class="files-delete__what">
     <div class="files-delete__thumbs">
       {#each doomed.slice(0, 8) as file (file.hash)}
         {#if file.picture}
@@ -326,14 +336,8 @@
     </p>
     <p class="sub">This can’t be undone. {byteSize(totalSize(doomed))} is freed.</p>
     {#if refusal}<p class="sub files-delete__refusal" role="alert">{refusal}</p>{/if}
-    <div class="row">
-      <form method="dialog"><button class="sbtn">Cancel</button></form>
-      <button class="sbtn files-bar__delete" disabled={deleting} onclick={confirmDelete}
-        ><Icon name="trash" size="sm" />Delete {one ? 'file' : `${doomed.length} files`}</button
-      >
-    </div>
-  {/if}
-</dialog>
+  </div>
+</ConfirmDialog>
 
 <style>
   .files-page {
@@ -413,12 +417,6 @@
   .files-bar__about {
     color: var(--ink-muted);
   }
-  .files-bar__delete {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--del);
-  }
   .files-delete__thumbs {
     display: flex;
     flex-wrap: wrap;
@@ -445,11 +443,11 @@
     border-radius: 9px;
     object-fit: cover;
   }
-  .files-delete .sub {
+  .files-delete__what .sub {
     margin-top: 10px;
   }
-  .files-delete .row {
-    margin-top: 16px;
+  .files-delete__what {
+    padding-bottom: 16px;
   }
   .files-delete__refusal {
     color: var(--del);

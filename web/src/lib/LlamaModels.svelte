@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import type { LlamaModel, Model } from './api'
   import AddLlamaModel from './AddLlamaModel.svelte'
+  import ConfirmDialog from './ConfirmDialog.svelte'
   import LlamaRunOptions from './LlamaRunOptions.svelte'
   import { engine } from './engine.svelte'
   import Icon from './Icon.svelte'
@@ -38,9 +39,7 @@
   )
 
   let adder = $state<AddLlamaModel>()
-  let removeDialog = $state<HTMLDialogElement>()
-  let removing = $state<LlamaModel | null>(null)
-  let removeError = $state('')
+  let removeDialog = $state<ConfirmDialog<LlamaModel>>()
 
   const kvNames = { f16: '', q8_0: '8-bit KV cache', q4_0: '4-bit KV cache' }
 
@@ -83,23 +82,6 @@
     if (id !== settings.model) mascotAct('flap')
     settings.model = id
     go('chat')
-  }
-
-  function askRemove(m: LlamaModel) {
-    removing = m
-    removeError = ''
-    removeDialog?.showModal()
-  }
-
-  async function confirmRemove() {
-    if (!removing || llama.working) return
-    removeError = ''
-    try {
-      await removeModel(removing.id)
-      removeDialog?.close()
-    } catch (e) {
-      removeError = e instanceof Error ? e.message : String(e)
-    }
   }
 
   function routerModelDetails(m: Model): string {
@@ -258,7 +240,7 @@
                 class="sbtn"
                 aria-label={'Remove ' + m.name}
                 disabled={llama.working}
-                onclick={() => askRemove(m)}
+                onclick={() => removeDialog?.ask(m)}
               >
                 Remove
               </button>
@@ -322,34 +304,29 @@
 
 <AddLlamaModel bind:this={adder} onadded={() => {}} />
 
-<dialog
-  class="card remove-dialog"
-  aria-labelledby="remove-llama-title"
+<ConfirmDialog
   bind:this={removeDialog}
-  oncancel={(e) => {
-    if (llama.working) e.preventDefault()
-  }}
-  onclose={() => (removing = null)}
+  title={(m: LlamaModel) => `Remove ${m.name}?`}
+  kind="remove-dialog"
+  width={460}
+  snug
+  go="Remove model"
+  going="Removing…"
+  danger="text"
+  busy={llama.working}
+  onconfirm={(m) => removeModel(m.id)}
 >
-  <h2 class="h2" id="remove-llama-title">Remove {removing?.name}?</h2>
-  {#if removing}
-    {#if removing.source.kind === 'huggingface'}
-      <p>Nektar deletes its downloaded files, {byteSize(removing.size)}, from {folderOf(removing)}.</p>
+  {#snippet children(m)}
+    {#if m.source.kind === 'huggingface'}
+      <p>Nektar deletes its downloaded files, {byteSize(m.size)}, from {folderOf(m)}.</p>
     {:else}
-      <p>Nektar forgets this model. Its files stay where they are, in {folderOf(removing)}.</p>
+      <p>Nektar forgets this model. Its files stay where they are, in {folderOf(m)}.</p>
     {/if}
-    {#if removing.loaded}
+    {#if m.loaded}
       <p>llama-server has it in memory now; it is unloaded first.</p>
     {/if}
-  {/if}
-  {#if removeError}<p class="notice remove-error" role="alert">{removeError}</p>{/if}
-  <div class="row remove-controls">
-    <form method="dialog"><button class="sbtn" disabled={llama.working}>Cancel</button></form>
-    <button class="sbtn remove-button" disabled={llama.working} onclick={confirmRemove}>
-      {llama.working ? 'Removing…' : 'Remove model'}
-    </button>
-  </div>
-</dialog>
+  {/snippet}
+</ConfirmDialog>
 
 <style>
   .llama {
@@ -398,19 +375,5 @@
   }
   .pull-message {
     white-space: pre-wrap;
-  }
-  .remove-dialog {
-    max-width: min(460px, calc(100vw - 32px));
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .remove-dialog::backdrop {
-    background: #0008;
-  }
-  .remove-controls {
-    justify-content: flex-end;
-  }
-  .remove-button:not(:disabled) {
-    color: var(--del);
   }
 </style>

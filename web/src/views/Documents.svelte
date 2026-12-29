@@ -8,6 +8,8 @@
   // The model's proposals that wait for the user are listed above, each a card to approve,
   // reject, or open here to edit: then Approve saves it as edited.
   import { onMount } from 'svelte'
+  import ConfirmDialog from '../lib/ConfirmDialog.svelte'
+  import Dialog from '../lib/Dialog.svelte'
   import DocumentFiles from '../lib/documents/DocumentFiles.svelte'
   import DocumentHistory from '../lib/documents/DocumentHistory.svelte'
   import JsonFields from '../lib/documents/JsonFields.svelte'
@@ -65,14 +67,13 @@
   let importPicker = $state<HTMLInputElement>()
   let importing = $state(false)
 
-  let newDialog: HTMLDialogElement
+  let newDialog: Dialog
   let newType = $state('')
   let newTopic = $state('')
   let newProblem = $state<string | null>(null)
-  let deleteDialog: HTMLDialogElement
-  /** what to do once the changes not saved are discarded, as the user is asked */
-  let afterDiscard: (() => void) | null = null
-  let leaveDialog: HTMLDialogElement
+  let deleteDialog: ConfirmDialog<StoredDocument>
+  /** asks before the changes not saved are discarded, about what to do once they are */
+  let leaveDialog: ConfirmDialog<() => void>
   /** the first document is open: a step's request opens another from then on */
   let ready = false
 
@@ -112,8 +113,7 @@
    * once the user agrees to discard them. */
   function unlessChanged(then: () => void) {
     if (!hasChanges()) return then()
-    afterDiscard = then
-    leaveDialog.showModal()
+    void leaveDialog.ask(then)
   }
 
   /** Opens a document, asking first when the one open has changes. */
@@ -273,7 +273,7 @@
       newType = saved?.document_type ?? types[0] ?? ''
       newTopic = ''
       newProblem = null
-      newDialog.showModal()
+      newDialog.open()
     })
   }
 
@@ -298,17 +298,25 @@
     }
   }
 
-  async function remove() {
-    if (!saved) return
+  async function remove({ id }: StoredDocument) {
     try {
-      await deleteDocument(saved.id)
-      deleteDialog.close()
-      const next = documents.items[0]?.id
-      if (next) await open(next)
+      await deleteDocument(id)
     } catch (error) {
       problem = `Couldn’t delete it. ${reason(error)}`.trim()
-      deleteDialog.close()
+      return
     }
+    const next = documents.items[0]?.id
+    if (next) void open(next)
+  }
+
+  /** Lets go of the changes, and goes on to what they were in the way of. */
+  function leave(then: () => void) {
+    jsonProblem = null
+    if (editing.proposal) closeEditor()
+    else if (editing.saved) editing.draft = draftOf(editing.saved)
+    // it may open a dialog of its own
+    leaveDialog.close()
+    then()
   }
 
   async function saveType(type: string) {
@@ -465,7 +473,7 @@
                   </button>
                   <button class="sbtn" disabled={!dirty || saving} onclick={discard}>Discard changes</button>
                   {#if dirty}<small class="doc-editor__state">Not saved yet</small>{/if}
-                  <button class="sbtn library-row__delete doc-editor__delete" onclick={() => deleteDialog.showModal()}>
+                  <button class="sbtn sbtn--danger-hover doc-editor__delete" onclick={() => saved && deleteDialog.ask(saved)}>
                     <Icon name="trash" size="sm" />Delete
                   </button>
                 {/if}
@@ -517,7 +525,8 @@
 
 <input type="file" accept=".zip,application/zip" hidden aria-label="Documents to import" bind:this={importPicker} onchange={picked} />
 
-<dialog class="card library-delete" aria-labelledby="document-new-title" bind:this={newDialog}>
+<Dialog bind:this={newDialog} width={440} snug>
+  {#snippet children(ids)}
   <form
     class="form"
     onsubmit={(e) => {
@@ -525,7 +534,7 @@
       void makeNew()
     }}
   >
-    <h2 class="h2" id="document-new-title">New document</h2>
+    <h2 class="h2" id={ids.title}>New document</h2>
     <label class="field">
       <span>Type <small>a short name, as character_bible or recipe</small></span>
       <input class="input" list="document-types" bind:value={newType} />
@@ -536,46 +545,42 @@
     </label>
     <p class="sub">A new document of a type has the fields of the type's latest one, empty.</p>
     {#if newProblem}<p class="problem" role="alert">{newProblem}</p>{/if}
-    <div class="row">
+    <div class="row row--end">
       <button type="button" class="sbtn" onclick={() => newDialog.close()}>Cancel</button>
       <button class="sbtn sbtn--primary">Make it</button>
     </div>
   </form>
-</dialog>
+  {/snippet}
+</Dialog>
 
-<dialog class="card library-delete" aria-labelledby="document-delete-title" bind:this={deleteDialog}>
-  <h2 class="h2" id="document-delete-title">Delete {saved?.topic ?? 'the document'}?</h2>
+<ConfirmDialog
+  bind:this={deleteDialog}
+  title={({ topic }) => `Delete ${topic}?`}
+  width={440}
+  snug
+  go="Delete document"
+  danger="hover"
+  onconfirm={remove}
+>
   <p class="sub">It goes with all its versions and files. Replies that read it keep what they read.</p>
-  <div class="row">
-    <form method="dialog"><button class="sbtn">Cancel</button></form>
-    <button class="sbtn library-row__delete" onclick={remove}>Delete document</button>
-  </div>
-</dialog>
+</ConfirmDialog>
 
-<dialog class="card library-delete" aria-labelledby="document-leave-title" bind:this={leaveDialog}>
+<ConfirmDialog
+  bind:this={leaveDialog}
+  title={() => (proposal ? 'Leave the proposal?' : 'Discard your changes?')}
+  width={440}
+  snug
+  go={proposal ? 'Leave it' : 'Discard changes'}
+  cancel="Keep editing"
+  danger="hover"
+  onconfirm={leave}
+>
   {#if proposal}
-    <h2 class="h2" id="document-leave-title">Leave the proposal?</h2>
     <p class="sub">The proposal of {proposal.topic} keeps waiting for you, as the model made it.</p>
   {:else}
-    <h2 class="h2" id="document-leave-title">Discard your changes?</h2>
     <p class="sub">{saved?.topic} has changes that aren't saved.</p>
   {/if}
-  <div class="row">
-    <form method="dialog"><button class="sbtn">Keep editing</button></form>
-    <button
-      class="sbtn library-row__delete"
-      onclick={() => {
-        const then = afterDiscard
-        afterDiscard = null
-        jsonProblem = null
-        if (editing.proposal) closeEditor()
-        else if (editing.saved) editing.draft = draftOf(editing.saved)
-        leaveDialog.close()
-        then?.()
-      }}>{proposal ? 'Leave it' : 'Discard changes'}</button
-    >
-  </div>
-</dialog>
+</ConfirmDialog>
 
 <style>
   .doc-proposals {

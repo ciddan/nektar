@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import AliasField from '../lib/AliasField.svelte'
+  import ConfirmDialog from '../lib/ConfirmDialog.svelte'
   import { exportSkill } from '../lib/export'
   import Icon from '../lib/Icon.svelte'
   import SkillFiles from '../lib/SkillFiles.svelte'
@@ -28,13 +29,12 @@
 
   let selectedId = $state(skills.items[0]?.id)
   let query = $state('')
-  let pending = $state<Skill | null>(null)
   let nameInput = $state<HTMLInputElement>()
   /** why the last import or export failed, shown under the list */
   let problem = $state<string | null>(null)
   let importPicker = $state<HTMLInputElement>()
   let importing = $state(false)
-  let deleteDialog: HTMLDialogElement
+  let deleteDialog: ConfirmDialog<Skill>
 
   const selected = $derived(findSkill(selectedId))
   const filtered = $derived.by(() => {
@@ -98,17 +98,10 @@
     importing = false
   }
 
-  function askDelete(s: Skill) {
-    pending = s
-    deleteDialog.showModal()
-  }
-
-  function remove() {
-    if (!pending) return
-    deleteSkill(pending.id)
-    forgetAlias(pending.id)
-    if (selectedId === pending.id) selectedId = skills.items[0]?.id
-    deleteDialog.close()
+  function remove(skill: Skill) {
+    deleteSkill(skill.id)
+    forgetAlias(skill.id)
+    if (selectedId === skill.id) selectedId = skills.items[0]?.id
   }
 </script>
 
@@ -150,7 +143,7 @@
                 <Icon name="download" size="sm" />
               </button>
               {#if !isBuiltin(s)}
-                <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => askDelete(s)}>
+                <button class="btn-icon library-row__delete" aria-label={'Delete ' + name} title="Delete" onclick={() => deleteDialog.ask(s)}>
                   <Icon name="x" size="sm" />
                 </button>
               {/if}
@@ -291,14 +284,17 @@
 
 <input type="file" accept=".zip,application/zip" hidden aria-label="Skill to import" bind:this={importPicker} onchange={picked} />
 
-<dialog class="card library-delete" aria-labelledby="skill-delete-title" bind:this={deleteDialog}>
-  <h2 class="h2" id="skill-delete-title">Delete {pending ? skillName(pending) : 'skill'}?</h2>
+<ConfirmDialog
+  bind:this={deleteDialog}
+  title={(s) => `Delete ${skillName(s)}?`}
+  width={440}
+  snug
+  go="Delete skill"
+  danger="hover"
+  onconfirm={remove}
+>
   <p class="sub">Replies that used it keep what it said; the model can't choose it from now on.</p>
-  <div class="row">
-    <form method="dialog"><button class="sbtn">Cancel</button></form>
-    <button class="sbtn library-row__delete" onclick={remove}>Delete skill</button>
-  </div>
-</dialog>
+</ConfirmDialog>
 
 
 <style>

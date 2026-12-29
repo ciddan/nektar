@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { removalPreview, type LibraryModel, type ModelPull, type ModelRemoval } from '../lib/api'
+  import ConfirmDialog from '../lib/ConfirmDialog.svelte'
   import { engine, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'
   import { llama, loadLlama } from '../lib/llama-models.svelte'
@@ -22,7 +23,7 @@
   const activePull = $derived(isActive(modelState.pull) ? modelState.pull : null)
   const failedPull = $derived(modelState.pull?.phase === 'failed' ? modelState.pull : null)
   const unconfirmed = $derived(modelState.pull?.phase === 'unconfirmed' ? modelState.pull : null)
-  let removeDialog = $state<HTMLDialogElement>()
+  let removeDialog = $state<ConfirmDialog<string>>()
   let removing = $state<string | null>(null)
   let preview = $state<ModelRemoval | null>(null)
   let removeError = $state('')
@@ -67,22 +68,18 @@
   }
 
   function askRemove(tag: string) {
-    removing = tag
-    removeError = ''
-    removeDialog?.showModal()
+    void removeDialog?.ask(tag)
     void checkRemoval(tag)
   }
 
-  async function confirmRemove() {
-    if (!removing || !preview || modelState.working) return
-    const tag = removing
-    removeError = ''
+  async function confirmRemove(tag: string) {
+    if (!preview) return
     try {
       await remove(tag, preview)
-      removeDialog?.close()
     } catch (e) {
-      removeError = e instanceof Error ? e.message : String(e)
-      if (removeDialog?.open) void checkRemoval(tag)
+      // the files may be others by now
+      void checkRemoval(tag)
+      throw e
     }
   }
 
@@ -281,14 +278,23 @@
   </div>
 </div>
 
-<dialog
-  class="card remove-dialog"
-  aria-labelledby="remove-model-title"
+<ConfirmDialog
   bind:this={removeDialog}
-  oncancel={(e) => { if (modelState.working) e.preventDefault() }}
-  onclose={() => { previewRequest++; removing = null; preview = null }}
+  bind:of={removing}
+  bind:problem={removeError}
+  title={(tag) => `Remove ${pretty(tag)}?`}
+  kind="remove-dialog"
+  width={460}
+  snug
+  go="Remove model"
+  going="Removing…"
+  danger="text"
+  ready={!!preview}
+  busy={modelState.working}
+  onconfirm={confirmRemove}
+  onclose={() => { previewRequest++; preview = null }}
 >
-  <h2 class="h2" id="remove-model-title">Remove {pretty(removing)}?</h2>
+  <div class="goes">
   {#if preview}
     <p>{preview.disk_bytes == null ? 'The model files will be removed.' : byteSize(preview.disk_bytes) + ' of model files will be removed.'}
       You can download the model again.</p>
@@ -306,14 +312,8 @@
   {:else if !removeError}
     <p>Checking the model files…</p>
   {/if}
-  {#if removeError}<p class="notice remove-error" role="alert">{removeError}</p>{/if}
-  <div class="row remove-controls">
-    <form method="dialog"><button class="sbtn" disabled={modelState.working}>Cancel</button></form>
-    <button class="sbtn remove-button" disabled={!preview || modelState.working} onclick={confirmRemove}>
-      {modelState.working ? 'Removing…' : 'Remove model'}
-    </button>
   </div>
-</dialog>
+</ConfirmDialog>
 
 <style>
   .hfbox {
@@ -443,29 +443,12 @@
     grid-column: 2 / -1;
     margin-bottom: 4px;
   }
-  .remove-dialog {
-    max-width: min(460px, calc(100vw - 32px));
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .remove-dialog::backdrop {
-    background: #0008;
-  }
-  .remove-dialog p {
+  .goes p {
     margin: 10px 0;
   }
-  .remove-dialog ul {
+  .goes ul {
     margin: 0 0 12px;
     padding-left: 24px;
-  }
-  .remove-error {
-    white-space: pre-wrap;
-  }
-  .remove-controls {
-    justify-content: flex-end;
-  }
-  .remove-button:not(:disabled) {
-    color: var(--del);
   }
   @container (max-width: 880px) {
     .models-wrap :global(.model-row) {

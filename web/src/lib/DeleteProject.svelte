@@ -1,9 +1,9 @@
 <script lang="ts">
   // Deleting a project deletes the projects inside it, for good, and puts every chat in any of them
   // in the bin, so it asks first, saying what goes where: the projects inside it, and the chats,
-  // chat by chat, that wait in the bin. Cancel has the focus.
-  import { tick } from 'svelte'
+  // chat by chat, that wait in the bin.
   import { binProject } from './bin.svelte'
+  import ConfirmDialog from './ConfirmDialog.svelte'
   import Icon from './Icon.svelte'
   import { when } from './chat-list'
   import { inside, pathOf } from './project-tree'
@@ -20,8 +20,7 @@
   /** chats listed by name; the rest are counted */
   const LISTED = 5
 
-  let dialog = $state<HTMLDialogElement>()
-  let cancel = $state<HTMLButtonElement>()
+  let dialog: ConfirmDialog<Project>
   let project = $state<Project | null>(null)
 
   const chats = $derived(project ? chatsUnder(project.id) : [])
@@ -59,33 +58,28 @@
       .join(' / ')
   }
 
-  export function open(which: Project) {
-    project = which
-    dialog?.showModal()
-    // its buttons show once it has a project
-    void tick().then(() => cancel?.focus())
-  }
-
-  function remove() {
-    if (!project || busy) return
-    binProject(project.id)
-    dialog?.close()
-  }
+  export const open = (which: Project) => dialog.ask(which)
 </script>
 
-<dialog
-  class="card project-delete"
-  aria-labelledby="project-delete-title"
-  aria-describedby="project-delete-what"
+<ConfirmDialog
   bind:this={dialog}
-  onclose={() => (project = null)}
+  bind:of={project}
+  kind="project-delete"
+  width={460}
+  stacked
+  described
+  go={under.length ? 'Delete projects' : 'Delete project'}
+  icon="trash"
+  danger="solid"
+  ready={!busy}
+  onconfirm={(which) => binProject(which.id)}
 >
-  {#if project}
+  {#snippet children(_, ids)}
     <div class="project-delete__head">
       <span class="project-delete__icon"><Icon name="trash" /></span>
       <div>
-        <h2 class="h2" id="project-delete-title">{title}</h2>
-        <p class="sub" id="project-delete-what">{what}</p>
+        <h2 class="h2" id={ids.title}>{title}</h2>
+        <p class="sub" id={ids.about}>{what}</p>
       </div>
     </div>
     {#if under.length}
@@ -131,29 +125,10 @@
         Nektar is answering in one of these chats. Delete waits until it’s done.
       </p>
     {/if}
-    <div class="row">
-      <button class="sbtn" bind:this={cancel} onclick={() => dialog?.close()}>Cancel</button>
-      <button class="sbtn project-delete__go" disabled={busy} onclick={remove}>
-        <Icon name="trash" size="sm" />{under.length ? 'Delete projects' : 'Delete project'}
-      </button>
-    </div>
-  {/if}
-</dialog>
+  {/snippet}
+</ConfirmDialog>
 
 <style>
-  .project-delete {
-    width: min(460px, calc(100vw - 32px));
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .project-delete[open] {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-  .project-delete::backdrop {
-    background: #0008;
-  }
   .project-delete__head {
     display: flex;
     gap: 12px;
@@ -215,20 +190,7 @@
     border-top: 1px solid var(--line-soft);
     color: var(--ink-muted);
   }
-  .project-delete .notice {
+  .notice {
     margin: 0;
-  }
-  .project-delete .row {
-    justify-content: flex-end;
-  }
-  /* red: the projects go for good */
-  .project-delete__go:not(:disabled) {
-    background: var(--del);
-    border-color: var(--del);
-    color: var(--bg);
-  }
-  .project-delete__go:not(:disabled):hover {
-    background: color-mix(in srgb, var(--del) 88%, var(--ink));
-    color: var(--bg);
   }
 </style>

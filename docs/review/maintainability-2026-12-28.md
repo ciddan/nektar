@@ -1521,6 +1521,17 @@ Duplication · medium · M, a dialog at a time · confirmed
 actions) and a `ConfirmDialog.svelte` (`title, body, confirmLabel, danger, onconfirm`), with
 `.sbtn--danger` in `controls.css`.
 
+**Fixed on `shared-components`.** `lib/Dialog.svelte` is the frame of every dialog but the
+lightbox, which is the whole window: its width, its backdrop, the heading that names it, and that
+nothing cancels it while it is busy. `lib/ConfirmDialog.svelte` on it asks before something is
+deleted, removed or let go of: `ask(what)` opens it, and what doing it throws is said in it. The
+question asked in place is `lib/AskInPlace.svelte`. The Files dialog, which had a busy state, can't
+be cancelled while it deletes either. The danger buttons are in `styles/controls.css`, but still in
+three looks, `.sbtn--danger` (red text), `.sbtn--danger-solid` and `.sbtn--danger-hover` (red once
+pointed at), as each is something a user sees: which is to win is Mikael's to say. Removing a file
+of a skill still asks in its own way (`lib/SkillFiles.svelte`): "Keep" and "Remove", and neither
+Escape nor the focus.
+
 ### U5. Newer features hold server calls and server state in components
 
 Factoring · medium · M, a feature at a time · confirmed

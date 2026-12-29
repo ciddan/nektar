@@ -5,13 +5,14 @@
   import AddFromHf from './AddFromHf.svelte'
   import type { LlamaCandidate, LlamaFolder } from './api'
   import * as api from './api'
+  import Dialog from './Dialog.svelte'
   import Icon from './Icon.svelte'
   import { addModel, llama } from './llama-models.svelte'
   import { byteSize, nf } from './util'
 
   let { onadded }: { onadded: (id: string) => void } = $props()
 
-  let dialog = $state<HTMLDialogElement>()
+  let dialog = $state<Dialog>()
   let tab = $state<'huggingface' | 'local'>('huggingface')
   let folder = $state<LlamaFolder | null>(null)
   let dirInput = $state('')
@@ -37,7 +38,7 @@
 
   export function open() {
     error = ''
-    dialog?.showModal()
+    dialog?.open()
     show(tab)
   }
 
@@ -130,15 +131,13 @@
   }
 </script>
 
-<dialog
-  class="card add-dialog"
-  aria-labelledby="add-llama-title"
+<Dialog
   bind:this={dialog}
-  oncancel={(e) => {
-    if (llama.working) e.preventDefault()
-  }}
+  title="Add a llama.cpp model"
+  kind="add-dialog"
+  width={620}
+  busy={llama.working}
 >
-  <h2 class="h2" id="add-llama-title">Add a llama.cpp model</h2>
   <div class="seg tabs" role="group" aria-label="From">
     <button aria-pressed={tab === 'huggingface'} onclick={() => show('huggingface')}>
       Hugging Face
@@ -260,7 +259,7 @@
 
           {#if error}<p class="notice add-error" role="alert">{error}</p>{/if}
 
-          <div class="row add-controls">
+          <div class="row row--end add-controls">
             <button type="button" class="sbtn" disabled={llama.working} onclick={() => dialog?.close()}>
               Cancel
             </button>
@@ -286,22 +285,14 @@
 
     {#if error && !models.length}<p class="notice add-error" role="alert">{error}</p>{/if}
     {#if !models.length}
-      <div class="row add-controls">
+      <div class="row row--end add-controls">
         <button type="button" class="sbtn" onclick={() => dialog?.close()}>Close</button>
       </div>
     {/if}
   {/if}
-</dialog>
+</Dialog>
 
 <style>
-  .add-dialog {
-    width: min(620px, calc(100vw - 32px));
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .add-dialog::backdrop {
-    background: #0008;
-  }
   .tabs {
     margin: 12px 0 4px;
   }
@@ -330,7 +321,6 @@
     white-space: pre-wrap;
   }
   .add-controls {
-    justify-content: flex-end;
     gap: 8px;
   }
   .unreadable {
