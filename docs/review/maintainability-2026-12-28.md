@@ -2447,7 +2447,7 @@ seen; the third was read in the code and not run:
   until the page reads.
   **Fixed on `long-tail`** (`a1417c17`).
 
-Found while the long tail was done (`long-tail`). Those with a hash are fixed there; the last eleven
+Found while the long tail was done (`long-tail`). Those with a hash are fixed there, or on `main` since; the last ten
 are left:
 
 - **What answered on the port picked for llama.cpp's router was taken for it while the router didn't
@@ -2495,17 +2495,17 @@ are left:
   projects it didn't know. `9cf92640`.
 - **The chat list took yesterday to be 24 hours long**, so on the day after the clocks go back a
   chat of yesterday's first hour was under Earlier. `dca73ceb`.
+- **A reply whose body isn't JSON at all kept the store from opening**, so Nektar didn't start: a
+  statement run at opening (`store/schema.rs`) read every reply's `finish` in SQL, and its error
+  ended the opening. Older than this work. `5c757049`, on `main`: such a body is passed over, and the
+  log names each message that can't be read. Its chat still doesn't open, with a 500; the list,
+  the search and the other chats do, and the chat can be thrown away.
 - **A port can still be taken between finding it free and the server binding it.** By decision
   (point 10). The server then ends, and its card says that it ended.
 - **The Monitor's poll can show an older answer**, for a second at most (P10).
 - **Which of the two ways to take NAT64's prefix is right** for the installs and for the pages is
   open (E9).
 - **Two texts on the cards can no longer appear** (below).
-- **A reply whose body isn't JSON at all keeps the store from opening**, so Nektar doesn't start: a
-  statement run at opening (`store/schema.rs`) reads every reply's `finish` in SQL, and its error
-  ends the opening. Older than this work, shown by a throwaway test, and not fixed; `json_valid`
-  in that statement is the likely fix. It takes a damaged row, and it is the first thing to take
-  up.
 - **When the store fails to start a queued message, that message is held and no other is tried**
   (`start_next`), so one queued for another chat in that moment waits for a later turn. By design:
   going on to the next would, in a store that keeps failing, hold every queue.
