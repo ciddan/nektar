@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::attachments::valid_hash;
 use super::skills::skill_files_of;
 use super::{Error, Result, Store, now_ms};
+use crate::chat_folders::is_id;
 use crate::reasoning::Effort;
 use crate::turns::steps::{IN_BACKGROUND, Step, steps_of};
 
@@ -111,10 +112,7 @@ fn conversation(row: &Row<'_>) -> rusqlite::Result<Conversation> {
 
 /// A message id the page made: a UUID, or `m<position>` from before conversations were trees.
 pub(super) fn valid_message_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    id.len() <= 64 && is_id(id)
 }
 
 /// The attachments a message names: its pictures (`images`, hashes) and the originals of what was
