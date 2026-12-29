@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
 import { FAKE_RUNPOD_KEY, FAKE_RUNPOD_TEMPLATE } from './backend'
 import { expect, test } from './fixtures'
-import { holdClock, learns } from './page-clock'
+import { holdClock, learns, stopClock } from './page-clock'
 
 test('RunPod is set up in Settings, and says what the account has', async ({
   page,
@@ -116,10 +116,11 @@ test('a rented pod is shown with what it costs, and ended', async ({
   page,
   appWithRunPod: app,
 }) => {
+  const headers = { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' }
   const post = async (path: string, body: unknown) => {
     const response = await fetch(app + path, {
       method: 'POST',
-      headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
     })
     expect(response.status).toBe(200)
@@ -136,9 +137,13 @@ test('a rented pod is shown with what it costs, and ended', async ({
     cap_usd: 20,
     gpus: [{ id: 'NVIDIA RTX PRO 6000 Blackwell Server Edition', price: 2.69 }],
   })
+  // once the server has it, the page shows it as it loads, before it looks again
+  const rented = async () => (await fetch(app + '/runpod/pods', { headers })).json()
+  await expect.poll(rented).toMatchObject({ pods: [{ data_center: 'US-NC-1' }] })
+  await stopClock(page)
   await page.reload()
   const rental = card.getByTestId('rental')
-  await learns(page, rental, 'of at most $20.00 · $2.69 an hour · US-NC-1 · nektar-')
+  await expect(rental).toContainText('of at most $20.00 · $2.69 an hour · US-NC-1 · nektar-')
   // AI Toolkit's own page there, with the password Nektar chose
   await expect(rental.getByRole('link', { name: 'AI Toolkit' })).toHaveAttribute(
     'href',
@@ -150,6 +155,9 @@ test('a rented pod is shown with what it costs, and ended', async ({
   await rental.getByRole('button', { name: 'Cancel' }).click()
   await rental.getByRole('button', { name: 'End', exact: true }).click()
   await rental.getByRole('button', { name: 'End the pod' }).click()
+  // the answer to that is shown at once: the pod is ending, or has ended already
+  await expect(rental).toContainText(/^Ending|The last pod cost about/)
+  // RunPod is rid of it a moment later, which the page has to ask for
   await learns(page, rental, 'The last pod cost about')
   await expect(rental).toHaveText('The last pod cost about $0.00. You ended it.')
 })
