@@ -33,6 +33,7 @@ import {
   removeProject,
 } from './store-api'
 import { queueWrite } from './store-writes.svelte'
+import { latest } from './util'
 
 export interface Project {
   id: string
@@ -55,10 +56,14 @@ export const projects = $state({
   naming: null as { parentId: string | null; chat: ConvSummary | null } | null,
 })
 
+const lists = latest()
+
 /** Reads the list again; drops projects no longer there from the open ones. */
 export async function loadProjects() {
+  const newest = lists.next()
   try {
     const listed = await getProjects()
+    if (!newest()) return
     projects.list = listed.map((p) => ({ ...p, parentId: p.parentId ?? null }))
     projects.loaded = true
   } catch {

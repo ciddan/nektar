@@ -19,7 +19,7 @@ import {
   removeMemory,
 } from './store-api'
 import { afterWrites } from './store-writes.svelte'
-import { errorMessage } from './util'
+import { errorMessage, latest } from './util'
 
 export const memories = $state({
   /** those in use, by number */
@@ -37,14 +37,13 @@ export const memories = $state({
   changes: {} as Record<string, MemoryChange | null>,
 })
 
-/** each list asked for, so that an answer overtaken by a later one is dropped */
-let asked = 0
+const lists = latest()
 
 export async function loadMemories() {
-  const mine = ++asked
+  const newest = lists.next()
   try {
     const read = await getMemories()
-    if (mine !== asked) return
+    if (!newest()) return
     memories.list = read.memories
     memories.removed = read.removed
     memories.waiting = read.waiting
@@ -52,7 +51,7 @@ export async function loadMemories() {
     memories.loaded = true
     memories.error = null
   } catch (error) {
-    if (mine === asked) memories.error = `Couldn’t read the memories. ${errorMessage(error)}`.trim()
+    if (newest()) memories.error = `Couldn’t read the memories. ${errorMessage(error)}`.trim()
   }
 }
 

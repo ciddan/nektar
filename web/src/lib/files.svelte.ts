@@ -10,7 +10,7 @@ import { RequestError } from './http'
 import { goToChat } from './router.svelte'
 import type { FileChat, FileCounts, FileFilter, KeptFile } from './server-types'
 import { deleteStoredFiles, getFilesPage } from './store-api'
-import { sleep } from './util'
+import { sleep, latest } from './util'
 
 /** The most files a page has, read to select them all (the server's FILES_PAGE_MOST). */
 const MOST_AT_ONCE = 500
@@ -39,18 +39,18 @@ export const files = $state({
   moreError: '',
 })
 
-/** Bumped by each new search or filter: a page read for an earlier one is dropped. */
-let asked = 0
+/** each search or filter: a page read for an earlier one is dropped */
+const searches = latest()
 
 /** Reads the first page of what `q` finds under `filter`. */
 export async function loadFiles(filter: FileFilter = files.filter, q: string = files.q) {
-  const ask = ++asked
+  const current = searches.next()
   files.filter = filter
   files.q = q
   files.loading = true
   try {
     const page = await getFilesPage({ filter, q: q.trim() })
-    if (ask !== asked) return
+    if (!current()) return
     files.items = page.files
     files.next = page.next
     files.counts = page.counts
@@ -58,10 +58,10 @@ export async function loadFiles(filter: FileFilter = files.filter, q: string = f
     files.error = ''
     files.moreError = ''
   } catch {
-    if (ask !== asked) return
+    if (!current()) return
     files.error = 'Couldn’t load the files.'
   } finally {
-    if (ask === asked) {
+    if (current()) {
       files.loaded = true
       files.loading = false
     }
@@ -71,7 +71,7 @@ export async function loadFiles(filter: FileFilter = files.filter, q: string = f
 /** Reads the next page, if there is one and none is being read: `limit` files at most. */
 export async function loadMore(limit?: number) {
   if (!files.next || files.loading) return
-  const ask = asked
+  const current = searches.same()
   files.loading = true
   try {
     const page = await getFilesPage({
@@ -80,7 +80,7 @@ export async function loadMore(limit?: number) {
       after: files.next,
       limit,
     })
-    if (ask !== asked) return
+    if (!current()) return
     // a file already read, should its place have moved since, isn't shown twice
     const read = new Set(files.items.map((file) => file.hash))
     files.items.push(...page.files.filter((file) => !read.has(file.hash)))
@@ -89,22 +89,21 @@ export async function loadMore(limit?: number) {
     files.size = page.size
     files.moreError = ''
   } catch {
-    if (ask === asked) files.moreError = 'Couldn’t load more files.'
+    if (current()) files.moreError = 'Couldn’t load more files.'
   } finally {
-    if (ask === asked) files.loading = false
+    if (current()) files.loading = false
   }
 }
 
 /** Reads every page left, to select them all. Answers whether it did, before another search. */
 export async function loadAll(): Promise<boolean> {
-  const ask = asked
-  const stillAsked = () => ask === asked
-  while (files.next && !files.moreError && stillAsked()) {
+  const current = searches.same()
+  while (files.next && !files.moreError && current()) {
     // a page being read as the list scrolled comes first
     if (files.loading) await sleep(50)
     else await loadMore(MOST_AT_ONCE)
   }
-  return stillAsked() && !files.next
+  return current() && !files.next
 }
 
 /** Deletes files from every chat they're in. The chats' writes from this page go first, and the

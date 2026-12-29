@@ -4,7 +4,7 @@
 // the pod it rents.
 import * as api from './api'
 import { dollars } from './runpod-rental'
-import { errorMessage } from './util'
+import { errorMessage, latest } from './util'
 
 export const runpod = $state({
   /** null until the server answers, or when it doesn't */
@@ -27,8 +27,8 @@ export const runpod = $state({
   ending: false,
 })
 
-/** the newest question to RunPod: an answer to an older one is of settings since changed */
-let asked = 0
+/** the questions to RunPod: an answer to an older one is of settings since changed */
+const questions = latest()
 
 export async function loadRunPod() {
   void loadRental()
@@ -41,7 +41,7 @@ export async function loadRunPod() {
 }
 
 async function checkAccount() {
-  const mine = ++asked
+  const newest = questions.next()
   if (!runpod.status?.has_key) {
     runpod.account = null
     runpod.checking = false
@@ -55,7 +55,7 @@ async function checkAccount() {
     const why = errorMessage(e)
     account = { balance: null, template: null, gpus: null, problems: [why], strays: [] }
   }
-  if (mine !== asked) return
+  if (!newest()) return
   runpod.account = account
   runpod.checking = false
 }

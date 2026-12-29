@@ -15,6 +15,7 @@ import type { Conv, Msg } from './conv-types'
 import { engine } from './engine.svelte'
 import { COMPACT_AT, type ContextUse } from './server-types'
 import { settings } from './settings.svelte'
+import { latest } from './util'
 
 export { COMPACT_AT } from './server-types'
 
@@ -29,17 +30,16 @@ const counted = $state<{ conversation: string; model: string; use: ContextUse | 
   use: null,
 })
 
-/** each count asked for, so that an answer overtaken by a later one is dropped */
-let asked = 0
+const counts = latest()
 
 /** Asks the server how full `conv` leaves `model`'s context, once its changes are saved. */
 async function count(conv: Conv, model: string) {
-  const mine = ++asked
+  const newest = counts.next()
   const { id, promptId } = conv
   try {
     await whenSaved(id)
     const use = await api.contextUse(id, model, promptId)
-    if (mine === asked) Object.assign(counted, { conversation: id, model, use })
+    if (newest()) Object.assign(counted, { conversation: id, model, use })
   } catch {
     // the meter keeps what it shows; the next change asks again
   }

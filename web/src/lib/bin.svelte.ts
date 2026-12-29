@@ -8,6 +8,7 @@ import { chatsUnder, deleteProject, loadProjects, projects } from './projects.sv
 import type { BinnedChat } from './server-types'
 import { emptyBin as emptyOnServer, getBin } from './store-api'
 import { afterWrites, queueWrite } from './store-writes.svelte'
+import { latest } from './util'
 
 export const bin = $state({
   /** the latest binned first */
@@ -16,15 +17,14 @@ export const bin = $state({
   loaded: false,
 })
 
-/** The latest reading of the bin: only its answer is shown, not one that comes back after. */
-let reading = 0
+const readings = latest()
 
 /** Reads the bin again: those whose days are up are gone from it. */
 export async function loadBin() {
-  const mine = ++reading
+  const newest = readings.next()
   try {
     const chats = await getBin()
-    if (mine !== reading) return
+    if (!newest()) return
     bin.chats = chats
     bin.loaded = true
   } catch {

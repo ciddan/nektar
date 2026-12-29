@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { byteSize, esc, GB, host, pretty, webUrl } from './util'
+import { byteSize, esc, GB, host, latest, pretty, webUrl } from './util'
 
 describe('esc', () => {
   test('escapes what would end text or a quoted attribute', () => {
@@ -66,4 +66,13 @@ test('a size is told in the largest unit it fills, each 1024 of the next', () =>
   expect(byteSize(1024 ** 2)).toBe(one + ' MB')
   expect(byteSize(GB)).toBe(one + ' GB')
   expect(byteSize(16 * GB)).toMatch(/^16\D0 GB$/)
+})
+
+test('of several requests, only the newest is said to be', () => {
+  const requests = latest()
+  const first = requests.next()
+  const more = requests.same()
+  expect([first(), more()]).toEqual([true, true])
+  const second = requests.next()
+  expect([first(), more(), second()]).toEqual([false, false, true])
 })

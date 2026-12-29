@@ -31,6 +31,7 @@ import {
 } from './store-api'
 import type { Reasoning } from './server-types'
 import { afterWrites, hasWrites, queueWrite } from './store-writes.svelte'
+import { latest } from './util'
 
 export const store = $state({
   /** the server's list, for the sidebar: all, or those matching the search */
@@ -55,8 +56,8 @@ const writing = new Map<string, number>()
 const gone = new SvelteSet<string>()
 
 // Only the latest list and the latest conversation asked for are shown.
-let listRequest = 0
-let openRequest = 0
+const lists = latest()
+const openings = latest()
 
 /** With its shown branch: sent only when that changes, as the server moves it while it writes a
  * reply, and refuses it from the page meanwhile. */
@@ -88,14 +89,14 @@ export function shownConversations(): ConvSummary[] {
 
 /** Reads the list again, with the sidebar's search, or `query` from now on. */
 export async function refreshConversations(query = store.query) {
-  const request = ++listRequest
+  const newest = lists.next()
   if (query !== store.query) store.convs = []
   store.query = query
   // the conversations whose writes are all done: the answer shows them as saved
   const saved = [...pending.keys()].filter((id) => !writing.get(id))
   try {
     const convs = await getConversations(query)
-    if (request !== listRequest) return
+    if (!newest()) return
     store.convs = convs
     store.error = ''
     for (const id of saved) {
@@ -104,13 +105,13 @@ export async function refreshConversations(query = store.query) {
       writing.delete(id)
     }
   } catch {
-    if (request === listRequest) store.error = 'Couldn’t load conversations.'
+    if (newest()) store.error = 'Couldn’t load conversations.'
   }
 }
 
 /** A new chat, shown: in project `projectId`, or in none. */
 export function newConv(projectId: string | null = null): Conv {
-  openRequest++ // one being opened isn't wanted any more
+  openings.next() // one being opened isn't wanted any more
   store.loading = false
   const now = Date.now()
   store.cur = {
@@ -136,7 +137,7 @@ function readNow(id: string) {
 }
 
 export async function openConv(id: string) {
-  const request = ++openRequest
+  const newest = openings.next()
   store.loading = false
   if (store.cur?.id === id) return
   // the conversation as this page has it: with the reply being written, or changes not yet saved
@@ -150,17 +151,17 @@ export async function openConv(id: string) {
   readNow(id)
   try {
     const conv = fromStored(await getConversation(id))
-    if (request === openRequest && !gone.has(id)) {
+    if (newest() && !gone.has(id)) {
       store.cur = conv
       store.error = ''
     }
   } catch (error) {
-    if (request !== openRequest) return
+    if (!newest()) return
     // one deleted, or never saved, as an old address may name: a new chat in its place
     if (error instanceof RequestError && (error.status === 404 || error.status === 400)) newConv()
     else store.error = 'Couldn’t open the conversation.'
   } finally {
-    if (request === openRequest) store.loading = false
+    if (newest()) store.loading = false
   }
 }
 
@@ -408,7 +409,7 @@ export function saveTurn(conv: Conv, start: number) {
 
 /** Opens a conversation made elsewhere, such as one imported, and saves it whole. */
 export function addConversation(conv: Conv) {
-  openRequest++ // one being opened isn't wanted any more
+  openings.next() // one being opened isn't wanted any more
   store.loading = false
   store.cur = conv
   saveTurn(store.cur, 0)
@@ -490,7 +491,7 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
       if (!made) throw error
     }
   })
-  openRequest++ // one being opened isn't wanted any more
+  openings.next() // one being opened isn't wanted any more
   store.loading = false
   store.cur = fork
 }

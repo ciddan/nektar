@@ -43,6 +43,26 @@ export const errorMessage = (error: unknown): string =>
 /** Settles after `ms` milliseconds. */
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
+/**
+ * Tells the newest of several requests for the same thing from those it overtook, as the answers
+ * may come in another order. `next` begins one, and `same` goes on with the newest: each answers
+ * a check, which is false once another has begun.
+ */
+export function latest() {
+  let begun = 0
+  const same = () => {
+    const mine = begun
+    return () => mine === begun
+  }
+  return {
+    next() {
+      begun++
+      return same()
+    },
+    same,
+  }
+}
+
 /** Bytes in a GB, as memory is sold and as the server counts: 1024³, so a 16 GB card reads 16. */
 export const GB = 1024 ** 3
 
