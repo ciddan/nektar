@@ -36,6 +36,7 @@ mod llama_models;
 mod llama_options;
 mod llama_serve;
 mod load_log;
+mod managed;
 mod manifests;
 mod memory_routes;
 mod models;

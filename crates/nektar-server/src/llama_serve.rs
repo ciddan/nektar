@@ -5,9 +5,9 @@
 //! A router started elsewhere (`--llama-url`, `NEKTAR_LLAMA_URL` or `[llama_server] url`) is
 //! used as it is and left alone. A router reads its own options only when it starts, so nektar
 //! starts the one it runs again after its settings change, once no reply is in flight. It reads
-//! the models' presets again when asked (`/models?reload=1`). [`Supervisor`] runs the process.
+//! the models' presets again when asked (`/models?reload=1`). [`Managed`] starts and stops it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,8 +20,9 @@ use ts_rs::TS;
 use crate::App;
 use crate::llama_models::LlamaModels;
 use crate::llama_options::Options;
+use crate::managed::{Managed, Mode, Table};
 use crate::serve_settings::{self, LlamaSettings};
-use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers, free_port};
+use crate::supervisor::{Ready, ServeState, StartError};
 
 /// How long a router nektar is starting may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -32,28 +33,10 @@ const POLL: Duration = Duration::from_millis(250);
 /// How long `llama-server --help` may take.
 const HELP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How nektar reaches llama-server.
-enum Mode {
-    /// nektar starts it, on this port
-    Managed(Target),
-    /// it was started elsewhere, at this address
-    External(String),
-    /// nektar has none: why
-    Off(String),
-}
-
 pub struct LlamaServe {
-    mode: Mode,
-    /// nektar's config file; none: the settings last only while nektar runs
-    config_file: Option<PathBuf>,
-    settings: Mutex<LlamaSettings>,
-    /// why the config file couldn't be read, when it was last
-    settings_error: Mutex<Option<String>>,
+    managed: Managed<LlamaSettings>,
     /// the models folder when the settings name none
     default_models_dir: PathBuf,
-    supervisor: Supervisor<LlamaSettings>,
-    /// one start, restart or stop at a time
-    busy: tokio::sync::Mutex<()>,
     /// the options the command's `--help` listed, for the command and its modification time
     options: Mutex<Option<(PathBuf, SystemTime, Arc<Options>)>>,
     /// where the router keeps a model's prompt cache while ComfyUI has the GPU
@@ -117,31 +100,23 @@ impl LlamaServe {
         default_models_dir: PathBuf,
         slot_dir: PathBuf,
     ) -> Self {
-        let (settings, settings_error) = match &config_file {
-            Some(path) => match serve_settings::read_llama(path) {
-                Ok(settings) => (settings, None),
-                Err(why) => (LlamaSettings::default(), Some(why)),
-            },
-            None => (LlamaSettings::default(), None),
+        let table = Table {
+            read: serve_settings::read_llama,
+            write: serve_settings::write_llama,
         };
-        let mode = match external.or_else(|| settings.url.clone()) {
-            Some(url) => Mode::External(url),
-            None if enabled => match free_port() {
-                Ok(port) => Mode::Managed(Target::loopback(port)),
-                Err(e) => Mode::Off(format!("Nektar found no free port for llama-server: {e}")),
-            },
-            None => Mode::Off(
-                "Nektar starts llama-server only in the desktop app, or with --start-llama.".into(),
-            ),
-        };
-        Self {
-            mode,
+        let managed = Managed::new(
+            "llama-server",
+            table,
             config_file,
-            settings: Mutex::new(settings),
-            settings_error: Mutex::new(settings_error),
+            log_file,
+            |settings: &LlamaSettings| {
+                let external = external.or_else(|| settings.url.clone());
+                Mode::of("llama-server", "--start-llama", enabled, external)
+            },
+        );
+        Self {
+            managed,
             default_models_dir,
-            supervisor: Supervisor::new("llama-server", log_file),
-            busy: tokio::sync::Mutex::new(()),
             options: Mutex::new(None),
             slot_dir,
         }
@@ -155,42 +130,26 @@ impl LlamaServe {
     /// The router's log, when nektar runs it.
     pub fn log_file(&self) -> Option<PathBuf> {
         self.is_managed()
-            .then(|| self.supervisor.log_file().to_owned())
+            .then(|| self.managed.supervisor.log_file().to_owned())
     }
 
     /// Where nektar reaches llama-server, when it has one.
     pub fn url(&self) -> Option<String> {
-        match &self.mode {
-            Mode::Managed(target) => Some(format!("http://127.0.0.1:{}", target.port)),
-            Mode::External(url) => Some(url.clone()),
-            Mode::Off(_) => None,
-        }
+        self.managed.url()
     }
 
     /// nektar starts llama-server, rather than using one started elsewhere.
     pub fn is_managed(&self) -> bool {
-        matches!(self.mode, Mode::Managed(_))
+        self.managed.is_managed()
     }
 
     pub fn settings(&self) -> LlamaSettings {
-        self.settings.lock().clone()
+        self.managed.settings()
     }
 
-    /// Takes up the config file again, before a start the page asks for: what only the file may
-    /// set (the command, and the arguments that could run or write something) is edited
-    /// there, and this is how it's applied without quitting nektar. A file that can't be read
-    /// leaves the settings as they are, and says why.
+    /// Takes up the config file again ([`Managed::read_again`]).
     pub fn read_again(&self) {
-        let Some(path) = &self.config_file else {
-            return;
-        };
-        match serve_settings::read_llama(path) {
-            Ok(settings) => {
-                *self.settings.lock() = settings;
-                *self.settings_error.lock() = None;
-            }
-            Err(why) => *self.settings_error.lock() = Some(why),
-        }
+        self.managed.read_again();
     }
 
     /// Where nektar keeps its llama.cpp models: the settings' folder, else the default.
@@ -202,10 +161,7 @@ impl LlamaServe {
 
     /// Saves new settings. Whether the router has to start again to apply them.
     pub fn save(&self, settings: LlamaSettings) -> Result<bool, String> {
-        if let Some(path) = &self.config_file {
-            serve_settings::write_llama(path, &settings)?;
-        }
-        let old = std::mem::replace(&mut *self.settings.lock(), settings.clone());
+        let old = self.managed.save(settings.clone())?;
         // whether to start it with nektar, and the address of one started elsewhere, which is
         // read at start, change nothing now
         let runs_as = |s: &LlamaSettings| {
@@ -223,104 +179,67 @@ impl LlamaServe {
     /// command it runs, and the settings.
     pub async fn status(&self) -> Status {
         let settings = self.settings();
-        let mut status = Status {
+        let applies = |started: &_| *started == settings;
+        let standing = self.managed.standing(applies).await;
+        let (command, command_error) = match crate::commands::find(settings.command()) {
+            _ if !self.is_managed() => (None, None),
+            Ok(path) => (Some(path), None),
+            Err(why) => (None, Some(why)),
+        };
+        Status {
             available: self.is_managed(),
-            reason: None,
+            reason: standing.reason,
             url: self.url(),
-            settings: settings.clone(),
-            settings_error: self.settings_error.lock().clone(),
-            config_file: self.config_file.clone(),
-            log: self.supervisor.log_file().to_owned(),
+            settings,
+            settings_error: self.managed.settings_error(),
+            config_file: self.managed.config_file().map(Path::to_owned),
+            log: self.managed.supervisor.log_file().to_owned(),
             models_dir: self.models_dir(),
             default_models_dir: self.default_models_dir.clone(),
-            command: None,
-            command_error: None,
-            state: None,
-            applied: None,
-            error: None,
-        };
-        let target = match &self.mode {
-            Mode::Managed(target) => target,
-            Mode::External(_) => {
-                status.state = Some(ServeState::External);
-                return status;
-            }
-            Mode::Off(why) => {
-                status.reason = Some(why.clone());
-                return status;
-            }
-        };
-        match crate::commands::find(settings.command()) {
-            Ok(path) => status.command = Some(path),
-            Err(why) => status.command_error = Some(why),
+            command,
+            command_error,
+            state: standing.state,
+            applied: standing.applied,
+            error: standing.error,
         }
-        let applied = self.supervisor.with_started(|started| *started == settings);
-        let error = self.supervisor.failure();
-        let started = self.supervisor.state();
-        let answers = started.is_none() && answers(&target.addresses).await;
-        let state = ServeState::of(started, error.is_some(), answers);
-        status.state = Some(state);
-        status.applied = Some(applied.unwrap_or(false));
-        status.error = Some(error.filter(|_| state == ServeState::Failed));
-        status
     }
 
     /// Why the router nektar runs doesn't answer, for the Models page: None when it should.
     pub fn trouble(&self) -> Option<String> {
-        if !self.is_managed() {
-            return None;
-        }
-        let settings = "Settings → llama.cpp";
-        match (self.supervisor.state(), self.supervisor.failure()) {
-            (Some(_), _) => None,
-            (None, Some(failure)) => {
-                let first = failure.lines().next().unwrap_or_default().to_owned();
-                Some(format!("{first} {settings} has more."))
-            }
-            (None, None) => Some(format!(
-                "llama-server isn't running. Start it in {settings}."
-            )),
-        }
+        let runs = self.managed.supervisor.state().is_some();
+        (self.is_managed() && !runs).then(|| self.managed.trouble("Settings → llama.cpp"))
     }
 
     /// Starts llama-server as nektar starts: if the settings say to.
     pub async fn start_at_launch(&self, models: &LlamaModels) {
-        if !self.settings().start || !self.is_managed() {
-            return;
-        }
-        let _busy = self.busy.lock().await;
-        if let Err(StartError::Failed(why)) = self.start(models).await {
-            tracing::warn!("{why}");
-        }
+        let start = self.start(models);
+        self.managed.launch(|settings| settings.start, start).await;
     }
 
     /// Starts llama-server again with the saved settings and presets; starts it, if it doesn't
     /// run. [`reload`] waits for the replies in flight first.
     pub async fn restart(&self, models: &LlamaModels) -> Result<(), StartError> {
-        let _busy = self.busy.lock().await;
-        self.supervisor.stop().await;
-        self.start(models).await
+        self.managed.restart(self.start(models)).await
     }
 
     /// Waits for a router nektar is starting, or starting again, to answer.
     pub async fn wait_ready(&self) {
         let waiting = async {
             // a restart under way
-            drop(self.busy.lock().await);
-            self.supervisor.wait_ready(START_TIMEOUT).await;
+            self.managed.settled().await;
+            self.managed.supervisor.wait_ready(START_TIMEOUT).await;
         };
         let _ = timeout(START_TIMEOUT, waiting).await;
     }
 
     /// Stops llama-server, if nektar started it.
     pub async fn stop(&self) {
-        let _busy = self.busy.lock().await;
-        self.supervisor.stop().await;
+        self.managed.stop().await;
     }
 
     /// Asks llama-server to stop, if nektar started it, without waiting: for when nektar can't.
     pub fn stop_now(&self) {
-        self.supervisor.stop_now();
+        self.managed.supervisor.stop_now();
     }
 
     /// The options the settings' llama-server knows, as its `--help` lists them; read again
@@ -356,26 +275,11 @@ impl LlamaServe {
     }
 
     async fn start(&self, models: &LlamaModels) -> Result<(), StartError> {
-        let target = match &self.mode {
-            Mode::Managed(target) => target,
-            Mode::External(url) => {
-                return Err(StartError::Unavailable(format!(
-                    "llama-server at {url} was started outside Nektar, so Nektar leaves it alone."
-                )));
-            }
-            Mode::Off(why) => return Err(StartError::Unavailable(why.clone())),
-        };
-        if self.supervisor.state().is_some() {
+        let Some(target) = self.managed.to_start().await? else {
             return Ok(());
-        }
-        if answers(&target.addresses).await {
-            return Err(StartError::Running);
-        }
-        let settings = self.settings();
-        let failed = |why: String| {
-            self.supervisor.fail(why.clone());
-            StartError::Failed(why)
         };
+        let settings = self.settings();
+        let failed = |why: String| self.managed.failed(why);
         let program = crate::commands::find(settings.command()).map_err(failed)?;
         models
             .write_presets()
@@ -394,9 +298,8 @@ impl LlamaServe {
         {
             command.arg("--slot-save-path").arg(&self.slot_dir);
         }
-        self.supervisor
-            .start(command, Ready::Port(target.addresses.clone()), settings)
-            .map_err(StartError::Failed)
+        let ready = Ready::Port(target.addresses.clone());
+        self.managed.run(command, ready, settings)
     }
 }
 
@@ -406,7 +309,7 @@ impl LlamaServe {
 pub async fn reload(app: &App, even_stopped: bool) -> Result<(), StartError> {
     let serve = &app.llama_serve;
     if !serve.is_managed()
-        || !(even_stopped || serve.settings().start || serve.supervisor.state().is_some())
+        || !(even_stopped || serve.settings().start || serve.managed.supervisor.state().is_some())
     {
         return Ok(());
     }

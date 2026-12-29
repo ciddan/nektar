@@ -813,11 +813,14 @@ Duplication and factoring · medium · M, piecemeal; the probe first is S · con
 `Managed<S>` that owns the mode, the config file, the settings and their error, the supervisor
 and `busy`; each runner supplies its command line and what counts as "runs as".
 
-**Partly done on `server-components`.** The probe: `Supervisor::start` takes a `Ready`, a port or a
-page that must answer with success (`src/supervisor.rs`), and Kokoro's start is ready by its voice
-list. Its second state went. What is left of it is a count of the starts asked for or under way, so
-a stop no longer reads as a start. What the three cards send is held by `tests/server/runner_cards.txt`.
-Still standing: the layer itself, three times over.
+**Fixed on `server-components`.** `Supervisor::start` takes a `Ready`, a port or a page that must
+answer with success (`src/supervisor.rs`), and Kokoro's start is ready by its voice list: its second
+state went, and a stop no longer reads as a start. `Managed<S, P>` (`src/managed.rs`) owns the mode,
+the config file, the settings and their error, the supervisor, the lock and the starts under way;
+each of the three gives its command line, its own card and what counts as "runs as". What the cards
+send is held by `tests/server/runner_cards.txt`. Left as they are: the three `Status` structs, whose
+types are the page's and differ in their fields, and the routes, which differ in what they do before
+a restart.
 
 ### E7. Two download mechanisms that exclude each other by asking, with a gap
 

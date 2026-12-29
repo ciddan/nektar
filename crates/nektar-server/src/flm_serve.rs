@@ -2,31 +2,22 @@
 //! the desktop app (or the server with `--start-flm`) does this.
 //!
 //! nektar stops only an `flm serve` it started itself: one the user started keeps running when
-//! nektar quits, and nektar won't restart it. [`Supervisor`] runs the process.
+//! nektar quits, and nektar won't restart it. [`Managed`] starts and stops the one it does.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde::Serialize;
 use ts_rs::TS;
 use url::Url;
 
 use crate::library::ModelLibrary;
+use crate::managed::{Managed, Mode, Table};
 use crate::serve_settings::{self, ServeSettings};
-use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers};
+use crate::supervisor::{Ready, ServeState, StartError, Target};
 
 pub struct FlmServe {
-    /// where flm serve answers, when nektar may start it there; why not, when not
-    target: Result<Target, String>,
-    /// nektar's config file; none: the settings last only while nektar runs
-    config_file: Option<PathBuf>,
-    settings: Mutex<ServeSettings>,
-    /// why the config file couldn't be read, when it was last
-    settings_error: Mutex<Option<String>>,
-    supervisor: Supervisor<Started>,
-    /// one start, restart or stop at a time
-    busy: tokio::sync::Mutex<()>,
+    managed: Managed<ServeSettings, Started>,
 }
 
 /// What the flm serve nektar started stands for.
@@ -80,62 +71,39 @@ impl FlmServe {
         config_file: Option<PathBuf>,
         log_file: PathBuf,
     ) -> Self {
-        let target = if enabled {
-            target(flm_url)
+        let mode = if enabled {
+            target(flm_url).map_or_else(Mode::Off, Mode::Managed)
         } else {
-            Err("Nektar starts flm serve only in the desktop app, or with --start-flm.".into())
+            Mode::not_enabled("flm serve", "--start-flm")
         };
-        let (settings, settings_error) = match &config_file {
-            Some(path) => match serve_settings::read(path) {
-                Ok(settings) => (settings, None),
-                Err(why) => (ServeSettings::default(), Some(why)),
-            },
-            None => (ServeSettings::default(), None),
+        let table = Table {
+            read: serve_settings::read,
+            write: serve_settings::write,
         };
         Self {
-            target,
-            config_file,
-            settings: Mutex::new(settings),
-            settings_error: Mutex::new(settings_error),
-            supervisor: Supervisor::new("flm serve", log_file),
-            busy: tokio::sync::Mutex::new(()),
+            managed: Managed::new("flm serve", table, config_file, log_file, |_| mode),
         }
     }
 
     pub fn settings(&self) -> ServeSettings {
-        self.settings.lock().clone()
+        self.managed.settings()
     }
 
-    /// Takes up the config file again, before a start the page asks for: what only the file may
-    /// set (the command, and the arguments that could run or write something) is edited
-    /// there, and this is how it's applied without quitting nektar. A file that can't be read
-    /// leaves the settings as they are, and says why.
+    /// Takes up the config file again ([`Managed::read_again`]).
     pub fn read_again(&self) {
-        let Some(path) = &self.config_file else {
-            return;
-        };
-        match serve_settings::read(path) {
-            Ok(settings) => {
-                *self.settings.lock() = settings;
-                *self.settings_error.lock() = None;
-            }
-            Err(why) => *self.settings_error.lock() = Some(why),
-        }
+        self.managed.read_again();
     }
 
     /// Saves new settings. They apply the next time nektar starts flm serve.
     pub fn save(&self, settings: ServeSettings) -> Result<(), String> {
-        if let Some(path) = &self.config_file {
-            serve_settings::write(path, &settings)?;
-        }
-        *self.settings.lock() = settings;
-        Ok(())
+        self.managed.save(settings).map(drop)
     }
 
     /// The context length the running flm serve was started with, when nektar started it with
     /// one.
     pub fn ctx_len(&self) -> Option<u32> {
-        self.supervisor
+        self.managed
+            .supervisor
             .with_started(|started| started.settings.ctx_len)
             .flatten()
     }
@@ -144,94 +112,71 @@ impl FlmServe {
     /// who started it, and the settings.
     pub async fn status(&self) -> Status {
         let settings = self.settings();
-        let mut status = Status {
-            available: self.target.is_ok(),
-            reason: None,
-            settings: settings.clone(),
-            settings_error: self.settings_error.lock().clone(),
-            log: self.supervisor.log_file().to_owned(),
-            state: None,
-            applied: None,
-            error: None,
+        let standing = self
+            .managed
+            .standing(|started| started.settings == settings)
+            .await;
+        Status {
+            available: self.managed.is_managed(),
+            reason: standing.reason,
+            settings,
+            settings_error: self.managed.settings_error(),
+            log: self.managed.supervisor.log_file().to_owned(),
+            state: standing.state,
+            applied: standing.applied,
+            error: standing.error,
             models: None,
-        };
-        let target = match &self.target {
-            Ok(target) => target,
-            Err(why) => {
-                status.reason = Some(why.clone());
-                return status;
-            }
-        };
-        let applied = self
-            .supervisor
-            .with_started(|started| started.settings == settings);
-        let error = self.supervisor.failure();
-        let started = self.supervisor.state();
-        let answers = started.is_none() && answers(&target.addresses).await;
-        let state = ServeState::of(started, error.is_some(), answers);
-        status.state = Some(state);
-        status.applied = Some(applied.unwrap_or(false));
-        status.error = Some(error.filter(|_| state == ServeState::Failed));
-        status
+        }
     }
 
     /// Starts flm serve as nektar starts: if the settings say to, and it isn't running.
     pub async fn start_at_launch(&self, library: &ModelLibrary) {
-        if !self.settings().start || self.target.is_err() {
-            return;
-        }
-        let _busy = self.busy.lock().await;
-        if let Err(StartError::Failed(why)) = self.start(library).await {
-            tracing::warn!("{why}");
-        }
+        let start = self.start(library);
+        self.managed.launch(|settings| settings.start, start).await;
     }
 
     /// Starts flm serve again with the saved settings, if nektar started it; starts it, if
     /// nothing runs.
     pub async fn restart(&self, library: &ModelLibrary) -> Result<(), StartError> {
-        let _busy = self.busy.lock().await;
-        self.supervisor.stop().await;
-        self.start(library).await
+        self.managed.restart(self.start(library)).await
     }
 
     /// Whether the flm serve nektar started holds a model in memory: one its settings load at
     /// start, or one asked for since. None when nektar didn't start the one that runs.
     pub fn holds_model(&self) -> Option<bool> {
-        self.supervisor.with_started(|started| {
+        self.managed.supervisor.with_started(|started| {
             started.used || (started.settings.model.is_some() && !started.emptied)
         })
     }
 
     /// Waits, up to `limit`, for an flm serve nektar is starting to answer on its port.
     pub async fn wait_ready(&self, limit: Duration) {
-        self.supervisor.wait_ready(limit).await;
+        self.managed.supervisor.wait_ready(limit).await;
     }
 
     /// Notes that a request for one of FLM's models is going to it.
     pub fn mark_used(&self) {
-        self.supervisor.with_started(|started| started.used = true);
+        self.managed
+            .supervisor
+            .with_started(|started| started.used = true);
     }
 
     /// Starts the flm serve nektar started again without a model, so it holds only FLM's small
     /// stand-in, and its model's memory is free. It loads a model again when one is asked for.
     pub async fn empty(&self, library: &ModelLibrary) -> Result<(), StartError> {
-        let _busy = self.busy.lock().await;
-        if self.supervisor.state().is_none() {
-            return Ok(());
-        }
-        self.supervisor.stop().await;
-        self.start_as(library, true).await
+        self.managed
+            .restart_running(self.start_as(library, true))
+            .await
     }
 
     /// Stops flm serve, if nektar started it.
     pub async fn stop(&self) {
-        let _busy = self.busy.lock().await;
-        self.supervisor.stop().await;
+        self.managed.stop().await;
     }
 
     /// Asks flm serve to stop, if nektar started it, without waiting: for when nektar can't.
     pub fn stop_now(&self) {
-        self.supervisor.stop_now();
+        self.managed.supervisor.stop_now();
     }
 
     async fn start(&self, library: &ModelLibrary) -> Result<(), StartError> {
@@ -240,16 +185,9 @@ impl FlmServe {
 
     /// Starts flm serve with the settings; `emptied`: without their model.
     async fn start_as(&self, library: &ModelLibrary, emptied: bool) -> Result<(), StartError> {
-        let target = self
-            .target
-            .as_ref()
-            .map_err(|why| StartError::Unavailable(why.clone()))?;
-        if self.supervisor.state().is_some() {
+        let Some(target) = self.managed.to_start().await? else {
             return Ok(());
-        }
-        if answers(&target.addresses).await {
-            return Err(StartError::Running);
-        }
+        };
         let settings = self.settings();
         let started_with = ServeSettings {
             model: if emptied {
@@ -266,13 +204,8 @@ impl FlmServe {
             emptied,
             used: false,
         };
-        self.supervisor
-            .start(
-                library.command(&args),
-                Ready::Port(target.addresses.clone()),
-                started,
-            )
-            .map_err(StartError::Failed)
+        let ready = Ready::Port(target.addresses.clone());
+        self.managed.run(library.command(&args), ready, started)
     }
 }
 
