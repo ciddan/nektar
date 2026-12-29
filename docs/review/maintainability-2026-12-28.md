@@ -2001,6 +2001,74 @@ others were not run:
 - **A document can be deleted twice.** `remove` in `views/Documents.svelte` says nothing of a
   delete under way, so the dialog's button stays as it is until the server has answered.
 
+Found while the server's shared components were built (`server-components`). The first is in a
+kept text file (`src/service_errors.txt`); the others were read in the code and not run, by the
+agent, by the review, or by one of two reviewers who compared the refactors with the code before
+them:
+
+- **A refused picture is worded as a refused workflow.** "ComfyUI didn't take the picture: ComfyUI
+  refused the workflow." `upload` in `src/comfy/client.rs` words an answer that isn't a success
+  with `refusal`, which is the job's.
+- **Speech asked for while a Kokoro that answers is being restarted is given the old address.**
+  `Supervisor::state` says a ready server runs until it has gone, a stop under way included, and
+  `KokoroServe::ready` returns its address at once for one that runs.
+- **A reply that waits for llama.cpp as Nektar starts can miss the start.** `LlamaServe::wait_ready`
+  waits for the lock (`Managed::settled`) and then for a start the supervisor knows of. A start at
+  launch that hasn't taken the lock yet is neither. `Managed` counts the starts asked for, and
+  Kokoro's wait reads the count; llama.cpp's doesn't.
+- **A Hugging Face download that ends with the server keeps its phase.** `Downloads::close` sets
+  its stop flag only, where a download of FastFlowLM's says it is being cancelled.
+- **Two installs that fill the download cache together can both be stopped.** Each counts the
+  other's folder as in use, which no pruning takes (`Cache::prune` in `src/fetch_cache.rs`,
+  `cache_room` in `src/fetch.rs`), so each finds no room. Before, each deleted what the other was
+  writing to. Whether one of them should wait is Mikael's to say.
+- **An install that can't start may hold a worker of the runtime for a moment.** Its use of the
+  cache (`InUse`) is dropped where `install` returns the error (`src/fetch.rs`, after
+  `making_room`), and the drop waits for the cache's lock, which a pruning holds while it removes
+  folders.
+- **"node, deno or python" is still written by hand** (`src/turns/tools/install.rs:110`), beside
+  the table of languages.
+
+Differences from the code before that the branch didn't mean to make, each small and left as it
+is:
+
+- While the server shuts down, a Hugging Face download that would have been refused for a reason
+  of its own (a name that can't be one, no room on the disk) is told "A model download is already
+  running." with 409 (`check_free` in `src/downloads.rs`), as the look at the slot comes first.
+- When a Hugging Face download and the removal of a FastFlowLM model both begin while `flm pull`
+  is being asked for, the refusal names the removal, where it named the download (`begin`).
+- A start at launch that fails is logged from `nektar_server::managed`, not from each server's
+  module. The text is the same.
+- A fork's folders are copied in one task (`fork` in `src/store_routes.rs`). They are all copied
+  when the page goes away meanwhile, where those not begun were left out; and a panic in one
+  store's copy, or in one's sweep at launch, would skip the stores after it.
+- The sweep at launch no longer warns of a half-made folder that has gone by itself
+  (`remove_or_say` in `src/chat_folders.rs`).
+
+Two more were put right by the review on the branch: the three cards read why the settings
+couldn't be read after the wait for the port, so a file read again meanwhile could show old
+settings beside a new error; and what the log says when a fork can't be given a folder was said
+outside the request's span.
+
+Limits and waits the branch moved or met, all still constants with the values they had. Which of
+them a user can run into, and so should be a setting (one line in `src/page_limits.rs`), is for
+the last phase:
+
+- Servers Nektar starts: `kokoro_serve.rs` START_TIMEOUT 120 s; `llama_serve.rs` START_TIMEOUT
+  30 s, BUSY_LIMIT 300 s, HELP_TIMEOUT 10 s; `supervisor.rs` STOP_TIMEOUT 10 s, PAGE_TIMEOUT 2 s;
+  `runner.rs` FLM_START_TIMEOUT 60 s, LOAD_TIMEOUT 600 s.
+- Downloads: `pulls.rs` STOP_TIMEOUT 2 s; `hf/pull.rs` RETRIES 5; `hf/hub.rs` LIST_TIMEOUT 30 s,
+  MAX_PAGES 50; `models.rs` MAX_PAYLOAD 4096.
+- ComfyUI and speech: `comfy/client.rs` ASK_TIMEOUT 20 s, MAX_LORA_PAGES 50; `comfy/wait.rs`
+  MISSES 5; `comfy/room.rs` ASK_TIMEOUT 3 s, FREE_TIMEOUT 10 s, FREED_BYTES 1 GB;
+  `speech/mod.rs` PIECE_TIMEOUT 120 s, VOICES_TIMEOUT 10 s.
+- RunPod: `runpod/client.rs` TIMEOUT 20 s, CREATE_TIMEOUT 90 s; `runpod/toolkit.rs` TIMEOUT 20 s,
+  LONG_TIMEOUT 95 s, UPLOAD_BYTES 8 MB.
+- The web: `web/mod.rs` PAGE_TIME 10 s, PAGE_MAX_BYTES 3 MB, and 15 s for a search, written in
+  place (909, 1066).
+- Code: `repos.rs` TIME_LIMIT 120 s, LIST_TIME 30 s; `fetch.rs` TIME_LIMIT 300 s, REMOVE_WAIT
+  30 s, OWN_TIMEOUT_MARGIN 60 s; `manifests/mod.rs` MAX_FILE 16 MB, MAX_MEMBERS 200, MAX_DEPTH 6.
+
 ## The 12 December actions
 
 Where each open action of [README.md](README.md) stands. The security actions (S1 to S6) were
