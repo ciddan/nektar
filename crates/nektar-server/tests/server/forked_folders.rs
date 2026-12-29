@@ -81,13 +81,12 @@ async fn a_fork_is_given_what_the_chat_s_code_has_and_keeps_it_when_the_chat_goe
 
     // and what was half made goes as the server starts
     let nektar = nektar.restart().await;
-    for _ in 0..500 {
-        if given("chat") == whole {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(given("chat"), whole);
+    eventually("what was half made is gone", async || {
+        let given = given("chat");
+        let is = given == whole;
+        found_if(is, format!("{given:?}"))
+    })
+    .await;
 
     assert_eq!(status_of(&nektar, "DELETE", path).await, 204);
     for store in ["repos", "packages", "scratch"] {

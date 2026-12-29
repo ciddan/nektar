@@ -8,14 +8,11 @@ async fn stop(nektar: &Nektar, path: &str, job: &Value) {
     let this = format!("{path}?id={}", job["id"].as_str().unwrap());
     let stopping = call(nektar, "DELETE", &this, None, &PAGE).await;
     assert_eq!(stopping.status, 202, "{}", stopping.text());
-    for _ in 0..500 {
+    eventually("the download stops", async || {
         let last = call(nektar, "GET", path, None, &PAGE).await.json();
-        if last["phase"] == "cancelled" {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the download didn't stop");
+        found_if(last["phase"] == "cancelled", last)
+    })
+    .await;
 }
 
 #[tokio::test]

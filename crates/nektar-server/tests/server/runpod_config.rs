@@ -12,13 +12,10 @@ async fn limit(nektar: &Nektar, limits: Value) {
 /// Waits until the watcher has asked RunPod a few times more: it has looked at the pod since.
 async fn looked_again(runpod: &FakeRunPod) {
     let asked = runpod.requests().len();
-    for _ in 0..500 {
-        if runpod.requests().len() >= asked + 3 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the watcher didn't look at the pod again");
+    eventually("the watcher looks at the pod again", async || {
+        runpod.requests().len() >= asked + 3
+    })
+    .await;
 }
 
 /// Puts a mistake in the config file, in a table that isn't RunPod's. Answers the file as it was.

@@ -10,17 +10,12 @@ fn database(nektar: &Nektar) -> rusqlite::Connection {
 
 /// The queued messages of conversation `c`, once its first is `held` or not.
 async fn queue_once(nektar: &Nektar, held: bool) -> Value {
-    for _ in 0..100 {
+    let is = if held { "held" } else { "let go" };
+    eventually(format!("the queue is {is}"), async || {
         let queue = queue_of(nektar, "c").await;
-        if queue[0]["held"] == held {
-            return queue;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!(
-        "the queue was never {}",
-        if held { "held" } else { "let go" }
-    );
+        found_if(queue[0]["held"] == held, queue)
+    })
+    .await
 }
 
 #[tokio::test]
@@ -50,15 +45,8 @@ async fn a_queued_message_the_store_failed_to_start_is_kept_and_held_for_the_use
     let branch = json!({"conversation": "c", "after": null});
     let resumed = call(&nektar, "POST", "/queue/resume", Some(branch), &PAGE).await;
     assert_eq!(resumed.status, 204, "{}", resumed.text());
-    let mut reply = Value::Null;
-    for _ in 0..100 {
-        let chat = call(&nektar, "GET", "/store/conversations/c", None, &PAGE).await;
-        if let Some(leaf) = chat.json()["leaf"].as_str() {
-            reply = finished_reply(&nektar, "c", leaf).await;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let leaf = once_begun(&nektar, "c").await;
+    let reply = finished_reply(&nektar, "c", &leaf).await;
     assert_eq!(reply["parent"], "n1", "{reply}");
     assert_eq!(reply["finish"], "stop", "{reply}");
     assert_eq!(queue_of(&nektar, "c").await, json!([]));

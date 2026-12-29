@@ -22,9 +22,7 @@ async fn a_pod_in_a_state_nektar_doesn_t_know_is_kept_and_named_when_it_isn_t_up
     // and one that starts has its time
     runpod.toolkit(FakeToolkit::Down);
     rent(&nektar, approval()).await;
-    while runpod.pods().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    eventually("a pod is made", async || !runpod.pods().is_empty()).await;
     let first = runpod.pods()[0].id.clone();
     runpod.set_status("MIGRATING");
     a_few_looks().await;

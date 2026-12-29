@@ -135,28 +135,21 @@ async fn managing(config: String, flm_url: Option<String>) -> Nektar {
 
 /// Waits until `runner` is in `state`.
 async fn until(nektar: &Nektar, runner: Runner, state: &str) {
-    let mut last = Value::Null;
-    for _ in 0..500 {
-        last = call(nektar, "GET", runner.serve, None, &PAGE).await.json();
-        if last["state"] == state {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("{} isn't {state}: {last}", runner.name);
+    eventually(format!("{} is {state}", runner.name), async || {
+        let last = call(nektar, "GET", runner.serve, None, &PAGE).await.json();
+        found_if(last["state"] == state, last)
+    })
+    .await;
 }
 
 /// Waits until `runner`'s log says `text`: the stand-in writes what it was started with first,
 /// and a card may be asked for before that.
 async fn logged(nektar: &Nektar, runner: Runner, text: &str) {
-    for _ in 0..500 {
+    eventually(format!("{} logs {text:?}", runner.name), async || {
         let log = fs::read_to_string(nektar.dir.path().join(runner.log)).unwrap_or_default();
-        if log.contains(text) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("{} doesn't log {text:?}", runner.name);
+        found_if(log.contains(text), log)
+    })
+    .await;
 }
 
 /// The port a runner's card says it is reached at.

@@ -67,17 +67,8 @@ async fn a_queued_message_is_written_with_the_skill_chosen_for_it() {
     });
     let queued = call(&nektar, "POST", "/queue", Some(queued), &PAGE).await;
     assert_eq!(queued.status, 200, "{}", queued.text());
-    // it is sent as soon as nothing runs, which is when its reply is there
-    let mut leaf = None;
-    for _ in 0..200 {
-        let chat = call(&nektar, "GET", "/store/conversations/c", None, &PAGE).await;
-        leaf = chat.json()["leaf"].as_str().map(str::to_owned);
-        if leaf.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let reply = finished_reply(&nektar, "c", &leaf.expect("a reply")).await;
+    let leaf = once_begun(&nektar, "c").await;
+    let reply = finished_reply(&nektar, "c", &leaf).await;
     assert_eq!(
         reply["skills"],
         json!([{"name": "Haiku", "text": "Write in 5-7-5.", "chosen": true}])

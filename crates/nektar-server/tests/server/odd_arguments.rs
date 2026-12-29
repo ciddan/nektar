@@ -575,18 +575,13 @@ fn steady(text: &str, dir: &str) -> String {
 
 /// The reply `id` of the conversation of its name, once the pictures it left to be made are.
 async fn once_made(nektar: &Nektar, id: &str) -> Value {
-    for _ in 0..200 {
-        let reply = saved_message(nektar, id, id).await;
-        if steps_of(&reply, "image")
-            .iter()
-            .all(|s| s["state"] != "run")
-        {
-            all_quiet(nektar).await;
-            return reply;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("{id}'s pictures were still being made");
+    let made = |reply: &Value| {
+        let pictures = steps_of(reply, "image");
+        pictures.iter().all(|s| s["state"] != "run")
+    };
+    let reply = once_saved(nektar, id, id, made).await;
+    all_quiet(nektar).await;
+    reply
 }
 
 /// What came of every call of `tool`, as text: a call that comes to the same as one before it is

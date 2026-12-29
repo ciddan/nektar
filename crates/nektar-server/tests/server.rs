@@ -78,10 +78,13 @@ mod training_samples;
 mod turn_start;
 #[path = "server/unknown_statuses.rs"]
 mod unknown_statuses;
+#[path = "server/waiting.rs"]
+mod waiting;
 #[path = "server/whole_requests.rs"]
 mod whole_requests;
 
 use memories::without_memories;
+use waiting::{PATIENCE, eventually, found_if, in_time};
 
 // ------------------------------------------------------------------ setup
 
@@ -476,7 +479,8 @@ async fn call_at(
         .await
         .unwrap();
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).await.unwrap();
+    let read = stream.read_to_end(&mut raw);
+    in_time(format!("{method} {path}"), read).await.unwrap();
 
     let split = raw
         .windows(4)
@@ -552,14 +556,12 @@ fn sse_events(reply: &Reply) -> Vec<Value> {
 
 /// The client can finish reading a reply before the server has recorded the turn.
 async fn recorded_turns(nektar: &Nektar) -> Vec<Value> {
-    for _ in 0..100 {
-        let turns = call(nektar, "GET", "/profile", None, &[]).await.json()["turns"].clone();
-        if turns.as_array().is_some_and(|t| !t.is_empty()) {
-            return turns.as_array().unwrap().clone();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    Vec::new()
+    eventually("a turn is recorded", async || {
+        let profile = call(nektar, "GET", "/profile", None, &[]).await.json();
+        let turns = profile["turns"].as_array().cloned();
+        turns.filter(|t| !t.is_empty())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ /health
@@ -789,18 +791,12 @@ async fn a_request_on_the_side_is_counted_but_not_recorded() {
     .await;
     assert_eq!(events.last().unwrap()["type"], "title");
     let completed = async |wanted: u64| {
-        let mut completed = 0;
-        for _ in 0..100 {
-            completed =
-                call(&nektar, "GET", "/health", None, &[]).await.json()["scheduler"]["completed"]
-                    .as_u64()
-                    .unwrap_or(0);
-            if completed == wanted {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        completed
+        eventually(format!("{wanted} requests completed"), async || {
+            let health = call(&nektar, "GET", "/health", None, &[]).await.json();
+            let completed = health["scheduler"]["completed"].as_u64().unwrap_or(0);
+            found_if(completed == wanted, completed)
+        })
+        .await
     };
     // the reply and the title were asked for, and the reply is the turn
     assert_eq!(completed(2).await, 2);
@@ -918,19 +914,16 @@ async fn stopping_a_reply_closes_the_upstream_connection() {
     drop(stream);
 
     assert!(
-        nektar.flm.stream_ended(Duration::from_secs(5)).await,
+        nektar.flm.stream_ended(PATIENCE).await,
         "FLM kept streaming after the page went away"
     );
     assert_eq!(nektar.flm.disconnects(), 1);
-    let mut scheduler = Value::Null;
-    for _ in 0..50 {
-        scheduler = call(&nektar, "GET", "/health", None, &[]).await.json()["scheduler"].clone();
-        if scheduler["cancelled"] == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(scheduler["cancelled"], 1);
+    let scheduler = eventually("the request is counted as cancelled", async || {
+        let health = call(&nektar, "GET", "/health", None, &[]).await.json();
+        let scheduler = health["scheduler"].clone();
+        found_if(scheduler["cancelled"] == 1, scheduler)
+    })
+    .await;
     assert_eq!(scheduler["active"], 0);
 }
 
@@ -1559,9 +1552,7 @@ async fn handing_over_comfyui_gets_the_gpu_once_the_reply_being_written_ends() {
         },
         async {
             // once the reply is on its way
-            while llama.requests().is_empty() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
+            eventually("llama.cpp is asked", async || !llama.requests().is_empty()).await;
             let freed = call(&nektar, "POST", "/gpu/free", None, &[]).await;
             (freed, std::time::Instant::now())
         }
@@ -2470,10 +2461,11 @@ async fn a_search_the_user_stops_is_saved_stopped() {
     // a search engine that takes the request and never answers
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let _held = tokio::spawn(async move {
-        let mut held = Vec::new();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let taken = held.clone();
+    tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            held.push(socket);
+            taken.lock().unwrap().push(socket);
         }
     });
     let nektar = nektar_with(Options {
@@ -2489,12 +2481,8 @@ async fn a_search_the_user_stops_is_saved_stopped() {
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    for _ in 0..200 {
-        if saved_message(&nektar, "chat", "r1").await["steps"][0]["kind"] == "search" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let asked = async || !held.lock().unwrap().is_empty();
+    eventually("the search engine is asked", asked).await;
 
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
@@ -2951,7 +2939,7 @@ async fn codex_going_away_stops_flm() {
     stream.set_zero_linger().unwrap();
     drop(stream);
     assert!(
-        nektar.flm.stream_ended(Duration::from_secs(5)).await,
+        nektar.flm.stream_ended(PATIENCE).await,
         "FLM kept streaming after Codex went away"
     );
     assert_eq!(nektar.flm.disconnects(), 1);
@@ -3633,14 +3621,11 @@ impl Nektar {
 
     /// flm serve's status, once it's in `state`.
     async fn serve_state(&self, state: &str) -> Value {
-        for _ in 0..100 {
+        eventually(format!("flm serve is {state}"), async || {
             let status = self.serve_status().await;
-            if status["state"] == state {
-                return status;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("flm serve isn't {state}: {}", self.serve_status().await);
+            found_if(status["state"] == state, status)
+        })
+        .await
     }
 
     fn serve_log(&self) -> String {
@@ -4538,17 +4523,11 @@ impl Nektar {
 
     /// llama-server's status, once it's in `state`.
     async fn llama_serve_state(&self, state: &str) -> Value {
-        for _ in 0..100 {
+        eventually(format!("llama-server is {state}"), async || {
             let status = self.llama_serve_status().await;
-            if status["state"] == state {
-                return status;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!(
-            "llama-server isn't {state}: {}",
-            self.llama_serve_status().await
-        );
+            found_if(status["state"] == state, status)
+        })
+        .await
     }
 
     fn llama_log(&self) -> String {
@@ -5255,8 +5234,7 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
     };
 
     let client = reqwest::Client::new();
-    let mut router = String::new();
-    for _ in 0..100 {
+    let router = eventually("the router runs", async || {
         let body = client
             .get(format!("{url}/llama/serve"))
             .header("X-Nektar-UI", "1")
@@ -5267,24 +5245,19 @@ async fn the_servers_nektar_started_stop_when_it_is_killed() {
             .await
             .unwrap();
         let status: Value = serde_json::from_slice(&body).unwrap();
-        if status["state"] == "running" {
-            router = status["url"].as_str().unwrap().to_owned();
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(answers(&router).await, "the router runs");
+        found_if(status["state"] == "running", status)
+    })
+    .await;
+    let router = router["url"].as_str().unwrap();
+    assert!(answers(router).await, "the router runs");
 
     // killed outright: nektar can't stop it, but the router hears of it
     nektar.start_kill().unwrap();
     nektar.wait().await.unwrap();
-    for _ in 0..50 {
-        if !answers(&router).await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the router outlived nektar");
+    eventually("the router ends with nektar", async || {
+        !answers(router).await
+    })
+    .await;
 }
 
 // ---- llama.cpp's models from Hugging Face
@@ -5322,17 +5295,13 @@ async fn nektar_with_hf(hf: &FakeHf) -> Nektar {
 impl Nektar {
     /// The last Hugging Face download, once it has ended.
     async fn pull_ended(&self) -> Value {
-        for _ in 0..200 {
+        eventually("the download ends", async || {
             let pull = call(self, "GET", "/llama/pull", None, &PAGE).await.json();
-            if !matches!(
-                pull["phase"].as_str(),
-                Some("downloading" | "verifying" | "cancelling")
-            ) {
-                return pull;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("the download didn't end");
+            let goes_on = ["downloading", "verifying", "cancelling"];
+            let ended = !goes_on.iter().any(|phase| pull["phase"] == *phase);
+            found_if(ended, pull)
+        })
+        .await
     }
 
     fn tiny_pull(&self, id: &str) -> Value {
@@ -6386,6 +6355,15 @@ fn fake_podman(dir: &Path) -> PathBuf {
     script
 }
 
+/// Waits until the stand-in podman, its state in `dir`, was called with arguments that begin so.
+async fn podman_called(dir: &Path, with: &str) {
+    eventually(format!("podman {with}"), async || {
+        let log = fs::read_to_string(dir.join("podman/log")).unwrap_or_default();
+        found_if(log.lines().any(|call| call.starts_with(with)), log)
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn settings_build_the_sandbox_and_follow_the_build() {
     let without = nektar().await;
@@ -6423,15 +6401,11 @@ async fn settings_build_the_sandbox_and_follow_the_build() {
 
     let started = call(&nektar, "POST", "/sandbox/build", Some(json!({})), &PAGE).await;
     assert_eq!(started.status, 202);
-    let mut status = started.json();
-    for _ in 0..100 {
-        if status["building"] == false {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        status = call(&nektar, "GET", "/sandbox", None, &PAGE).await.json();
-    }
-    assert_eq!(status["building"], false);
+    let status = eventually("the build ends", async || {
+        let status = call(&nektar, "GET", "/sandbox", None, &PAGE).await.json();
+        found_if(status["building"] == false, status)
+    })
+    .await;
     assert_eq!(status["image"], true);
     assert_eq!(status["failed"], Value::Null);
     assert_eq!(
@@ -6542,13 +6516,7 @@ async fn the_model_runs_code_on_the_attached_files_and_the_user_gets_what_it_wri
     );
     // the turn's folder goes with it, once the conversation is named
     let folder = dir.path().join("data/sandbox/r1");
-    for _ in 0..100 {
-        if !folder.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!folder.exists());
+    eventually("the turn's folder is gone", async || !folder.exists()).await;
 
     // the next question's code finds the file written, and the model what it ran
     nektar.flm.call_tool(
@@ -9060,26 +9028,14 @@ async fn a_clone_the_user_stops_is_saved_stopped_and_leaves_nothing() {
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
     let staging = nektar.dir.path().join("data/repos/chat/.cloning-tools");
-    for _ in 0..200 {
-        if staging.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(staging.exists(), "git began");
+    eventually("git began", async || staging.exists()).await;
 
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
     let reply = finished_reply(&nektar, "chat", "r1").await;
     assert_eq!(reply["finish"], "aborted");
     assert_eq!(reply["steps"][0]["state"], "stopped", "{reply}");
-    for _ in 0..100 {
-        if !staging.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!staging.exists());
+    eventually("the clone's folder is gone", async || !staging.exists()).await;
 }
 
 /// The stand-in registry (tests/registry), on 127.0.0.1: npm's, JSR's and PyPI's packages for
@@ -9433,20 +9389,7 @@ async fn an_install_the_user_stops_is_saved_stopped_and_leaves_nothing() {
     );
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    let log = dir.path().join("podman/log");
-    let logged = |start: &str| {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .any(|l| l.starts_with(start))
-    };
-    for _ in 0..100 {
-        if logged("run --rm --name nektar-fetch-") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(logged("run --rm --name nektar-fetch-"));
+    podman_called(dir.path(), "run --rm --name nektar-fetch-").await;
 
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
@@ -9454,7 +9397,9 @@ async fn an_install_the_user_stops_is_saved_stopped_and_leaves_nothing() {
     assert_eq!(reply["finish"], "aborted");
     assert_eq!(reply["steps"][0]["state"], "stopped", "{reply}");
     // the container removed, then its folders: no set, nothing half made
-    assert!(logged("rm --force --time 0 nektar-fetch-"));
+    let log = fs::read_to_string(dir.path().join("podman/log")).unwrap();
+    let removed = |l: &str| l.starts_with("rm --force --time 0 nektar-fetch-");
+    assert!(log.lines().any(removed), "{log}");
     let folder = nektar.dir.path().join("data/packages/chat");
     let left: Vec<_> = fs::read_dir(&folder)
         .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
@@ -9681,20 +9626,7 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
     );
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    let log = dir.path().join("podman/log");
-    let ran = || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .any(|l| l.starts_with("exec --interactive"))
-    };
-    for _ in 0..100 {
-        if ran() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(ran());
+    podman_called(dir.path(), "exec --interactive").await;
 
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
@@ -9702,19 +9634,7 @@ async fn a_reply_stopped_while_code_runs_stops_its_container() {
     assert_eq!(reply["finish"], "aborted");
     // saved as stopped, not as going on
     assert_eq!(reply["steps"][0]["state"], "stopped");
-    let killed = || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .any(|l| l.starts_with("rm --force --time 0 nektar-sandbox-"))
-    };
-    for _ in 0..100 {
-        if killed() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(killed(), "{}", fs::read_to_string(&log).unwrap());
+    podman_called(dir.path(), "rm --force --time 0 nektar-sandbox-").await;
 }
 
 #[tokio::test]
@@ -9732,27 +9652,14 @@ async fn a_server_that_stops_removes_its_answers_containers() {
     );
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
-    let log = dir.path().join("podman/log");
-    let ran = || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .any(|l| l.starts_with("exec --interactive"))
-    };
-    for _ in 0..100 {
-        if ran() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(ran());
+    podman_called(dir.path(), "exec --interactive").await;
     let containers = dir.path().join("podman/containers");
     assert_eq!(fs::read_dir(&containers).unwrap().count(), 1);
 
     nektar.server.shutdown().await;
     // gone as the server stopped, not after
     assert_eq!(fs::read_dir(&containers).unwrap().count(), 0);
-    let log = fs::read_to_string(&log).unwrap();
+    let log = fs::read_to_string(dir.path().join("podman/log")).unwrap();
     assert!(
         log.lines()
             .any(|l| l.starts_with("ps --all --quiet --filter label=")),
@@ -10664,17 +10571,12 @@ async fn end_rental(nektar: &Nektar, rental: &Value) {
 
 /// The rental, once `done` says so of it.
 async fn rental_when(nektar: &Nektar, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-    let mut last = Value::Null;
-    for _ in 0..500 {
-        last = call(nektar, "GET", "/runpod/pods", None, &PAGE)
-            .await
-            .json();
-        if done(&last) {
-            return last;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("not {what}: {last}");
+    eventually(format!("the rental is {what}"), async || {
+        let rental = call(nektar, "GET", "/runpod/pods", None, &PAGE).await;
+        let rental = rental.json();
+        found_if(done(&rental), rental)
+    })
+    .await
 }
 
 async fn when_ready(nektar: &Nektar) -> Value {
@@ -10691,6 +10593,15 @@ fn state_of(rental: &Value) -> &str {
     pods.last()
         .and_then(|pod| pod["state"].as_str())
         .unwrap_or_default()
+}
+
+/// When RunPod stops the pod by itself, once that is another time than `first`.
+async fn lease_moved(runpod: &FakeRunPod, first: &str) -> String {
+    eventually("the pod's lease is moved", async || {
+        let stop_at = runpod.pods()[0].stop_at.clone();
+        found_if(stop_at != first, stop_at)
+    })
+    .await
 }
 
 /// Lets the watcher look a few times.
@@ -10797,9 +10708,7 @@ async fn a_server_cut_off_while_making_a_pod_goes_on_with_it() {
     runpod.creates([Create::MadeAndSilent]);
     rent(&nektar, approval()).await;
     rental_when(&nektar, "asked for", |r| state_of(r) == "creating").await;
-    while runpod.pods().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    eventually("a pod is made", async || !runpod.pods().is_empty()).await;
     let nektar = nektar.restart().await;
     let ready = when_ready(&nektar).await;
     assert_eq!(runpod.pods().len(), 1);
@@ -10928,13 +10837,7 @@ async fn a_pod_is_leased_a_while_at_a_time_and_ends_at_its_cap() {
     a_few_looks().await;
     assert_eq!(runpod.pods()[0].stop_at, first, "not for a few minutes");
     nektar.server.pass_time(55 * MINUTE);
-    let moved = loop {
-        let stop_at = runpod.pods()[0].stop_at.clone();
-        if stop_at != first {
-            break stop_at;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let moved = lease_moved(&runpod, &first).await;
     // to the end of the cap, which is sooner than three hours on
     assert!(moved > first);
     nektar.server.pass_time(90 * MINUTE);
@@ -11075,17 +10978,13 @@ async fn training_when(
     what: &str,
     done: impl Fn(&Value) -> bool,
 ) -> Value {
-    let mut last = Value::Null;
-    for _ in 0..500 {
+    eventually(format!("{name} is {what}"), async || {
         let all = call(nektar, "GET", "/trainings", None, &PAGE).await.json();
         let all = all.as_array().unwrap();
-        last = all.iter().find(|t| t["name"] == name).unwrap().clone();
-        if done(&last) {
-            return last;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{name} not {what}: {last}");
+        let training = all.iter().find(|t| t["name"] == name).unwrap().clone();
+        found_if(done(&training), training)
+    })
+    .await
 }
 
 async fn training_is(nektar: &Nektar, name: &str, state: &str) -> Value {
@@ -11528,14 +11427,13 @@ async fn a_pod_runpod_stopped_is_started_again_for_what_is_on_it() {
     runpod.toolkit(FakeToolkit::Up);
     let done = training_is(&nektar, "mira", "done").await;
     assert_eq!(runpod.pods()[0].starts, 1);
-    let steps = async || lora_steps(&files_of(&nektar, &done).await);
-    for _ in 0..200 {
-        if steps().await.len() == 4 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(steps().await, [250, 500, 750, 1000]);
+    let steps = eventually("four LoRAs are fetched", async || {
+        let steps = lora_steps(&files_of(&nektar, &done).await);
+        let all = steps.len() == 4;
+        all.then_some(steps.clone()).ok_or(format!("{steps:?}"))
+    })
+    .await;
+    assert_eq!(steps, [250, 500, 750, 1000]);
     // AI Toolkit may be unsteady at first: the pod isn't ended on its first word
     a_few_looks().await;
     assert_eq!(runpod.pods().len(), 1);
@@ -11564,9 +11462,10 @@ async fn files_that_can_t_be_had_are_the_user_s_to_give_up() {
     // it stops, and once more when it was started again
     runpod.toolkit(FakeToolkit::Down);
     runpod.set_status("EXITED");
-    while runpod.pods()[0].starts == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    eventually("the pod is started again", async || {
+        runpod.pods()[0].starts > 0
+    })
+    .await;
     nektar.server.pass_time(5 * MINUTE);
     runpod.set_status("EXITED");
     let stuck = rental_when(&nektar, "stuck", |r| r["stuck"] == true).await;
@@ -11588,9 +11487,10 @@ async fn files_that_can_t_be_had_are_the_user_s_to_give_up() {
     let again = call(&nektar, "POST", &format!("{path}/fetch"), again, &CHANGE).await;
     assert_eq!(again.status, 200, "{}", again.text());
     assert_eq!(again.json()["cap_usd"], 25);
-    while runpod.pods()[0].starts == 1 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    eventually("the pod is started once more", async || {
+        runpod.pods()[0].starts > 1
+    })
+    .await;
     let without = Some(json!({"without_files": true}));
     let ended = call(&nektar, "POST", &format!("{path}/end"), without, &CHANGE).await;
     assert_eq!(ended.status, 200, "{}", ended.text());
@@ -11817,17 +11717,13 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
     assert_eq!(approve_ask(&nektar, &third, json!({})).await.status, 200);
     training_is(&nektar, "orla", "queued").await;
     for chat in ["one", "two", "three"] {
-        let mut last = Value::Null;
-        for _ in 0..200 {
-            last = all_messages(&nektar, chat).await.pop().unwrap();
-            if last["what"] == "cap" || last["parent"] == Value::Null {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let messages = all_messages(&nektar, chat).await;
-        let asks = messages.iter().filter(|m| m["what"] == "cap").count();
-        assert_eq!(asks, 1, "{chat}: {last}");
+        let asks = async || {
+            let messages = all_messages(&nektar, chat).await;
+            messages.iter().filter(|m| m["what"] == "cap").count()
+        };
+        let what = format!("{chat} is asked about the cap");
+        eventually(what, async || asks().await > 0).await;
+        assert_eq!(asks().await, 1, "{chat}");
     }
 
     let rental = when_ready(&nektar).await;
@@ -12038,14 +11934,40 @@ async fn saved_message(nektar: &Nektar, conversation: &str, id: &str) -> Value {
 
 /// The reply once it is no longer being written.
 async fn finished_reply(nektar: &Nektar, conversation: &str, id: &str) -> Value {
-    for _ in 0..200 {
+    let ended = |reply: &Value| reply["finish"] != "running" && !reply.is_null();
+    once_saved(nektar, conversation, id, ended).await
+}
+
+/// Reply `id` of the conversation, as saved, once it is as `is` has it.
+async fn once_saved(
+    nektar: &Nektar,
+    conversation: &str,
+    id: &str,
+    is: impl Fn(&Value) -> bool,
+) -> Value {
+    let what = format!("{id} in {conversation} is saved as it is to be");
+    eventually(what, async || {
         let reply = saved_message(nektar, conversation, id).await;
-        if reply["finish"] != "running" && !reply.is_null() {
-            return reply;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("the reply {id} was still being written");
+        found_if(is(&reply), reply)
+    })
+    .await
+}
+
+/// The id of the message the conversation's shown branch ends with, once it has one: what is
+/// queued in a new conversation is sent as soon as nothing runs, and then its reply is there.
+async fn once_begun(nektar: &Nektar, conversation: &str) -> String {
+    let path = format!("/store/conversations/{conversation}");
+    eventually(format!("{conversation} has a reply"), async || {
+        let chat = call(nektar, "GET", &path, None, &PAGE).await.json();
+        chat["leaf"].as_str().map(str::to_owned).ok_or(chat)
+    })
+    .await
+}
+
+/// Waits until FLM has been asked for a reply.
+async fn flm_asked(nektar: &Nektar) {
+    let asked = async || !nektar.flm.requests().is_empty();
+    eventually("FLM is asked for a reply", asked).await;
 }
 
 #[tokio::test]
@@ -12197,14 +12119,8 @@ async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
         .unwrap()
         .to_owned();
     // nobody follows it, and it is saved as it grows
-    let mut grown = Value::Null;
-    for _ in 0..100 {
-        grown = saved_message(&nektar, "chat", "r1").await;
-        if grown["content"].as_str().is_some_and(|c| !c.is_empty()) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let has_text = |r: &Value| r["content"].as_str().is_some_and(|c| !c.is_empty());
+    let grown = once_saved(&nektar, "chat", "r1", has_text).await;
     assert_eq!(grown["finish"], "running");
     assert!(grown["content"].as_str().unwrap().starts_with('x'));
 
@@ -12213,7 +12129,7 @@ async fn a_turn_goes_on_with_no_page_watching_and_stops_when_asked() {
     let reply = finished_reply(&nektar, "chat", "r1").await;
     assert_eq!(reply["finish"], "aborted");
     assert!(reply["content"].as_str().unwrap().len() < 200);
-    assert!(nektar.flm.stream_ended(Duration::from_secs(5)).await);
+    assert!(nektar.flm.stream_ended(PATIENCE).await);
 }
 
 // ------------------------------------------------------------------ queued messages
@@ -12260,15 +12176,12 @@ async fn start_turn(nektar: &Nektar, conversation: &str, q: &str, r: &str) -> St
 
 /// Waits until no turn runs, nor ends.
 async fn all_quiet(nektar: &Nektar) {
-    for _ in 0..200 {
+    eventually("no turn runs", async || {
         let running = call(nektar, "GET", "/turns", None, &PAGE).await.json();
-        if running == json!([]) {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("a turn was still running");
+        found_if(running == json!([]), running)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
 #[tokio::test]
@@ -12386,19 +12299,14 @@ async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone(
     // Send: that one alone, after the stopped reply; the other stays held, after it
     let sent = call(&nektar, "POST", "/queue/n2/send", None, &PAGE).await;
     assert_eq!(sent.status, 204);
-    let mut reply_of_n2 = Value::Null;
-    for _ in 0..100 {
-        reply_of_n2 = call(&nektar, "GET", "/turns?conversation=chat", None, &PAGE)
-            .await
-            .json()[0]["reply"]
-            .clone();
-        if !reply_of_n2.is_null() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let r_n2 = reply_of_n2.as_str().expect("n2 is sent").to_owned();
-    assert_eq!(saved_message(&nektar, "chat", "n2").await["parent"], "r1");
+    let r_n2 = eventually("n2 is sent", async || {
+        let turns = call(&nektar, "GET", "/turns?conversation=chat", None, &PAGE).await;
+        turns.json()[0]["reply"].as_str().map(str::to_owned)
+    })
+    .await;
+    // (its turn is there a moment before it is saved)
+    let sent_n2 = once_saved(&nektar, "chat", "n2", |n2| !n2.is_null()).await;
+    assert_eq!(sent_n2["parent"], "r1");
     finished_reply(&nektar, "chat", &r_n2).await;
     all_quiet(&nektar).await;
     let left = queue_of(&nektar, "chat").await;
@@ -12411,14 +12319,7 @@ async fn a_stopped_reply_holds_its_queue_until_resumed_and_send_sends_one_alone(
     let branch = json!({"conversation": "chat", "after": r_n2});
     let resumed = call(&nektar, "POST", "/queue/resume", Some(branch), &PAGE).await;
     assert_eq!(resumed.status, 204);
-    let mut sent_n1 = Value::Null;
-    for _ in 0..200 {
-        sent_n1 = saved_message(&nektar, "chat", "n1").await;
-        if !sent_n1.is_null() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let sent_n1 = once_saved(&nektar, "chat", "n1", |n1| !n1.is_null()).await;
     assert_eq!(sent_n1["parent"], r_n2.as_str());
     assert_eq!(queue_of(&nektar, "chat").await, json!([]));
     all_quiet(&nektar).await;
@@ -12505,13 +12406,10 @@ impl SlowPages {
 
     /// Waits until `n` pages have been asked for.
     async fn asked_for(&self, n: usize) {
-        for _ in 0..400 {
-            if self.asked() >= n {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("{} pages were asked for, not {n}", self.asked());
+        eventually(format!("{n} pages are asked for"), async || {
+            found_if(self.asked() >= n, self.asked())
+        })
+        .await;
     }
 }
 
@@ -12805,12 +12703,7 @@ async fn a_message_written_as_the_model_calls_its_tools_leaves_them_all_out() {
     let start = turn_request("chat", question("q1", None, "slow please"), "r1", settings);
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    for _ in 0..200 {
-        if !nektar.flm.requests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    flm_asked(&nektar).await;
     // the calls being written keep their pace, and what follows them is quick
     nektar.flm.set_delay(Duration::ZERO);
     steer_with(&nektar, "n1", "r1", json!({})).await;
@@ -13060,17 +12953,6 @@ async fn start_slow(nektar: &Nektar, pace: u64) -> String {
     started.json()["turn"].as_str().unwrap().to_owned()
 }
 
-/// Waits until reply `id` of the chat, as saved, is as `is` has it.
-async fn once_saved(nektar: &Nektar, conversation: &str, id: &str, is: impl Fn(&Value) -> bool) {
-    for _ in 0..400 {
-        if is(&saved_message(nektar, conversation, id).await) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the reply never came that far");
-}
-
 #[tokio::test]
 async fn a_message_sent_now_cuts_the_text_short_and_the_model_goes_on_from_there() {
     let (nektar, _pages) = steerable().await;
@@ -13123,12 +13005,7 @@ async fn a_message_sent_before_the_reply_has_begun_is_read_with_the_question() {
     let (nektar, _pages) = steerable().await;
     // a second to the first piece
     let turn = start_slow(&nektar, 1000).await;
-    for _ in 0..200 {
-        if !nektar.flm.requests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    flm_asked(&nektar).await;
     steer_with(&nektar, "n1", "r1", json!({})).await;
     nektar.flm.set_delay(Duration::ZERO);
     send_it_now(&nektar, "n1").await;
@@ -13157,13 +13034,7 @@ async fn a_message_sent_now_stops_the_code_going_on_and_the_next_run_starts_afre
     let start = turn_request("chat", question("q1", None, "Run it."), "r1", settings);
     let answer = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = answer.json()["turn"].as_str().unwrap().to_owned();
-    for _ in 0..400 {
-        if started.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(started.exists());
+    eventually("the code runs", async || started.exists()).await;
     let settings = json!({"settings": {"model": STEERED_WITH, "web": false}});
     steer_with(&nektar, "n1", "r1", settings).await;
     let asked = std::time::Instant::now();
@@ -13215,12 +13086,7 @@ async fn a_message_sent_now_waits_for_the_context_s_summary() {
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     assert_eq!(started.status, 200, "{}", started.text());
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    for _ in 0..200 {
-        if !nektar.flm.requests().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    flm_asked(&nektar).await;
     let steer = json!({"conversation": chat, "message": {
         "id": "n1", "after": first, "content": "Steer n1", "skill": null, "steer": true,
         "settings": {"model": model, "web": true},
@@ -13641,17 +13507,8 @@ async fn a_message_queued_while_nothing_runs_is_sent_at_once_and_a_queue_is_chec
 
     let queued = enqueue(&nektar, "c", "n1", None).await;
     assert_eq!(queued.status, 200);
-    let mut reply = Value::Null;
-    for _ in 0..100 {
-        let detail = call(&nektar, "GET", "/store/conversations/c", None, &PAGE)
-            .await
-            .json();
-        if let Some(leaf) = detail["leaf"].as_str() {
-            reply = finished_reply(&nektar, "c", leaf).await;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let leaf = once_begun(&nektar, "c").await;
+    let reply = finished_reply(&nektar, "c", &leaf).await;
     assert_eq!(reply["parent"], "n1");
     assert_eq!(reply["finish"], "stop");
     assert_eq!(queue_of(&nektar, "c").await, json!([]));
@@ -14003,9 +13860,7 @@ async fn a_reply_waiting_to_try_again_stops_at_once() {
     );
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
-    while nektar.flm.requests().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    flm_asked(&nektar).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let asked = std::time::Instant::now();
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
@@ -14023,9 +13878,7 @@ async fn a_message_sent_now_is_read_at_once_by_a_reply_waiting_to_try_again() {
     let (nektar, _pages) = steerable().await;
     nektar.flm.go_wrong(&[Fault::Status(429, Some(50))]);
     let turn = start_slow(&nektar, 0).await;
-    while nektar.flm.requests().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    flm_asked(&nektar).await;
     steer_with(&nektar, "n1", "r1", json!({"steer": false})).await;
     let asked = std::time::Instant::now();
     send_it_now(&nektar, "n1").await;
@@ -14728,15 +14581,12 @@ async fn while_a_reply_is_written_the_meter_shows_all_that_its_turn_has_in_the_c
         let told = call(&nektar, "GET", &path, None, &PAGE).await.json();
         told["used"].as_u64().unwrap()
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     // four results of 3,000 tokens each
-    while used("qwen3:0.6b").await < 12_000 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the meter never showed the work"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    eventually("the meter shows the work", async || {
+        let used = used("qwen3:0.6b").await;
+        found_if(used >= 12_000, used)
+    })
+    .await;
     // of another model's context the turn says nothing
     assert!(used("nobody").await < 6_000);
     // and once it has ended, what a later turn would be sent
@@ -15105,13 +14955,7 @@ async fn a_reply_stopped_in_its_work_goes_on_with_it_and_its_tools() {
     start["conversation"]["title"] = json!("Run it");
     let answer = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = answer.json()["turn"].as_str().unwrap().to_owned();
-    for _ in 0..400 {
-        if started.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(started.exists());
+    eventually("the code runs", async || started.exists()).await;
     call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     followed(&nektar, &turn).await;
     assert_eq!(
@@ -17281,24 +17125,15 @@ async fn stopping_the_reply_takes_the_picture_off_comfyui_s_queue() {
     let started = call(&nektar, "POST", "/turns", Some(start), &PAGE).await;
     let turn = started.json()["turn"].as_str().unwrap().to_owned();
     // queued, behind nothing
-    let mut queued = Value::Null;
-    for _ in 0..100 {
-        queued = saved_message(&nektar, "chat", "r1").await;
-        if queued["steps"][0]["state"] == "queued" && queued["steps"][0]["ahead"] == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(queued["steps"][0]["state"], "queued", "{queued}");
+    once_saved(&nektar, "chat", "r1", |r| {
+        r["steps"][0]["state"] == "queued" && r["steps"][0]["ahead"] == 0
+    })
+    .await;
 
     // running, as ComfyUI's websocket tells: the node by its title, and its steps
     comfy.state.lock().unwrap().progress = true;
-    for _ in 0..100 {
-        if saved_message(&nektar, "chat", "r1").await["steps"][0]["node"] == "Positive" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let positive = |r: &Value| r["steps"][0]["node"] == "Positive";
+    once_saved(&nektar, "chat", "r1", positive).await;
 
     let stopped = call(&nektar, "POST", &format!("/turns/{turn}/stop"), None, &PAGE).await;
     assert_eq!(stopped.status, 204);
@@ -17361,21 +17196,20 @@ async fn all_messages(nektar: &Nektar, conversation: &str) -> Vec<Value> {
 
 /// Waits until the conversation has `count` messages, the last finished; answers them.
 async fn messages_when(nektar: &Nektar, conversation: &str, count: usize) -> Vec<Value> {
-    for _ in 0..200 {
+    let what = format!("{conversation} has {count} messages, all written");
+    eventually(what, async || {
         let messages = all_messages(nektar, conversation).await;
         let done = messages.len() == count
             && messages
                 .iter()
                 .all(|m| m["role"] == "user" || m["finish"] != "running");
         if done {
-            return messages;
+            Ok(messages)
+        } else {
+            Err(format!("{:#}", json!(messages)))
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!(
-        "the conversation didn't come to {count} messages: {:#}",
-        json!(all_messages(nektar, conversation).await)
-    );
+    })
+    .await
 }
 
 /// The jobs not over yet, in a conversation.
@@ -17692,13 +17526,11 @@ async fn the_look_waits_for_the_reply_being_written_and_can_be_skipped() {
     .await;
     let other = other.json()["turn"].as_str().unwrap().to_owned();
     comfy.state.lock().unwrap().hold = false;
-    for _ in 0..200 {
-        if jobs_in(&nektar, "chat").await[0]["landed"] == true {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let waiting = &jobs_in(&nektar, "chat").await[0];
+    let waiting = eventually("the picture lands", async || {
+        let job = jobs_in(&nektar, "chat").await.remove(0);
+        found_if(job["landed"] == true, job)
+    })
+    .await;
     assert_eq!(
         (&waiting["landed"], &waiting["look"]),
         (&json!(true), &json!(true))
@@ -19221,13 +19053,8 @@ async fn a_picture_made_after_its_chat_was_binned_brings_no_note_and_no_look() {
     let asked = nektar.flm.requests().len();
 
     comfy.state.lock().unwrap().hold = false;
-    for _ in 0..200 {
-        if jobs_in(&nektar, "chat").await.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(jobs_in(&nektar, "chat").await.is_empty());
+    let over = async || jobs_in(&nektar, "chat").await.is_empty();
+    eventually("the picture is made", over).await;
     // the model wasn't asked to look
     assert_eq!(nektar.flm.requests().len(), asked);
 
@@ -19993,19 +19820,18 @@ async fn kokoro_runs_once_its_voices_answer_without_being_asked_to_speak() {
     })
     .await;
     let mut seen = Vec::new();
-    for _ in 0..100 {
-        let status = call(&nektar, "GET", "/kokoro/serve", None, &PAGE)
-            .await
-            .json();
-        let state = status["state"].as_str().unwrap_or_default().to_owned();
+    eventually("Kokoro runs", async || {
+        let status = call(&nektar, "GET", "/kokoro/serve", None, &PAGE).await;
+        let state = status.json()["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         if seen.last() != Some(&state) {
             seen.push(state.clone());
         }
-        if state == "running" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+        found_if(state == "running", state)
+    })
+    .await;
     // its port answers at once, its voices a second later
     assert_eq!(seen.last().map(String::as_str), Some("running"), "{seen:?}");
     assert!(seen.contains(&"starting".to_owned()), "{seen:?}");
@@ -20293,10 +20119,8 @@ async fn chat_until(nektar: &Nektar, body: Value, until: &str) -> (String, TcpSt
     let mut text = String::new();
     while !text.contains(until) {
         let mut buffer = [0u8; 4096];
-        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buffer))
-            .await
-            .expect("the reply came on")
-            .unwrap();
+        let more = stream.read(&mut buffer);
+        let n = in_time("the reply comes on", more).await.unwrap();
         assert!(n > 0, "the reply ended before {until:?}");
         read.extend_from_slice(&buffer[..n]);
         // the words, without the events' JSON around them
@@ -20327,7 +20151,7 @@ async fn a_stopped_reply_ends_its_speech() {
         .to_owned();
     // the reader stops the reply
     drop(stream);
-    assert!(nektar.flm.stream_ended(Duration::from_secs(5)).await);
+    assert!(nektar.flm.stream_ended(PATIENCE).await);
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // what was made stays playable, and nothing more is made

@@ -44,14 +44,9 @@ async fn folders_left_by_a_server_that_stopped_while_deleting_a_chat_go_at_the_n
     fs::write(home.join(".gitconfig"), "").unwrap();
 
     let nektar = nektar.restart().await;
-    for _ in 0..500 {
-        if gone.iter().all(|folder| !folder.exists()) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     for folder in &gone {
-        assert!(!folder.exists(), "{}", folder.display());
+        let what = format!("{} is gone", folder.display());
+        eventually(what, async || !folder.exists()).await;
     }
     // a chat that is there keeps its own, in the bin or out of it
     for folder in kept.iter().chain(&binned) {

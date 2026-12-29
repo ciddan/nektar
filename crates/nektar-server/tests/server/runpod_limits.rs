@@ -78,13 +78,7 @@ async fn a_change_moves_the_time_runpod_stops_the_pod_there_is() {
     when_ready(&nektar).await;
     let first = runpod.pods()[0].stop_at.clone();
     limit(&nektar, json!({"off_unknown_minutes": 180})).await;
-    let moved = loop {
-        let stop_at = runpod.pods()[0].stop_at.clone();
-        if stop_at != first {
-            break stop_at;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let moved = lease_moved(&runpod, &first).await;
     let minutes = |at: &str| {
         let part = |from: usize| at[from..from + 2].parse::<i64>().unwrap();
         part(11) * 60 + part(14)

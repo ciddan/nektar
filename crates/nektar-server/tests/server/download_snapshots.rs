@@ -120,7 +120,7 @@ async fn stopped(seen: &mut Seen, hf: &FakeHf) {
         let title = format!("{other}: started while {path} goes");
         seen.ask(&nektar, &title, ("POST", other), others).await;
         // the file Hugging Face's is at is named once that has begun
-        until("a file is named", async || {
+        eventually("a file is named", async || {
             let now = call(&nektar, "GET", path, None, &PAGE).await.json();
             path == FLM || now["file"].is_string()
         })
@@ -150,17 +150,6 @@ async fn stopped(seen: &mut Seen, hf: &FakeHf) {
     }
 }
 
-/// Asks `done` again until it says so.
-async fn until(what: &str, done: impl AsyncFn() -> bool) {
-    for _ in 0..500 {
-        if done().await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("never: {what}");
-}
-
 /// What a removal of one of FLM's models keeps from starting, and what keeps it from starting.
 async fn removing(seen: &mut Seen, hf: &FakeHf) {
     let nektar = nektar_with(Options {
@@ -181,7 +170,7 @@ async fn removing(seen: &mut Seen, hf: &FakeHf) {
     nektar.edit_catalog(|models| models["qwen3"]["0.6b"]["fake_remove_seconds"] = json!(2));
     let removal = nektar.remove(remove().unwrap());
     let meanwhile = async {
-        until("the removal has begun", async || {
+        eventually("the removal has begun", async || {
             let pull = call(&nektar, "POST", FLM, Some(json!({"model": "no:1b"})), &PAGE).await;
             pull.text().contains("removal")
         })

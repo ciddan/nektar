@@ -169,12 +169,8 @@ async fn told_to_answer_then_steered() -> Vec<Value> {
     }
     let turn = start_slow(&nektar, 100).await;
     let is_last = |r: &Value| r["tool_choice"] == "none";
-    for _ in 0..600 {
-        if nektar.flm.requests().iter().any(is_last) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let told = async || nektar.flm.requests().iter().any(is_last);
+    eventually("the last round is asked for", told).await;
     nektar.flm.set_delay(Duration::ZERO);
     nektar.flm.call_tool("open", json!({"url": "nowhere"}));
     for _ in 0..3 {
