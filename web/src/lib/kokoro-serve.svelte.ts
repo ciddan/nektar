@@ -2,7 +2,7 @@
 // to the thread count starts it again; turning it off stops it.
 import * as api from './api'
 import { serveStateText } from './runners'
-import { errorMessage } from './util'
+import { serveStore } from './serve-store'
 
 export const kokoroServe = $state({
   /** null until the server answers, or when it doesn't */
@@ -39,18 +39,23 @@ export const speechSetUp = (): boolean => {
 /** The voice when neither a request nor the settings name one, as the server has it. */
 export const DEFAULT_VOICE = 'af_nicole'
 
-let checking: ReturnType<typeof setTimeout> | null = null
+const server = serveStore<api.KokoroServeStatus>(kokoroServe, {
+  read: api.kokoroServeStatus,
+  send: api.saveKokoroServeSettings,
+  busy: (on) => (kokoroServe.busy = on),
+  savesApply: true,
+  loaded() {
+    if (kokoroAnswers() && !kokoroServe.voices.length) void loadVoices()
+  },
+})
 
-export async function loadKokoroServe() {
-  try {
-    kokoroServe.status = await api.kokoroServeStatus()
-  } catch {
-    kokoroServe.status = null
-    return
-  }
-  followStart()
-  if (kokoroAnswers() && !kokoroServe.voices.length) void loadVoices()
-}
+export const loadKokoroServe = server.load
+
+/** Saves a change to the settings. */
+export const saveKokoroServe = server.save
+
+/** Starts Kokoro again with the saved settings and the config file's command, or starts it. */
+export const restartKokoroServe = () => server.apply(api.restartKokoroServe)
 
 async function loadVoices() {
   try {
@@ -58,41 +63,6 @@ async function loadVoices() {
   } catch {
     kokoroServe.voices = []
   }
-}
-
-/** While Kokoro starts, checks on it every second, until it answers or fails. */
-function followStart() {
-  if (checking || kokoroServe.status?.state !== 'starting') return
-  checking = setTimeout(async () => {
-    checking = null
-    await loadKokoroServe()
-  }, 1000)
-}
-
-async function apply(change: () => Promise<api.KokoroServeStatus>) {
-  kokoroServe.busy = true
-  try {
-    kokoroServe.status = await change()
-    kokoroServe.error = ''
-  } catch (e) {
-    kokoroServe.error = errorMessage(e)
-    await loadKokoroServe()
-  } finally {
-    kokoroServe.busy = false
-  }
-  followStart()
-}
-
-/** Saves a change to the settings. */
-export async function saveKokoroServe(change: Partial<api.KokoroServeSettings>) {
-  const status = kokoroServe.status
-  if (!status) return
-  await apply(() => api.saveKokoroServeSettings({ ...status.settings, ...change }))
-}
-
-/** Starts Kokoro again with the saved settings and the config file's command, or starts it. */
-export async function restartKokoroServe() {
-  await apply(api.restartKokoroServe)
 }
 
 /** The sample a voice is tried with. */
