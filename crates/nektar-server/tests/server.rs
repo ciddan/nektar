@@ -201,6 +201,7 @@ struct Options {
 }
 
 async fn nektar_with(options: Options) -> Nektar {
+    nektar_server::PORTS.get_or_init(|| fake_flm::held_port);
     let flm = FakeFlm::start(0).await.unwrap();
     flm.set_delay(Duration::from_millis(50));
     let dir = tempfile::tempdir().unwrap();
@@ -648,11 +649,8 @@ async fn an_nvidia_card_is_the_gpu_even_beside_one_that_draws_the_screen() {
 
 #[tokio::test]
 async fn health_is_502_when_flm_is_down() {
-    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", nobody.local_addr().unwrap());
-    drop(nobody);
     let nektar = nektar_with(Options {
-        flm_url: Some(address),
+        flm_url: Some(nowhere()),
         ..Options::default()
     })
     .await;
@@ -3628,8 +3626,7 @@ async fn model_removal_reports_a_folder_left_behind() {
 
 /// An address on this machine where nothing answers.
 fn nowhere() -> String {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", probe.local_addr().unwrap())
+    format!("http://127.0.0.1:{}", fake_flm::held_port().unwrap())
 }
 
 /// A nektar that starts flm serve (the stand-in) at `flm_url`, with `config` in its config file.
@@ -10302,12 +10299,9 @@ async fn a_remote_api_refusing_the_key_leaves_the_other_models_listed() {
 
 #[tokio::test]
 async fn health_answers_with_only_the_remote_api() {
-    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", nobody.local_addr().unwrap());
-    drop(nobody);
     let api = FakeOpenAi::start(0).await.unwrap();
     let nektar = nektar_with(Options {
-        flm_url: Some(address),
+        flm_url: Some(nowhere()),
         remote_url: Some(api.url()),
         remote_key: Some(OPENAI_KEY.to_owned()),
         ..Options::default()

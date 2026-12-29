@@ -13,7 +13,7 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -403,8 +403,17 @@ pub async fn answers(addresses: &[SocketAddr]) -> bool {
     false
 }
 
+/// Who gives out the ports instead, in tests: many servers start at once there, and one that
+/// found a port free may find it taken by the time it listens. Nothing sets it but a test.
+pub static PORTS: OnceLock<fn() -> std::io::Result<u16>> = OnceLock::new();
+
 /// A loopback port nothing listens on now.
 pub fn free_port() -> std::io::Result<u16> {
+    #[cfg(test)]
+    PORTS.get_or_init(|| fake_flm::held_port);
+    if let Some(given) = PORTS.get() {
+        return given();
+    }
     let probe = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(probe.local_addr()?.port())
 }

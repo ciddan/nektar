@@ -99,6 +99,8 @@ use tokio::task::JoinHandle;
 
 pub use catalog::{BUILTIN_MODEL_LIST, FlmPaths, default_model_lists, default_models_dirs};
 pub use fetch::Registries;
+#[doc(hidden)]
+pub use supervisor::PORTS;
 pub use web::MapServices;
 
 #[derive(Clone)]

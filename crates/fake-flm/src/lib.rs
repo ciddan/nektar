@@ -25,6 +25,7 @@ mod hold;
 mod kokoro;
 mod llama;
 mod openai;
+mod ports;
 mod runpod;
 
 pub use broken::{Broken, BrokenService};
@@ -35,6 +36,7 @@ pub use llama::{
     CALL_TOKEN, FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings,
 };
 pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
+pub use ports::held_port;
 pub use runpod::{Create, FakeJob, FakePod, FakeRunPod, FakeToolkit, RUNPOD_KEY, RUNPOD_TEMPLATE};
 
 use hold::Held;
