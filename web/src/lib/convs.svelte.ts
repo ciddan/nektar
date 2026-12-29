@@ -383,9 +383,8 @@ export function binConversations(ids: string[], remove: () => Promise<void>) {
   })
 }
 
-/** Titles a new conversation after what started it. */
-export function keepCur(firstText: string) {
-  const conv = store.cur
+/** Titles a new conversation after what started it: the open one, unless another is given. */
+export function keepCur(firstText: string, conv = store.cur) {
   if (!conv || conv.messages.length) return
   conv.title = firstText.length > 42 ? firstText.slice(0, 40) + '...' : firstText || 'New chat'
 }

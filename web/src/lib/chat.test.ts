@@ -8,7 +8,7 @@ let server = eventServer()
 const { joinTurn, noteArrived, submit } = await import('./chat.svelte')
 const { fromStored } = await import('./conv-tree')
 const { store } = await import('./convs.svelte')
-const { queue } = await import('./queue.svelte')
+const { loadQueue, queue } = await import('./queue.svelte')
 const { settings } = await import('./settings.svelte')
 const { chat, turnSettings } = await import('./turn-state.svelte')
 
@@ -166,6 +166,43 @@ test('a queued message’s reply is followed though the user sent another as it 
   await writes(begun('a6', 'q5'), 'two')
   expect(contents()).toEqual(['first', 'one', 'second', 'two'])
   await until(() => expect(queue.items.map((q) => q.content)).toEqual(['third']))
+})
+
+test('a question refused after another chat was opened is queued in its own', async () => {
+  open([message('q1', null), written('a2', 'q1')])
+  const asked = store.cur
+  let refuse: (() => void) | undefined
+  server.answers['POST /turns'] = () =>
+    new Promise((resolve) => (refuse = () => resolve(refusal(409, 'Nektar is answering.'))))
+  const sent: unknown[] = []
+  let keep = () => {}
+  server.answers['POST /queue'] = (ask) => {
+    sent.push(ask)
+    const kept = { ...(ask as { message: object }).message, conversation: 'c' }
+    return new Promise((resolve) => (keep = () => resolve(kept)))
+  }
+  void submit('mine')
+  await until(() => expect(refuse).toBeDefined())
+  const other = [message('q8', null), written('a9', 'q8')]
+  store.cur = fromStored({ ...conversation(other), id: 'other', title: 'Other' })
+  await loadQueue()
+  refuse?.()
+  await until(() => expect(sent).toHaveLength(1))
+  expect(sent[0]).toMatchObject({
+    conversation: { id: 'c', title: 'Chat' },
+    message: { after: 'a2', content: 'mine' },
+  })
+  // and the open chat shows nothing of it
+  await until(() => expect(chat.busy).toBe(false))
+  expect(queue).toMatchObject({ conv: 'other', items: [] })
+  expect(contents()).toEqual(['q8', 'a9'])
+  expect(asked?.messages.map((m) => m.id)).toEqual(['q1', 'a2'])
+  // until its own is open again
+  store.cur = asked
+  await loadQueue()
+  server.answers['GET /queue'] = () => [queued('q3', 'a2')]
+  keep()
+  await until(() => expect(queue).toMatchObject({ conv: 'c', items: [{ id: 'q3' }] }))
 })
 
 test('a question that can’t be queued doesn’t end the turn followed by then', async () => {

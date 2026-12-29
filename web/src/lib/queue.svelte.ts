@@ -4,10 +4,17 @@
 // message's reply when the turn before it says it has begun (chat.svelte.ts). A message that steers
 // doesn't wait for the reply being written to end: its turn takes it up between its tool calls. An
 // edited question can wait too: it is sent as a new version beside the question it edits.
-import { afterSaves, answeringHere, chat, turnSettings, turnStarted } from './turn-state.svelte'
+import {
+  afterSaves,
+  answeringHere,
+  answeringIn,
+  chat,
+  turnSettings,
+  turnStarted,
+} from './turn-state.svelte'
 import { keepCur, newConv, refreshConversations, store } from './convs.svelte'
 import { summaryOf } from './conv-tree'
-import type { Msg } from './conv-types'
+import type { Conv, Msg } from './conv-types'
 import { attachmentId, composer } from './drafts.svelte'
 import { settings } from './settings.svelte'
 import {
@@ -134,7 +141,7 @@ export function dequeued(id: string) {
 }
 
 /**
- * Queues what the user wrote in the open chat, after the shown branch's last message: the reply
+ * Queues what the user wrote in the open chat, or in `conv`, after the shown branch's last message: the reply
  * being written, when Nektar answers here, which it then steers unless it is to `wait` for that
  * reply to end. With `edits`, it is a new version of that question. Answers why it couldn't, or
  * null.
@@ -143,36 +150,42 @@ export async function enqueue(
   text: string,
   extra: Pick<Msg, 'images' | 'docs' | 'files'>,
   skill: string | null,
-  { edits = null, wait = false }: { edits?: string | null; wait?: boolean } = {},
+  { edits = null, wait = false, conv }: { edits?: string | null; wait?: boolean; conv?: Conv } = {},
 ): Promise<string | null> {
   if (!settings.model) return 'Choose a model first.'
-  const cur = store.cur ?? newConv()
-  keepCur(extra.docs?.[0]?.name || text || 'Image')
+  const cur = conv ?? store.cur ?? newConv()
+  keepCur(extra.docs?.[0]?.name || text || 'Image', cur)
   const ask: QueueAsk = {
     id: crypto.randomUUID(),
     after: cur.messages.at(-1)?.id ?? null,
     edits,
-    steer: answeringHere() && !wait && !edits,
+    steer: answeringIn(cur) && !wait && !edits,
     content: text,
     ...extra,
     skill,
     settings: turnSettings(),
   }
-  if (queue.conv !== cur.id) {
-    queue.conv = cur.id
-    queue.items = []
+  // shown at once, as the server will have it, where its chat is the open one
+  const shown = store.cur?.id === cur.id
+  if (shown) {
+    if (queue.conv !== cur.id) {
+      queue.conv = cur.id
+      queue.items = []
+    }
+    const kept = { conversation: cur.id, created: Date.now(), held: false, ahead: false }
+    queue.items.push({ ...ask, ...kept })
   }
-  // shown at once, as the server will have it
-  queue.items.push({ ...ask, conversation: cur.id, created: Date.now(), held: false, ahead: false })
   posting.add(ask.id)
   try {
     // the reply being written must be saved before a message can follow it
-    if (answeringHere()) await turnStarted()
+    if (answeringIn(cur)) await turnStarted()
     await afterSaves()
     const saved = await postQueue(summaryOf(cur), ask)
     const at = queue.items.findIndex((q) => q.id === ask.id)
     // (gone: sent already, its reply followed)
     if (at >= 0) queue.items[at] = saved
+    // its chat may have been opened since
+    if (!shown) void loadQueue()
   } catch (e) {
     dequeued(ask.id)
     return "Couldn't queue the message: " + errorMessage(e)

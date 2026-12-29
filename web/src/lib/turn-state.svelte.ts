@@ -1,6 +1,7 @@
 // Whether the page is busy with a turn, and with what: a reply, or a summary, that it follows as the
 // server writes it, one at a time. chat.svelte.ts begins and follows them; the queue, the jobs and
 // the components read it here.
+import type { Conv } from './conv-types'
 import { store } from './convs.svelte'
 import { engine } from './engine.svelte'
 import { settings } from './settings.svelte'
@@ -87,8 +88,11 @@ export function finish(phase: Phase) {
 /** Stops the turn the page is busy with, if the server doesn't have it yet. */
 export const stopBeginning = () => abort?.abort()
 
+/** A reply, or a summary, is being written in `conv`. */
+export const answeringIn = (conv: Conv | null) => chat.busy && store.answering?.id === conv?.id
+
 /** A reply, or a summary, is being written in the open conversation. */
-export const answeringHere = () => chat.busy && store.answering?.id === store.cur?.id
+export const answeringHere = () => answeringIn(store.cur)
 
 /** Settles once the reply the page last asked for has started on the server, or couldn't: a
  * message queued after it needs it saved. */

@@ -380,7 +380,7 @@ async function queueInstead(cur: Conv, at: number, skill: string | null): Promis
   const [question, reply] = cur.messages.splice(at)
   finish('idle')
   const { content, images, docs, files } = $state.snapshot(question!) as Msg
-  const why = await enqueue(content, { images, docs, files }, skill)
+  const why = await enqueue(content, { images, docs, files }, skill, { conv: cur })
   if (!why) return true
   place(cur, question!)
   place(cur, reply!)
