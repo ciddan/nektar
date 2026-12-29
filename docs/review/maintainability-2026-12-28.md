@@ -885,6 +885,12 @@ re-read again
 would cost a chat that can still be restored its files. The three stores still hand-roll one
 lifecycle.
 
+**Fixed on `server-components`.** `ChatFolders` (`src/chat_folders.rs`) is one store's folders: the
+id's check, a chat's folder, the staging and its sweep, a fork's replacing and the removal. The
+three stores hold one each and say how theirs is copied and what is swept (the trait `ChatStore`);
+`App::chat_stores` lists them once, for the fork, the bin and the launch. Left as it is: a fork's
+scratch folder is still copied straight into place, as one that breaks off keeps what was copied.
+
 ### E9. Guards copied and drifted
 
 Duplication · medium · S · confirmed. The first point is also for the security review.

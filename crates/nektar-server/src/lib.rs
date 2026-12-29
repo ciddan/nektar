@@ -516,6 +516,12 @@ impl App {
         self.runners.runner_for(model).await
     }
 
+    /// The stores that keep a folder for each chat: what is done with all of a chat's, as it is
+    /// forked or deleted for good, goes through here.
+    fn chat_stores(&self) -> [&dyn chat_folders::ChatStore; 3] {
+        [&self.repos, &self.packages, &self.scratch]
+    }
+
     /// ComfyUI's address, as the settings have it: where skills' workflows run.
     fn comfy_address(&self) -> Option<String> {
         self.llama_serve.settings().comfyui
@@ -820,9 +826,11 @@ fn start_at_launch(app: &Arc<App>) {
     let starting = app.clone();
     tokio::spawn(async move { starting.sandbox.clean_up().await });
     let starting = app.clone();
-    tokio::task::spawn_blocking(move || starting.repos.clean_up());
-    let starting = app.clone();
-    tokio::task::spawn_blocking(move || starting.packages.clean_up());
+    tokio::task::spawn_blocking(move || {
+        for store in starting.chat_stores() {
+            store.clean_up();
+        }
+    });
     let starting = app.clone();
     tokio::spawn(async move {
         starting

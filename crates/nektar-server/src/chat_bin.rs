@@ -54,9 +54,9 @@ pub async fn forget(app: &Arc<App>, chats: Vec<String>) {
     let gone = app.clone();
     let _ = tokio::task::spawn_blocking(move || {
         for chat in &chats {
-            gone.repos.forget(chat);
-            gone.packages.forget(chat);
-            gone.scratch.forget(chat);
+            for store in gone.chat_stores() {
+                store.folders().forget(chat);
+            }
         }
     })
     .await;
@@ -89,9 +89,8 @@ pub async fn forget_left_behind(app: &Arc<App>) {
     // The folders are listed before the store is asked: a chat is saved before it has any, so
     // one that begins meanwhile isn't taken for one that is gone.
     let listed = tokio::task::spawn_blocking(move || {
-        let mut chats = stores.repos.conversations();
-        chats.extend(stores.packages.conversations());
-        chats.extend(stores.scratch.conversations());
+        let kept = stores.chat_stores();
+        let mut chats: Vec<String> = kept.iter().flat_map(|s| s.folders().chats()).collect();
         chats.sort_unstable();
         chats.dedup();
         chats

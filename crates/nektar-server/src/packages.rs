@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::chat_folders::{ChatFolders, ChatStore, Staging, give, sweep};
 use crate::fetch::{Fetcher, Installer, Registries, Room, blocked_note};
 use crate::fetch_proxy::Blocked;
 use crate::manifests::{Language, Origins, Rebuilt};
@@ -57,8 +58,7 @@ pub struct Mounts {
 
 /// Where the conversations' packages are, and how they are installed.
 pub struct Packages {
-    /// a folder for each conversation that has any
-    root: PathBuf,
+    folders: ChatFolders,
     fetcher: Fetcher,
     registries: Registries,
 }
@@ -98,7 +98,7 @@ impl From<String> for Failed {
 impl Packages {
     pub fn new(root: PathBuf, fetcher: Fetcher, registries: Registries) -> Self {
         Packages {
-            root,
+            folders: ChatFolders::new(root),
             fetcher,
             registries,
         }
@@ -109,18 +109,9 @@ impl Packages {
         Origins::of(&self.registries)
     }
 
-    /// A conversation's folder, or none for an id that can't be one.
-    fn folder(&self, conversation: &str) -> Option<PathBuf> {
-        let valid = !conversation.is_empty()
-            && conversation
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-        valid.then(|| self.root.join(conversation))
-    }
-
     /// The languages a conversation has a set of.
     pub fn languages(&self, conversation: &str) -> Vec<Language> {
-        let Some(folder) = self.folder(conversation) else {
+        let Some(folder) = self.folders.of(conversation) else {
             return Vec::new();
         };
         LANGUAGES
@@ -131,7 +122,7 @@ impl Packages {
 
     /// A conversation's sets, as a run is given them.
     pub fn mounts(&self, conversation: &str) -> Mounts {
-        let Some(folder) = self.folder(conversation) else {
+        let Some(folder) = self.folders.of(conversation) else {
             return Mounts::default();
         };
         let mut mounts = Mounts {
@@ -147,66 +138,6 @@ impl Packages {
             }
         }
         mounts
-    }
-
-    /// Gives conversation `to` the sets of `from`, as a fork of it: each file a hard link to
-    /// its original, so a copy costs little. What `to` had goes. A set that couldn't be given
-    /// whole is left out, and the fork's replies are told to install it again. Answers the
-    /// first error, once the others are given.
-    pub fn copy(&self, from: &str, to: &str) -> io::Result<()> {
-        let (Some(source), Some(target)) = (self.folder(from), self.folder(to)) else {
-            return Ok(());
-        };
-        let languages = self.languages(from);
-        if languages.is_empty() {
-            return Ok(());
-        }
-        match std::fs::remove_dir_all(&target) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let mut failed = None;
-        for language in languages {
-            let name = set_of(language).0;
-            // named as an install being made, so a server that stops halfway leaves it to be
-            // swept
-            let staging = Staging(target.join(format!("{INSTALLING}{name}")));
-            let from = source.join(name);
-            let copied = link_set(&from, &from, &staging.0)
-                .and_then(|()| std::fs::rename(&staging.0, target.join(name)));
-            if let Err(error) = copied {
-                failed.get_or_insert(error);
-            }
-        }
-        failed.map_or(Ok(()), Err)
-    }
-
-    /// Removes the installs left half made, as a server that stopped while it installed leaves
-    /// them: each conversation's.
-    pub fn clean_up(&self) {
-        let Ok(conversations) = std::fs::read_dir(&self.root) else {
-            return;
-        };
-        for conversation in conversations.flatten() {
-            sweep(&conversation.path());
-        }
-    }
-
-    /// The conversations that have a folder here.
-    pub fn conversations(&self) -> Vec<String> {
-        crate::chat_folders::chats_in(&self.root, |id| self.folder(id).is_some())
-    }
-
-    /// Removes a conversation's sets, as the conversation goes.
-    pub fn forget(&self, conversation: &str) {
-        let Some(folder) = self.folder(conversation) else {
-            return;
-        };
-        if let Err(error) = std::fs::remove_dir_all(&folder)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", folder.display());
-        }
     }
 
     /// Installs the project `rebuilt` for the conversation, within `room` (Settings): its
@@ -247,10 +178,11 @@ impl Packages {
         room: Room,
     ) -> Result<Installed, Failed> {
         let folder = self
-            .folder(conversation)
+            .folders
+            .of(conversation)
             .ok_or("The conversation can't keep packages.".to_owned())?;
         let name = set_of(rebuilt.language()).0;
-        let staging = Staging(folder.join(format!("{INSTALLING}{name}")));
+        let staging = Staging::new(&folder, INSTALLING, name);
         let (project, out) = (staging.0.join("project"), staging.0.join("out"));
         {
             let (folder, staging, files) =
@@ -258,7 +190,7 @@ impl Packages {
             let (project, out) = (project.clone(), out.clone());
             tokio::task::spawn_blocking(move || {
                 // an install left half made: by one stopped, or a server that stopped
-                sweep(&folder);
+                sweep(&folder, INSTALLING);
                 std::fs::create_dir_all(&staging)?;
                 write_project(&project, &files)?;
                 std::fs::create_dir_all(&out)
@@ -316,6 +248,39 @@ impl Packages {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| Failed::from(format!("Couldn't keep the packages: {e}")))
+    }
+}
+
+impl ChatStore for Packages {
+    fn what(&self) -> &'static str {
+        "packages"
+    }
+
+    fn folders(&self) -> &ChatFolders {
+        &self.folders
+    }
+
+    /// Gives conversation `to` the sets of `from`: each file a hard link to its original, so a
+    /// copy costs little. A set that couldn't be given whole is left out, and the fork's replies
+    /// are told to install it again. A conversation that has none gives none, and `to` keeps
+    /// what it had.
+    fn copy(&self, from: &str, to: &str) -> io::Result<()> {
+        let (Some(source), Some(target)) = (self.folders.of(from), self.folders.of(to)) else {
+            return Ok(());
+        };
+        let languages = self.languages(from);
+        if languages.is_empty() {
+            return Ok(());
+        }
+        let names = languages.into_iter().map(|language| set_of(language).0);
+        give(&target, INSTALLING, names, |name, to| {
+            let from = source.join(name);
+            link_set(&from, &from, to)
+        })
+    }
+
+    fn clean_up(&self) {
+        self.folders.sweep(INSTALLING);
     }
 }
 
@@ -563,36 +528,6 @@ fn stays_within(dir: &Path, link: &Path) -> bool {
     true
 }
 
-/// Removes the installs left half made in a conversation's folder.
-fn sweep(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(INSTALLING)
-            && let Err(error) = std::fs::remove_dir_all(entry.path())
-        {
-            tracing::warn!(target: crate::telemetry::LOCAL,
-                "could not remove {}: {error}",
-                entry.path().display()
-            );
-        }
-    }
-}
-
-/// An install's folder while it is made: removed when it ends, whole or not, or is stopped.
-struct Staging(PathBuf);
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", self.0.display());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -785,10 +720,20 @@ mod tests {
 
         packages.clean_up();
         assert!(!from.join(".installing-deno").exists());
-        packages.forget("a");
+        packages.folders().forget("a");
         assert!(!from.exists());
         assert!(packages.languages("../b").is_empty());
         assert_eq!(packages.mounts("../b"), Mounts::default());
+    }
+
+    #[test]
+    fn a_chat_with_no_set_whole_leaves_the_other_s_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let packages = packages(dir.path());
+        write(&dir.path().join("packages/chat/.installing-deno/half"), "x");
+        write(&dir.path().join("packages/other/python/x.py"), "x");
+        packages.copy("chat", "other").unwrap();
+        assert_eq!(packages.languages("other"), [Language::Python]);
     }
 
     /// Installs with the real fetch image, from the stand-in `registry`.

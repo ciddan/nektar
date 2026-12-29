@@ -347,23 +347,16 @@ async fn fork(State(app): State<Arc<App>>, Path(id): Path<String>, request: Requ
         .run(move |store| store.fork(&from, parse(&bytes)?))
         .await;
     if let Ok((copy, _)) = &forked {
-        let (repos, from, to) = (app.clone(), id.clone(), copy.id.clone());
-        let copied = tokio::task::spawn_blocking(move || repos.repos.copy(&from, &to)).await;
-        if let Ok(Err(error)) = copied {
-            // the fork's replies are told to clone them again
-            tracing::warn!("could not give the fork its repositories: {error}");
-        }
-        let (packages, from, to) = (app.clone(), id.clone(), copy.id.clone());
-        let copied = tokio::task::spawn_blocking(move || packages.packages.copy(&from, &to)).await;
-        if let Ok(Err(error)) = copied {
-            // and to install them again
-            tracing::warn!("could not give the fork its packages: {error}");
-        }
-        let (scratch, from, to) = (app.clone(), id.clone(), copy.id.clone());
-        let copied = tokio::task::spawn_blocking(move || scratch.scratch.copy(&from, &to)).await;
-        if let Ok(Err(error)) = copied {
-            tracing::warn!("could not give the fork its scratch folder: {error}");
-        }
+        let (stores, from, to) = (app.clone(), id.clone(), copy.id.clone());
+        let copied = tokio::task::spawn_blocking(move || {
+            for store in stores.chat_stores() {
+                // what it isn't given, the fork's replies are told to clone or install again
+                if let Err(error) = store.copy(&from, &to) {
+                    tracing::warn!("could not give the fork its {}: {error}", store.what());
+                }
+            }
+        });
+        let _ = copied.await;
     }
     result(forked.map(Detail::from))
 }

@@ -26,6 +26,8 @@ mod bin_leftovers;
 mod checkpoint_notes;
 #[path = "server/download_snapshots.rs"]
 mod download_snapshots;
+#[path = "server/forked_folders.rs"]
+mod forked_folders;
 #[path = "server/memories.rs"]
 mod memories;
 #[path = "server/odd_arguments.rs"]

@@ -26,6 +26,7 @@ use tokio::process::Command;
 use url::{Host, Url};
 
 pub use self::error::CloneError;
+use crate::chat_folders::{ChatFolders, ChatStore, Staging, give, sweep};
 use crate::sandbox::{folder_size, link_tree, read_at_most};
 
 /// How long a clone may take.
@@ -60,8 +61,8 @@ const CLONING: &str = ".cloning-";
 
 /// Where the conversations' repositories are, and how they are cloned.
 pub struct Repos {
-    /// a folder for each conversation that has any
-    root: PathBuf,
+    /// beside them, git's home (`.home`)
+    folders: ChatFolders,
     /// a CA certificate the clones from the user's own hosts trust, in place of the system's:
     /// a server there may have one of its own, and the tests' does
     ca: Option<PathBuf>,
@@ -447,21 +448,15 @@ pub fn check_ref(reference: &str) -> Result<(), String> {
 
 impl Repos {
     pub fn new(root: PathBuf, ca: Option<PathBuf>) -> Self {
-        Repos { root, ca }
-    }
-
-    /// A conversation's folder, or none for an id that can't be one.
-    fn folder(&self, conversation: &str) -> Option<PathBuf> {
-        let valid = !conversation.is_empty()
-            && conversation
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-        valid.then(|| self.root.join(conversation))
+        Repos {
+            folders: ChatFolders::new(root),
+            ca,
+        }
     }
 
     /// A conversation's repositories: each its folder's name and where it is.
     pub fn of(&self, conversation: &str) -> Vec<(String, PathBuf)> {
-        let Some(folder) = self.folder(conversation) else {
+        let Some(folder) = self.folders.of(conversation) else {
             return Vec::new();
         };
         let Ok(entries) = std::fs::read_dir(folder) else {
@@ -486,71 +481,13 @@ impl Repos {
             .all(|c| matches!(c, std::path::Component::Normal(_)));
         let plain = !name.is_empty() && !name.starts_with('.') && !name.contains('/');
         (inside && plain)
-            .then(|| self.folder(conversation))?
+            .then(|| self.folders.of(conversation))?
             .map(|f| f.join(name).join(path))
-    }
-
-    /// Gives conversation `to` the repositories of `from`, as a fork of it: each file a hard
-    /// link to its original, so a copy costs little. What `to` had goes. Each repository is
-    /// made beside its place and moved there once whole: one that couldn't be is left out, as
-    /// an import's are, and the fork's replies are told to clone it again. Answers the first
-    /// error, once the others are given.
-    pub fn copy(&self, from: &str, to: &str) -> io::Result<()> {
-        let Some(target) = self.folder(to) else {
-            return Ok(());
-        };
-        let repos = self.of(from);
-        if repos.is_empty() {
-            return Ok(());
-        }
-        match std::fs::remove_dir_all(&target) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        let mut failed = None;
-        for (name, kept) in repos {
-            // named as a clone being made, so a server that stops halfway leaves it to be swept
-            let staging = Staging(target.join(format!("{CLONING}{name}")));
-            let copied = link_tree(&kept, &staging.0)
-                .and_then(|()| std::fs::rename(&staging.0, target.join(&name)));
-            if let Err(error) = copied {
-                failed.get_or_insert(error);
-            }
-        }
-        failed.map_or(Ok(()), Err)
-    }
-
-    /// Removes the clones left half made, as a server that stopped while it cloned leaves
-    /// them: each conversation's.
-    pub fn clean_up(&self) {
-        let Ok(conversations) = std::fs::read_dir(&self.root) else {
-            return;
-        };
-        for conversation in conversations.flatten() {
-            sweep(&conversation.path());
-        }
-    }
-
-    /// The conversations that have a folder here.
-    pub fn conversations(&self) -> Vec<String> {
-        crate::chat_folders::chats_in(&self.root, |id| self.folder(id).is_some())
-    }
-
-    /// Removes a conversation's repositories, as the conversation goes.
-    pub fn forget(&self, conversation: &str) {
-        let Some(folder) = self.folder(conversation) else {
-            return;
-        };
-        if let Err(error) = std::fs::remove_dir_all(&folder)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", folder.display());
-        }
     }
 
     /// The branches and tags of the repository at `source`, as git lists them.
     pub async fn refs(&self, source: &Source) -> Result<Vec<String>, String> {
-        let home = self.root.join(".home");
+        let home = self.folders.root().join(".home");
         tokio::fs::create_dir_all(&home)
             .await
             .map_err(|e| e.to_string())?;
@@ -622,9 +559,10 @@ impl Repos {
     ) -> Result<Cloned, CloneError> {
         let most = most_mb << 20;
         let folder = self
-            .folder(conversation)
+            .folders
+            .of(conversation)
             .ok_or_else(|| "The conversation can't keep repositories.".to_owned())?;
-        let home = self.root.join(".home");
+        let home = self.folders.root().join(".home");
         let name = {
             let (folder, home) = (folder.clone(), home.clone());
             let (source, wanted) = (source.url.clone(), source.name.clone());
@@ -632,14 +570,14 @@ impl Repos {
                 std::fs::create_dir_all(&folder)?;
                 std::fs::create_dir_all(&home)?;
                 // a clone left half made: by one stopped, or a server that stopped
-                sweep(&folder);
+                sweep(&folder, CLONING);
                 Ok::<_, io::Error>(name_for(&folder, &source, &wanted))
             })
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("Couldn't make a folder for the repository: {e}"))?
         };
-        let staging = Staging(folder.join(format!("{CLONING}{name}")));
+        let staging = Staging::new(&folder, CLONING, &name);
         self.fetch_into(&staging.0, source, at, &home, most).await?;
         let size = size_of(&staging.0).await;
         if size > most {
@@ -827,6 +765,38 @@ impl Repos {
     }
 }
 
+impl ChatStore for Repos {
+    fn what(&self) -> &'static str {
+        "repositories"
+    }
+
+    fn folders(&self) -> &ChatFolders {
+        &self.folders
+    }
+
+    /// Gives conversation `to` the repositories of `from`: each file a hard link to its
+    /// original, so a copy costs little. A repository that couldn't be given whole is left out,
+    /// as an import's are, and the fork's replies are told to clone it again. A conversation
+    /// that has none gives none, and `to` keeps what it had.
+    fn copy(&self, from: &str, to: &str) -> io::Result<()> {
+        let Some(target) = self.folders.of(to) else {
+            return Ok(());
+        };
+        let repos = self.of(from);
+        let (Some(source), false) = (self.folders.of(from), repos.is_empty()) else {
+            return Ok(());
+        };
+        let names = repos.iter().map(|(name, _)| name.as_str());
+        give(&target, CLONING, names, |name, to| {
+            link_tree(&source.join(name), to)
+        })
+    }
+
+    fn clean_up(&self) {
+        self.folders.sweep(CLONING);
+    }
+}
+
 /// The folder in `folder` a clone of `url` goes to: the one cloned from it before, else one of
 /// the repository's name that no other has.
 fn name_for(folder: &Path, url: &str, wanted: &str) -> String {
@@ -850,23 +820,6 @@ fn name_for(folder: &Path, url: &str, wanted: &str) -> String {
             None => !folder.join(name).exists(),
         })
         .expect("a free name")
-}
-
-/// Removes the clones left half made in a conversation's folder.
-fn sweep(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(CLONING)
-            && let Err(error) = std::fs::remove_dir_all(entry.path())
-        {
-            tracing::warn!(target: crate::telemetry::LOCAL,
-                "could not remove {}: {error}",
-                entry.path().display()
-            );
-        }
-    }
 }
 
 /// The URL a repository was cloned from, as its `.git/config` has it.
@@ -930,19 +883,6 @@ fn top_level(repo: &Path) -> Vec<String> {
         top.push(format!("… and {more} more"));
     }
     top
-}
-
-/// A clone's folder while it is made: removed when the clone fails or is stopped.
-struct Staging(PathBuf);
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(target: crate::telemetry::LOCAL, "could not remove {}: {error}", self.0.display());
-        }
-    }
 }
 
 /// Git's process group, stopped when this is dropped: git, and the helpers it started.
@@ -1215,6 +1155,16 @@ mod tests {
         // one without any gives none
         repos.copy("nothing", "fork-2").unwrap();
         assert!(!dir.path().join("fork-2").exists());
+    }
+
+    #[test]
+    fn a_chat_with_no_repository_whole_leaves_the_other_s_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos = Repos::new(dir.path().to_owned(), None);
+        std::fs::create_dir_all(dir.path().join("chat/.cloning-tools")).unwrap();
+        std::fs::create_dir_all(dir.path().join("other/kept")).unwrap();
+        repos.copy("chat", "other").unwrap();
+        assert!(dir.path().join("other/kept").is_dir());
     }
 
     #[test]

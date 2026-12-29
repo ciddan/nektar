@@ -806,11 +806,7 @@ impl Sandbox {
         turn: &str,
         originals: &[(String, PathBuf)],
     ) -> io::Result<TurnFolder> {
-        let valid = !turn.is_empty()
-            && turn
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
-        if !valid {
+        if !crate::chat_folders::is_id(turn) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid turn id",
