@@ -64,10 +64,10 @@ export function binProject(id: string) {
 /** Takes a chat out of the bin, back into its project if that is still there. */
 export function restore(chat: BinnedChat) {
   bin.chats = bin.chats.filter((c) => c.id !== chat.id)
-  const { id, title, created, updated, promptId } = chat
+  const { binned: _, ...summary } = chat
   // back into its project, as the server puts it, when that is still there
   const projectId = projects.list.some((p) => p.id === chat.projectId) ? chat.projectId : null
-  restoreConv({ id, title, created, updated, promptId, projectId }, async () => {
+  restoreConv({ ...summary, projectId }, async () => {
     await loadProjects()
     await loadBin()
   })

@@ -8,7 +8,7 @@
 // message to the conversation's leaf: `messages` holds that branch, in order, and `branches` the
 // messages of the others.
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
-import { fromStored, splitBranch, summaryOf } from './conv-tree'
+import { dropMessage, fromStored, showThrough, summaryOf } from './conv-tree'
 import type { Conv, ConvSummary, Msg } from './conv-types'
 import { forgetDraft } from './drafts.svelte'
 import { RequestError } from './http'
@@ -199,48 +199,38 @@ const saveSummary = (conv: Conv, leaf = false) => {
 /** How much the open chat's model reasons: its own level, else the one new chats start with. */
 export const chatLevel = (): Reasoning => store.cur?.reasoning ?? settings.reasoning
 
+/** Sets an option of the open chat, and saves it: a new chat's is saved with its first turn. */
+function setOption(option: Partial<Pick<Conv, 'reasoning' | 'speak' | 'memories' | 'promptId'>>) {
+  const conv = store.cur
+  if (!conv) return
+  Object.assign(conv, option)
+  if (conv.messages.length && !store.loading) saveSummary(conv)
+}
+
 /** Sets the open chat's reasoning level, and the one new chats start with. */
 export function chooseReasoning(level: Reasoning) {
   settings.reasoning = level
-  const conv = store.cur
-  if (!conv) return
-  conv.reasoning = level
-  // a new conversation is saved with its first turn
-  if (conv.messages.length && !store.loading) saveSummary(conv)
+  setOption({ reasoning: level })
 }
 
 /** Whether the open chat's replies are read aloud as they're written. */
 export const chatSpeaks = (): boolean => store.cur?.speak ?? false
 
 /** Has the open chat's replies read aloud, or not. */
-export function chooseSpeak(on: boolean) {
-  const conv = store.cur
-  if (!conv) return
-  conv.speak = on
-  // a new conversation is saved with its first turn
-  if (conv.messages.length && !store.loading) saveSummary(conv)
-}
+export const chooseSpeak = (on: boolean) => setOption({ speak: on })
 
 /** Whether the open chat's model is given the memories, and may save some. Settings can turn them
  * off for every chat. */
 export const chatRemembers = (): boolean => settings.memories && (store.cur?.memories ?? true)
 
 /** Turns the memories on or off for the open chat. */
-export function chooseMemories(on: boolean) {
-  const conv = store.cur
-  if (!conv) return
-  conv.memories = on
-  // a new conversation is saved with its first turn
-  if (conv.messages.length && !store.loading) saveSummary(conv)
-}
+export const chooseMemories = (on: boolean) => setOption({ memories: on })
 
+/** Sets the open chat's system prompt, and the one new chats start with. */
 export function choosePrompt(id: string | null) {
-  const conv = store.cur
-  if (!conv) return
-  conv.promptId = id
+  if (!store.cur) return
   settings.promptId = id
-  // a new conversation is saved with its first turn
-  if (conv.messages.length && !store.loading) saveSummary(conv)
+  setOption({ promptId: id })
 }
 
 /** Renames a conversation: the open one, unless another is given. */
@@ -260,8 +250,7 @@ export function renameListed(id: string, title: string) {
   const listed = store.convs.find((c) => c.id === id)
   if (!listed || copies.every((c) => c.title === name)) return
   for (const copy of copies) copy.title = name
-  const { created, updated, promptId, reasoning, projectId } = listed
-  const summary = { id, title: name, created, updated, promptId, reasoning, projectId }
+  const summary = { ...summaryOf(listed), title: name }
   queueWrite(queueKey(id), {
     label: 'the conversation’s name',
     run: () => putConversation(summary),
@@ -427,35 +416,13 @@ export function addConversation(conv: Conv) {
 
 /** Shows the branch through `m`: to the newest message after it, or to it when none follows. */
 export function showBranch(conv: Conv, m: Msg) {
-  const all = [...conv.messages, ...conv.branches]
-  const children = new Map<string, Msg[]>()
-  for (const o of all) if (o.parent) children.set(o.parent, [...(children.get(o.parent) ?? []), o])
-  let newest = m
-  const under = [m]
-  for (let o = under.pop(); o; o = under.pop()) {
-    if (o.created > newest.created) newest = o
-    under.push(...(children.get(o.id) ?? []))
-  }
-  Object.assign(conv, splitBranch(all, newest.id))
+  showThrough(conv, m)
   saveSummary(conv, true)
 }
 
-/** Deletes one message, as the server does: the messages after it follow the one before it,
- * and those with no summary of their own take its summary of what came before. The shown
- * branch goes on through them, or ends at the one before it when it was the last. */
+/** Deletes one message of `conv`, here (`dropMessage`) as on the server. */
 export function deleteMessage(conv: Conv, m: Msg) {
-  const all = [...conv.messages, ...conv.branches]
-  if (!all.includes(m)) return
-  const leaf = conv.messages.at(-1)
-  for (const child of all) {
-    if (child.parent !== m.id) continue
-    child.parent = m.parent
-    if (m.summary && !child.summary) child.summary = m.summary
-  }
-  const kept = all.filter((o) => o !== m)
-  // with no message before it, the server shows the newest, as the page does with no leaf
-  const shown = leaf === m ? m.parent : leaf?.id
-  Object.assign(conv, splitBranch(kept, shown))
+  if (!dropMessage(conv, m)) return
   conv.updated = Date.now()
   save(conv, () => removeMessage(conv.id, m.id))
 }
@@ -492,16 +459,12 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
   }
   const now = Date.now()
   const fork: Conv = {
+    // with its original's options, and beside it in its project, as the server puts it
+    ...summaryOf(conv),
     id: crypto.randomUUID(),
     title: `${conv.title} (fork)`,
     created: now,
     updated: now,
-    promptId: conv.promptId,
-    reasoning: conv.reasoning ?? null,
-    speak: conv.speak ?? false,
-    memories: conv.memories ?? null,
-    // beside its original, as the server puts it
-    projectId: conv.projectId ?? null,
     messages: kept,
     branches: [],
   }

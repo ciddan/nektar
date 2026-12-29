@@ -14,7 +14,7 @@ export function newMsg(conv: Conv, fields: Pick<Msg, 'role' | 'content'> & Parti
 
 /** The branch to `leaf` out of all of a conversation's messages, and the others. Without a
  * leaf that is one of them, the branch to the newest message. */
-export function splitBranch(all: Msg[], leaf: string | null | undefined) {
+function splitBranch(all: Msg[], leaf: string | null | undefined) {
   const byId = new Map(all.map((m) => [m.id, m]))
   const newest = all.reduce<Msg | undefined>(
     (n, m) => (!n || m.created >= n.created ? m : n),
@@ -47,7 +47,7 @@ export const summaryOf = ({
   speak,
   memories,
   projectId,
-}: Conv): ConvSummary => ({
+}: ConvSummary): ConvSummary => ({
   id,
   title,
   created,
@@ -70,6 +70,40 @@ export function siblingsByParent(conv: Conv): Map<string, Msg[]> {
   for (const siblings of byParent.values())
     siblings.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
   return byParent
+}
+
+/** Shows the branch through `m`: to the newest message after it, or to it when none follows. */
+export function showThrough(conv: Conv, m: Msg) {
+  const all = [...conv.messages, ...conv.branches]
+  const children = new Map<string, Msg[]>()
+  for (const o of all) if (o.parent) children.set(o.parent, [...(children.get(o.parent) ?? []), o])
+  let newest = m
+  const under = [m]
+  for (let o = under.pop(); o; o = under.pop()) {
+    if (o.created > newest.created) newest = o
+    under.push(...(children.get(o.id) ?? []))
+  }
+  Object.assign(conv, splitBranch(all, newest.id))
+}
+
+/** Takes one message out, as the server does: the messages after it follow the one before it,
+ * and those with no summary of their own take its summary of what came before. The shown
+ * branch goes on through them, or ends at the one before it when it was the last. Answers whether
+ * it was there. */
+export function dropMessage(conv: Conv, m: Msg): boolean {
+  const all = [...conv.messages, ...conv.branches]
+  if (!all.includes(m)) return false
+  const leaf = conv.messages.at(-1)
+  for (const child of all) {
+    if (child.parent !== m.id) continue
+    child.parent = m.parent
+    if (m.summary && !child.summary) child.summary = m.summary
+  }
+  const kept = all.filter((o) => o !== m)
+  // with no message before it, the server shows the newest, as the page does with no leaf
+  const shown = leaf === m ? m.parent : leaf?.id
+  Object.assign(conv, splitBranch(kept, shown))
+  return true
 }
 
 /** Starts a branch beside question `m`, with `text` in its place and its pictures and documents:
