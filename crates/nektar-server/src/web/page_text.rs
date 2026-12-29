@@ -397,8 +397,8 @@ fn is_skipped(element: ElementRef) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tidy;
     use super::*;
+    use crate::web::fetch::tidy;
 
     #[test]
     fn page_text_keeps_the_article_and_drops_navigation() {
