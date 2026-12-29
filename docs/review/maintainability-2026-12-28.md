@@ -1333,6 +1333,12 @@ and a model that asks for two seconds' patience (`chat.spec.ts`). Of the 7 fixed
 in `files.spec.ts`: a finger that moves selects nothing, and there is no sign of nothing. Not done:
 "saving" shown on the page.
 
+**Followed up on `browser-test-follow-ups`.** That work had hidden two things. Nothing arrived
+around a stop any more, so the tests that stop a reply now let it `trickle()`: a word at a time, but
+never its last. And the page's clock was moved until a text showed, so a page that asked about a pod
+once a minute passed: `learns` now fails when two of the page's pauses go by without a look, and a
+rented pod's line, and the answer to ending it, are checked with the clock stopped.
+
 ### P7. `convs.svelte.ts` does four jobs and keeps four copies of a conversation in step
 
 Factoring · medium · S–M, piecemeal · confirmed
@@ -1432,12 +1438,19 @@ stand-in · confirmed; leaked processes are suspected
 scripted tool calls in place of the knobs; driving the Rust stand-in is not urgent.
 
 **Partly done on `tests-off-the-clock`.** `startStandIn` (`e2e/stand-in.ts`) starts every stand-in
-that is a program, and nektar-server. One that can't be started, exits, or doesn't say in ten seconds
-where it answers is stopped, and the error has what it printed. The fixtures stop what they started
-whatever happens after (`whileRunning`). The environment is written once (`e2e/environment.ts`), and
-the desktop app's tests have it too, with the overrides they lacked; those tests weren't run, only
-type-checked. A failed test keeps the server's log. Still standing: the stand-in FLM's one-off
-knobs and its ladder of branches, and the second stand-in for FLM, in Rust.
+that is a program, and nektar-server. One that can't be started, exits, or doesn't say in ten
+seconds where it answers is stopped, and the error has what it printed. The fixtures stop what they
+started whatever happens after (`whileRunning`, and `try` and `finally` in the desktop app's). The
+environment is written once (`e2e/environment.ts`), and the desktop app's tests have it too, with
+the overrides they lacked; those tests weren't run, only type-checked. A failed test keeps the log
+of the server its fixture started, in the browser tests: not that of the desktop app's server
+elsewhere, nor of the one `served-elsewhere.spec.ts` starts itself. Still standing: the stand-in
+FLM's one-off knobs and its ladder of branches, and the second stand-in for FLM, in Rust.
+
+**Followed up on `browser-test-follow-ups`.** The desktop app's tests no longer start their D-Bus
+session, or a second server, outside the `try` that stops it, and a program that doesn't stop when
+asked is killed after five seconds (`e2e/stand-in.ts`). The changes to the desktop app's tests are
+type-checked only. `e2e/environment.ts` says which services it doesn't stand in for.
 
 Sound as it is: each test is isolated, with its own server, its own data folder, port 0 and a
 scrubbed environment.
@@ -1460,12 +1473,20 @@ Tests · medium-low · S–M, a spec at a time · confirmed
 stats), and accessible names on the thread's parts.
 
 **Partly done on `tests-off-the-clock`.** The five most used selectors, and those by tag and order
-named above, are behind `e2e/chat.ts`. A question, a reply, its answer and its statistics have a role
-and a name on the page. A step's title and results, a question with its buttons, and a chat's row in
-the sidebar are still found by class or tag, in that one file. A few uses are left in the specs,
-where a selector is read inside the page or names a state (`.msg-asst.live`). By one count of the
-selectors given to Playwright, 857 uses are left of 1,144, and 296 different ones of 308: the long
-tail, each used once or a few times, stands.
+named above, are behind `e2e/chat.ts`. A question, a reply, its answer and its statistics have a
+role and a name on the page. A step's title, the results of one that opens, a question with its
+buttons, and a chat's row in the sidebar are still found by class or tag, in that one file. The
+results of a step that is a line are found by tag in the specs (`step.locator('small')`, in
+`sandbox.spec.ts`, `turn-steps.spec.ts` and `web-search.spec.ts`). A few uses of the five are left
+in the specs too: where a selector is read inside the page or names a state (`.msg-asst.live`), and
+in `edit.spec.ts` (`.md strong`), `phone.spec.ts` (`.md .tablewrap`), `projects.spec.ts` and
+`rename.spec.ts` (`.navsession`). By one count of the selectors given to Playwright, 857 uses are
+left of 1,144, and 296 different ones of 308: the long tail, each used once or a few times, stands.
+
+**Followed up on `browser-test-follow-ups`.** A role and a name find less than a class did, and two
+checks had stopped failing. What the page holds but hides wasn't found, so "no replies" passed with
+old ones left in the hidden thread: `e2e/chat.ts` finds hidden parts too. And only the answer has the
+name, so other text in a reply with steps went unseen: `expectOnlyAnswer` counts it.
 
 ### P13. `api.ts` is still the catch-all, and the API layer takes its types from the stores
 
