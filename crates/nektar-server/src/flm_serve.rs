@@ -5,6 +5,7 @@
 //! nektar quits, and nektar won't restart it. [`Managed`] starts and stops the one it does.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -72,7 +73,7 @@ impl FlmServe {
         log_file: PathBuf,
     ) -> Self {
         let mode = if enabled {
-            target(flm_url).map_or_else(Mode::Off, |at| Mode::Managed(Place::Fixed(at)))
+            target(flm_url).map_or_else(Mode::Off, |at| Mode::Managed(Arc::new(Place::Fixed(at))))
         } else {
             Mode::not_enabled("flm serve", "--start-flm")
         };

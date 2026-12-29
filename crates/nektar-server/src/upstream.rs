@@ -16,7 +16,6 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
-use parking_lot::Mutex;
 use reqwest::Url;
 use serde_json::Value;
 
@@ -41,14 +40,29 @@ const HOP_BY_HOP: [&str; 10] = [
     "content-length",
 ];
 
+/// Where a server nektar starts answers, as things stand.
+pub struct Served {
+    pub port: u16,
+    /// why nothing is to be asked there, while no server of nektar's runs: whatever answers on
+    /// the port then is something else
+    pub down: Option<String>,
+}
+
+/// The port of a server.
+enum Port {
+    /// the one its address names; none: the scheme's own
+    Given(Option<u16>),
+    /// that of a server nektar starts, which may move: asked for anew at each request
+    Served(Box<dyn Fn() -> Served + Send + Sync>),
+}
+
 pub struct Upstream {
     /// the runner's server, for messages: `flm serve`, `llama-server`
     name: String,
     client: reqwest::Client,
     scheme: String,
     host: String,
-    /// none: the scheme's own. A server nektar starts may move to another ([`Self::move_to`])
-    port: Mutex<Option<u16>>,
+    port: Port,
     /// for an API elsewhere, the path its routes are under, in place of their `/v1`
     api: String,
     is_loopback: bool,
@@ -78,7 +92,7 @@ impl Upstream {
             client,
             scheme: url.scheme().to_owned(),
             host: host.to_owned(),
-            port: Mutex::new(url.port()),
+            port: Port::Given(url.port()),
             api,
             is_loopback,
             outside: None,
@@ -98,26 +112,44 @@ impl Upstream {
         })
     }
 
-    /// Has the requests after this go to `port`, where the server is started now.
-    pub fn move_to(&self, port: u16) {
-        *self.port.lock() = Some(port);
+    /// A server nektar starts on loopback, `served` saying where, and whether it runs.
+    pub fn served(
+        name: impl Into<String>,
+        served: impl Fn() -> Served + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            port: Port::Served(Box::new(served)),
+            ..Self::new("http://127.0.0.1", name)?
+        })
     }
 
-    /// `host:port`, for messages.
-    fn authority(&self) -> String {
-        match *self.port.lock() {
+    /// `host:port`, and why nothing is to be asked there now, if so.
+    fn authority(&self) -> (String, Option<String>) {
+        let (port, down) = match &self.port {
+            Port::Given(port) => (*port, None),
+            Port::Served(served) => {
+                let Served { port, down } = served();
+                (Some(port), down)
+            }
+        };
+        let authority = match port {
             Some(port) => format!("{}:{port}", self.host),
             None => self.host.clone(),
-        }
+        };
+        (authority, down)
     }
 
-    /// The address of a route, `/v1/...`.
-    fn url(&self, path: &str) -> String {
-        let origin = format!("{}://{}", self.scheme, self.authority());
-        match (&self.outside, path.strip_prefix("/v1")) {
+    /// The address of a route, `/v1/...`; for a server nektar starts that doesn't run, why not.
+    fn url(&self, path: &str) -> Result<String, String> {
+        let (authority, down) = self.authority();
+        if let Some(why) = down {
+            return Err(why);
+        }
+        let origin = format!("{}://{authority}", self.scheme);
+        Ok(match (&self.outside, path.strip_prefix("/v1")) {
             (Some(_), Some(route)) => format!("{origin}{}{route}", self.api),
             _ => format!("{origin}{path}"),
-        }
+        })
     }
 
     /// The credential a request carries: an outside service's own key, else `auth`.
@@ -139,11 +171,8 @@ impl Upstream {
     }
 
     pub fn unreachable_message(&self, error: impl Display) -> String {
-        format!(
-            "{} not reachable on {}: {error}",
-            self.name,
-            self.authority()
-        )
+        let (authority, _) = self.authority();
+        format!("{} not reachable on {authority}: {error}", self.name)
     }
 
     /// Passes a request on: its own headers, less those of the connection, the page's Origin
@@ -177,7 +206,7 @@ impl Upstream {
         if let Some(auth) = credential.and_then(|a| HeaderValue::from_str(&a).ok()) {
             outgoing.insert(header::AUTHORIZATION, auth);
         }
-        let url = self.url(path_and_query);
+        let url = self.url(path_and_query)?;
         let request = self.client.request(method, url).headers(outgoing);
         let request = if body.is_empty() {
             request
@@ -194,7 +223,7 @@ impl Upstream {
         timeout: Duration,
         auth: Option<String>,
     ) -> Result<(StatusCode, Value), String> {
-        let request = self.client.get(self.url(path)).timeout(timeout);
+        let request = self.client.get(self.url(path)?).timeout(timeout);
         Self::json_of(request, self.credential(auth)).await
     }
 
@@ -208,7 +237,7 @@ impl Upstream {
     ) -> Result<(StatusCode, Value), String> {
         let request = self
             .client
-            .post(self.url(path))
+            .post(self.url(path)?)
             .header(header::CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(body).expect("JSON serializes"))
             .timeout(timeout);
@@ -255,7 +284,8 @@ mod address_tests {
     #[test]
     fn an_api_elsewhere_has_its_routes_under_its_address_s_path() {
         let url = |address: &str, route: &str| {
-            Upstream::outside(address, "api", None).unwrap().url(route)
+            let api = Upstream::outside(address, "api", None).unwrap();
+            api.url(route).unwrap()
         };
         assert_eq!(
             url("https://api.openai.com/v1", "/v1/chat/completions"),
@@ -278,9 +308,8 @@ mod address_tests {
         );
         // a runner on this machine is asked as it always was
         let local = Upstream::new("http://127.0.0.1:52625", "flm serve").unwrap();
-        assert_eq!(local.url("/v1/models"), "http://127.0.0.1:52625/v1/models");
-        local.move_to(9);
-        assert_eq!(local.url("/v1/models"), "http://127.0.0.1:9/v1/models");
+        let url = local.url("/v1/models").unwrap();
+        assert_eq!(url, "http://127.0.0.1:52625/v1/models");
     }
 
     #[test]

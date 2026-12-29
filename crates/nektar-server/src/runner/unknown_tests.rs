@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::router::LoadState;
-use super::{Runner, Runners, too_long};
+use super::{Runner, Runners, Upstream, too_long};
 
 /// The states its one model has, each time the list is asked; the last one stays.
 type States = Arc<Mutex<VecDeque<&'static str>>>;
@@ -33,7 +33,8 @@ async fn router(states: &[&'static str]) -> Runners {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    Runners::new(Some(&url), None, None, None).unwrap()
+    let upstream = Upstream::new(&url, "llama-server").unwrap();
+    Runners::new(Some(upstream), None, None, None)
 }
 
 #[tokio::test]

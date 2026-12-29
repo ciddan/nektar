@@ -22,6 +22,7 @@ use crate::llama_options::Options;
 use crate::managed::{Managed, Mode, Table};
 use crate::serve_settings::{self, LlamaSettings};
 use crate::supervisor::{Ready, ServeState, StartError};
+use crate::upstream::Upstream;
 
 /// How long a router nektar is starting may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -31,9 +32,11 @@ const BUSY_LIMIT: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_millis(250);
 /// How long `llama-server --help` may take.
 const HELP_TIMEOUT: Duration = Duration::from_secs(10);
+/// Where its card is, for messages.
+const CARD: &str = "Settings → llama.cpp";
 
 pub struct LlamaServe {
-    managed: Managed<LlamaSettings>,
+    managed: Arc<Managed<LlamaSettings>>,
     /// the models folder when the settings name none
     default_models_dir: PathBuf,
     /// the options the command's `--help` listed, for the command and its modification time
@@ -115,7 +118,7 @@ impl LlamaServe {
             },
         );
         Self {
-            managed,
+            managed: Arc::new(managed),
             default_models_dir,
             options: Mutex::new(None),
             slot_dir,
@@ -136,6 +139,11 @@ impl LlamaServe {
     /// Where nektar reaches llama-server, when it has one.
     pub fn url(&self) -> Option<String> {
         self.managed.url()
+    }
+
+    /// Where the requests for its models go, when nektar has one ([`Managed::upstream`]).
+    pub fn upstream(&self) -> Result<Option<Upstream>, String> {
+        self.managed.upstream(CARD)
     }
 
     /// nektar starts llama-server, rather than using one started elsewhere.
@@ -211,7 +219,7 @@ impl LlamaServe {
     /// Why the router nektar runs doesn't answer, for the Models page: None when it should.
     pub fn trouble(&self) -> Option<String> {
         let runs = self.managed.supervisor.state().is_some();
-        (self.is_managed() && !runs).then(|| self.managed.trouble("Settings → llama.cpp"))
+        (self.is_managed() && !runs).then(|| self.managed.trouble(CARD))
     }
 
     /// Starts llama-server as nektar starts: if the settings say to.
@@ -277,10 +285,6 @@ impl LlamaServe {
         let Some(target) = self.managed.to_start().await? else {
             return Ok(());
         };
-        // the requests for its models go where it is started, which may be another port now
-        if let Some(router) = app.runners.llama() {
-            router.move_to(target.port);
-        }
         let models = &app.llama_models;
         let settings = self.settings();
         let failed = |why: String| self.managed.failed(why);

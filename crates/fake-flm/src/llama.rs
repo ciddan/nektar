@@ -261,6 +261,11 @@ impl FakeLlama {
         self.served.url()
     }
 
+    /// The path of every request received, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.requests.each(|asked| Some(asked.path.clone()))
+    }
+
     /// The chat requests received, in order.
     pub fn requests(&self) -> Vec<Value> {
         self.requests.posted(crate::CHAT, |_, body| body.clone())

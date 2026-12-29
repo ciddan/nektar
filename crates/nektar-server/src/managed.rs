@@ -9,6 +9,7 @@
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -17,6 +18,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers, free_port};
+use crate::upstream::{Served, Upstream};
 
 /// Where a server nektar starts answers.
 pub enum Place {
@@ -49,7 +51,7 @@ impl Place {
 /// How nektar reaches a server.
 pub enum Mode {
     /// nektar starts it, there
-    Managed(Place),
+    Managed(Arc<Place>),
     /// it was started elsewhere, at this address
     External(String),
     /// nektar has none: why
@@ -63,7 +65,7 @@ impl Mode {
         match external {
             Some(url) => Self::External(url),
             None if enabled => match Place::picked(free_port) {
-                Ok(place) => Self::Managed(place),
+                Ok(place) => Self::Managed(Arc::new(place)),
                 Err(e) => Self::Off(format!("Nektar found no free port for {name}: {e}")),
             },
             None => Self::not_enabled(name, flag),
@@ -138,7 +140,7 @@ pub struct Standing {
     pub error: Option<Option<String>>,
 }
 
-impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
+impl<S: Clone + Default + Send + 'static, P: Send + 'static> Managed<S, P> {
     /// Server `name`, its settings read from the config file, and its `mode` made from them.
     pub fn new(
         name: &'static str,
@@ -185,6 +187,26 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
             Mode::External(url) => Some(url.clone()),
             Mode::Off(_) => None,
         }
+    }
+
+    /// Where the requests to it go, when nektar has one: there where [`Self::url`] says. While
+    /// one that is nektar's to start doesn't run, they go nowhere and fail with the reason
+    /// ([`Self::trouble`], its card being at `card`): something else may answer on its port.
+    pub fn upstream(self: &Arc<Self>, card: &'static str) -> Result<Option<Upstream>, String> {
+        let place = match &self.mode {
+            Mode::Managed(place) => place.clone(),
+            Mode::External(url) => return Upstream::new(url, self.name).map(Some),
+            Mode::Off(_) => return Ok(None),
+        };
+        let server = self.clone();
+        let served = move || {
+            let runs = server.supervisor.state().is_some();
+            Served {
+                port: place.target().port,
+                down: (!runs).then(|| server.trouble(card)),
+            }
+        };
+        Upstream::served(self.name, served).map(Some)
     }
 
     /// nektar starts it, rather than using one started elsewhere.
@@ -251,7 +273,7 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
         let error = self.supervisor.failure();
         let started = self.supervisor.state();
         // (what answers on a port nektar picked isn't the server)
-        let answers = match place {
+        let answers = match &**place {
             Place::Fixed(target) => started.is_none() && answers(&target.addresses).await,
             Place::Picked { .. } => false,
         };
@@ -368,7 +390,7 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
             return Ok(Some(target));
         }
         let name = self.name;
-        let Place::Picked { port, pick } = place else {
+        let Place::Picked { port, pick } = &**place else {
             return Err(StartError::Unavailable(format!(
                 "{name} was started outside Nektar, so Nektar leaves it alone. Stop it there, \
                  and Nektar can start it with these settings."
@@ -411,6 +433,7 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
 mod tests {
     use std::fs;
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use futures_util::poll;
 
@@ -438,7 +461,7 @@ mod tests {
             TEXT,
             Some(config.to_owned()),
             config.with_extension("log"),
-            |_| Mode::Managed(place),
+            |_| Mode::Managed(Arc::new(place)),
         )
     }
 
@@ -634,6 +657,54 @@ mod tests {
         let standing = sleeper.standing(|_| true).await;
         assert_eq!(standing.state, Some(ServeState::Failed));
         assert_eq!(standing.error, Some(Some(expected)));
+    }
+
+    #[tokio::test]
+    async fn the_requests_to_it_go_where_it_was_started_and_nowhere_while_it_doesn_t_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // the first two ports picked have been taken by the time the server is to start
+        static PICKED: AtomicUsize = AtomicUsize::new(0);
+        let place = Place::picked(|| {
+            let port = free_port()?;
+            if PICKED.fetch_add(1, Ordering::Relaxed) < 2 {
+                std::mem::forget(other_on(port));
+            }
+            Ok(port)
+        });
+        let sleeper = Arc::new(sleeper_at(&dir.path().join("config"), place.unwrap()));
+        let upstream = sleeper.upstream("its card").unwrap().unwrap();
+        // the port the card says is the one a message names, and the one asked
+        let is_named = || {
+            let url = sleeper.url().unwrap();
+            let expected = url.replace("http://", "sleeper not reachable on ") + ": no";
+            assert_eq!(upstream.unreachable_message("no"), expected);
+        };
+        let asked = async || {
+            upstream
+                .get_json("/", Duration::from_millis(100), None)
+                .await
+        };
+        is_named();
+        let stopped = "sleeper isn't running. Start it in its card.";
+        assert_eq!(asked().await, Err(stopped.to_owned()));
+
+        let first = port_of(&sleeper);
+        sleeper.launch(start(&sleeper)).await;
+        assert!(sleeper.supervisor.failure().is_some());
+        assert_ne!(port_of(&sleeper), first);
+        is_named();
+        assert_eq!(asked().await, Err(sleeper.trouble("its card")));
+
+        start(&sleeper).await.unwrap();
+        is_named();
+        let page = axum::Router::new().route("/", axum::routing::get(async || "\"it\""));
+        let page = fake_flm::serve(port_of(&sleeper), page).await.unwrap();
+        sleeper.wait_ready(Duration::from_secs(120)).await;
+        let answer = upstream.get_json("/", Duration::from_secs(120), None).await;
+        assert_eq!(answer, Ok((axum::http::StatusCode::OK, "it".into())));
+        sleeper.stop().await;
+        assert_eq!(asked().await, Err(stopped.to_owned()));
+        drop(page);
     }
 
     #[tokio::test]

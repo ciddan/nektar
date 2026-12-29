@@ -162,16 +162,13 @@ pub struct Answered {
 
 impl Runners {
     pub fn new(
-        llama_url: Option<&str>,
+        llama: Option<Upstream>,
         remote: Option<Remote>,
         slot_dir: Option<PathBuf>,
         log_file: Option<PathBuf>,
-    ) -> Result<Self, String> {
-        let llama = llama_url
-            .map(|url| Upstream::new(url, "llama-server").map(Arc::new))
-            .transpose()?;
+    ) -> Self {
         let runners = Self {
-            llama,
+            llama: llama.map(Arc::new),
             remote: RwLock::new(remote.map(Arc::new)),
             llama_models: Mutex::default(),
             active: tokio::sync::Mutex::new(None),
@@ -182,7 +179,7 @@ impl Runners {
         };
         // one from before is of a model nektar no longer knows it had
         runners.forget_slot(None);
-        Ok(runners)
+        runners
     }
 
     pub fn llama(&self) -> Option<&Upstream> {
@@ -893,13 +890,17 @@ mod tests {
         }
     }
 
+    fn upstream(llama: &fake_flm::FakeLlama) -> Upstream {
+        Upstream::new(&llama.url(), "llama-server").unwrap()
+    }
+
     /// Runners for the stand-in router, keeping slots in `dir`, with gemma loaded and a long
     /// prompt in its cache.
     async fn runners_keeping_slots(dir: &std::path::Path) -> (Runners, fake_flm::FakeLlama) {
         let llama = fake_flm::FakeLlama::start(0).await.unwrap();
         llama.set_load_time(Duration::from_millis(50));
         llama.keep_slots_in(dir.to_owned());
-        let runners = Runners::new(Some(&llama.url()), None, Some(dir.to_owned()), None).unwrap();
+        let runners = Runners::new(Some(upstream(&llama)), None, Some(dir.to_owned()), None);
         runners
             .load_llama("gemma-4-26b-a4b", Vec::new)
             .await
@@ -1097,8 +1098,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let llama = fake_flm::FakeLlama::start(0).await.unwrap();
         llama.set_load_time(Duration::from_millis(50));
-        let runners =
-            Runners::new(Some(&llama.url()), None, Some(dir.path().to_owned()), None).unwrap();
+        let slots = Some(dir.path().to_owned());
+        let runners = Runners::new(Some(upstream(&llama)), None, slots, None);
         runners
             .load_llama("gemma-4-26b-a4b", Vec::new)
             .await

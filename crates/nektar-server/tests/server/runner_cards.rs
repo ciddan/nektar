@@ -335,6 +335,45 @@ async fn a_server_whose_port_something_else_took_is_started_and_asked_on_another
     }
 }
 
+/// Checks that a router Nektar doesn't run is down to everyone who would ask it, for the reason
+/// `why`, and that what answers on its port instead is asked nothing.
+async fn nothing_is_asked_in_its_place(nektar: &Nektar, why: &str) {
+    let port = port_of(nektar, LLAMA).await;
+    let other = fake_flm::FakeLlama::start(port).await.unwrap();
+    // (flm serve doesn't run either, so nothing else answers for it)
+    for path in ["/health", "/v1/models"] {
+        let answer = call(nektar, "GET", path, None, &PAGE).await;
+        assert_eq!(answer.status, 502, "{path}: {}", answer.text());
+    }
+    let listing = nektar.llama_listing().await;
+    assert_eq!(listing["router_models"], json!([]));
+    assert_eq!(listing["router_error"], why);
+    let model = fake_flm::LLAMA_MODELS[0];
+    let chat = json!({"model": model, "messages": [{"role": "user", "content": "Hello."}]});
+    let answer = call(nektar, "POST", "/v1/chat/completions", Some(chat), &PAGE).await;
+    assert_eq!(answer.status, 502, "{}", answer.text());
+    assert_eq!(other.asked(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn what_answers_on_the_port_of_a_router_nektar_doesn_t_run_is_never_asked() {
+    let config = "[llama_server]\nstart = false\ncommand = \"/nowhere/no-llama-server\"\n\
+                  [flm_serve]\nstart = false\n";
+    let nektar = managing(config.to_owned(), Some(nowhere())).await;
+    let why = "llama-server isn't running. Start it in Settings → llama.cpp.";
+    nothing_is_asked_in_its_place(&nektar, why).await;
+
+    let path = format!("{}/restart", LLAMA.serve);
+    let failed = call(&nektar, "POST", &path, Some(json!({})), &PAGE).await;
+    assert_eq!(failed.status, 500, "{}", failed.text());
+    let card = call(&nektar, "GET", LLAMA.serve, None, &PAGE).await.json();
+    let why = format!(
+        "{} Settings → llama.cpp has more.",
+        card["error"].as_str().unwrap()
+    );
+    nothing_is_asked_in_its_place(&nektar, &why).await;
+}
+
 #[tokio::test]
 async fn a_runner_s_card_says_what_it_did_in_every_state() {
     let mut seen = Seen::default();

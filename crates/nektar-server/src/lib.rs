@@ -720,12 +720,11 @@ pub async fn start(config: Config) -> io::Result<Running> {
         None
     });
     let runners = runner::Runners::new(
-        llama_serve.url().as_deref(),
+        llama_serve.upstream().map_err(io::Error::other)?,
         remote,
         llama_serve.slot_dir(),
         llama_serve.log_file(),
-    )
-    .map_err(io::Error::other)?;
+    );
     let listener = TcpListener::bind((config.listen, config.port)).await?;
     let addr = listener.local_addr()?;
     let data_dir = config.data_dir.clone();
