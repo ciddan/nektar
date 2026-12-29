@@ -281,7 +281,8 @@ mod tests {
     }
 
     /// Two installs at once with a cache past its size: the second makes room before it starts,
-    /// and leaves what the first is writing to.
+    /// and leaves what the first is writing to. Looked at while the first still runs: once it
+    /// has ended nothing is in use, and the cache is pruned to its size.
     #[tokio::test]
     async fn an_install_leaves_the_folder_another_is_writing_to() {
         let dir = tempfile::tempdir().unwrap();
@@ -311,11 +312,11 @@ mod tests {
                 ended = install(Installer::Npm) => panic!("it ended: {ended:?}"),
                 () = started(2) => {}
             }
+            assert!(cache.join("uv").exists() && !cache.join("yarn").exists());
         };
         tokio::select! {
             ended = install(Installer::Uv) => panic!("it ended: {ended:?}"),
             () = both => {}
         }
-        assert!(cache.join("uv").exists() && !cache.join("yarn").exists());
     }
 }
