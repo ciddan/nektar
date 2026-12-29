@@ -103,6 +103,7 @@ impl LlamaServe {
         let table = Table {
             read: serve_settings::read_llama,
             write: serve_settings::write_llama,
+            at_launch: |settings: &LlamaSettings| settings.start,
         };
         let managed = Managed::new(
             "llama-server",
@@ -216,8 +217,7 @@ impl LlamaServe {
 
     /// Starts llama-server as nektar starts: if the settings say to.
     pub async fn start_at_launch(&self, models: &LlamaModels) {
-        let start = self.start(models);
-        self.managed.launch(|settings| settings.start, start).await;
+        self.managed.launch(self.start(models)).await;
     }
 
     /// Starts llama-server again with the saved settings and presets; starts it, if it doesn't
@@ -226,14 +226,10 @@ impl LlamaServe {
         self.managed.restart(self.start(models)).await
     }
 
-    /// Waits for a router nektar is starting, or starting again, to answer.
+    /// Waits for a router nektar is starting, or starting again, to answer
+    /// ([`Managed::wait_ready`]).
     pub async fn wait_ready(&self) {
-        let waiting = async {
-            // a restart under way
-            self.managed.settled().await;
-            self.managed.supervisor.wait_ready(START_TIMEOUT).await;
-        };
-        let _ = timeout(START_TIMEOUT, waiting).await;
+        self.managed.wait_ready(START_TIMEOUT).await;
     }
 
     /// Stops llama-server, if nektar started it.

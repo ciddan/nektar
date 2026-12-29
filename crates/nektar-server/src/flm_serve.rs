@@ -79,6 +79,7 @@ impl FlmServe {
         let table = Table {
             read: serve_settings::read,
             write: serve_settings::write,
+            at_launch: |settings: &ServeSettings| settings.start,
         };
         Self {
             managed: Managed::new("flm serve", table, config_file, log_file, |_| mode),
@@ -133,8 +134,7 @@ impl FlmServe {
 
     /// Starts flm serve as nektar starts: if the settings say to, and it isn't running.
     pub async fn start_at_launch(&self, library: &ModelLibrary) {
-        let start = self.start(library);
-        self.managed.launch(|settings| settings.start, start).await;
+        self.managed.launch(self.start(library)).await;
     }
 
     /// Starts flm serve again with the saved settings, if nektar started it; starts it, if
@@ -151,9 +151,10 @@ impl FlmServe {
         })
     }
 
-    /// Waits, up to `limit`, for an flm serve nektar is starting to answer on its port.
+    /// Waits, up to `limit`, for an flm serve nektar is starting to answer on its port
+    /// ([`Managed::wait_ready`]).
     pub async fn wait_ready(&self, limit: Duration) {
-        self.managed.supervisor.wait_ready(limit).await;
+        self.managed.wait_ready(limit).await;
     }
 
     /// Notes that a request for one of FLM's models is going to it.

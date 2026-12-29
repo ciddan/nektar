@@ -86,6 +86,7 @@ impl KokoroServe {
         let table = Table {
             read: serve_settings::read_kokoro,
             write: serve_settings::write_kokoro,
+            at_launch: starts_at_launch,
         };
         let managed = Managed::new(
             "Kokoro",
@@ -98,10 +99,6 @@ impl KokoroServe {
                 Mode::of("Kokoro", "--start-kokoro", enabled, external)
             },
         );
-        // whoever asks for speech at once waits for the start at launch
-        if managed.is_managed() && starts_at_launch(&managed.settings()) {
-            managed.expect_launch();
-        }
         Self {
             managed,
             client: reqwest::Client::new(),
@@ -175,7 +172,7 @@ impl KokoroServe {
 
     /// Starts Kokoro as nektar starts: if the settings say to and give its command.
     pub async fn start_at_launch(&self) {
-        self.managed.launch(starts_at_launch, self.start()).await;
+        self.managed.launch(self.start()).await;
     }
 
     /// Starts Kokoro again with the saved settings; starts it, if it doesn't run.

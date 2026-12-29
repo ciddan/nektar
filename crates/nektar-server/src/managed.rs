@@ -8,10 +8,12 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::process::Command;
 use tokio::sync::watch;
+use tokio::time::timeout;
 
 use crate::supervisor::{Ready, ServeState, StartError, Supervisor, Target, answers, free_port};
 
@@ -51,6 +53,8 @@ impl Mode {
 pub struct Table<S> {
     pub read: fn(&Path) -> Result<S, String>,
     pub write: fn(&Path, &S) -> Result<(), String>,
+    /// whether they have nektar start the server as it starts itself
+    pub at_launch: fn(&S) -> bool,
 }
 
 /// The starts asked for or under way, each counted for as long as its [`Start`] is held.
@@ -88,7 +92,7 @@ pub struct Managed<S, P = S> {
     /// one start, restart or stop at a time
     busy: tokio::sync::Mutex<()>,
     starts: Starts,
-    /// the start at launch, from before it has begun, once it is expected
+    /// the start at launch, from before it has begun, when there is to be one
     launch: Mutex<Option<Start>>,
 }
 
@@ -121,24 +125,23 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
             },
             None => (S::default(), None),
         };
+        let mode = mode(&settings);
+        let starts = Starts::default();
+        // whoever wants the server at once waits for the start at launch ([`Managed::started`])
+        let expected = matches!(mode, Mode::Managed(_)) && (table.at_launch)(&settings);
+        let launch = expected.then(|| starts.begin());
         Self {
             name,
-            mode: mode(&settings),
+            mode,
             table,
             config_file,
             settings: Mutex::new(settings),
             settings_error: Mutex::new(settings_error),
             supervisor: Supervisor::new(name, log_file),
             busy: tokio::sync::Mutex::new(()),
-            starts: Starts::default(),
-            launch: Mutex::new(None),
+            starts,
+            launch: Mutex::new(launch),
         }
-    }
-
-    /// Counts the start at launch from now on, before it has begun, for whoever waits for the
-    /// server ([`Managed::started`]).
-    pub fn expect_launch(&self) {
-        *self.launch.lock() = Some(self.starts.begin());
     }
 
     /// How nektar reaches it.
@@ -239,14 +242,11 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
         }
     }
 
-    /// Starts it as nektar starts, with `start`, if it is `wanted` and nektar's to start.
-    pub async fn launch(
-        &self,
-        wanted: impl FnOnce(&S) -> bool,
-        start: impl Future<Output = Result<(), StartError>>,
-    ) {
+    /// Starts it as nektar starts, with `start`, if the settings say to and it is nektar's to
+    /// start.
+    pub async fn launch(&self, start: impl Future<Output = Result<(), StartError>>) {
         let _start = self.launch.lock().take();
-        if !wanted(&self.settings()) || !self.is_managed() {
+        if !(self.table.at_launch)(&self.settings()) || !self.is_managed() {
             return;
         }
         let _busy = self.busy.lock().await;
@@ -301,6 +301,18 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
         drop(self.busy.lock().await);
     }
 
+    /// Waits, up to `limit`, for one nektar starts, or starts again, to be ready: the start at
+    /// launch too, before it has begun.
+    pub async fn wait_ready(&self, limit: Duration) {
+        let waiting = async {
+            self.started().await;
+            // a restart that empties it isn't counted among the starts
+            self.settled().await;
+            self.supervisor.wait_ready(limit).await;
+        };
+        let _ = timeout(limit, waiting).await;
+    }
+
     /// Where to start it, if it is to be: none when the one nektar started still runs. Why it
     /// can't be, when it isn't nektar's to start or something else has its port.
     pub async fn to_start(&self) -> Result<Option<&Target>, StartError> {
@@ -340,9 +352,11 @@ impl<S: Clone + Default, P: Send + 'static> Managed<S, P> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::time::Duration;
+
+    use futures_util::poll;
 
     use super::*;
+    use crate::supervisor::State;
 
     /// Settings that are the config file's text, which can't be read when it says so.
     const TEXT: Table<String> = Table {
@@ -352,6 +366,7 @@ mod tests {
             Err(e) => Err(e.to_string()),
         },
         write: |path, text| fs::write(path, text).map_err(|e| e.to_string()),
+        at_launch: |text| text != "not at launch",
     };
 
     fn sleeper(config: &Path) -> Managed<String> {
@@ -410,7 +425,7 @@ mod tests {
         let stop = sleeper.stop();
         let restart = sleeper.restart(start(&sleeper));
         let restart_running = sleeper.restart_running(start(&sleeper));
-        let launch = sleeper.launch(|_| true, start(&sleeper));
+        let launch = sleeper.launch(start(&sleeper));
         tokio::pin!(settled, stop, restart, restart_running, launch);
         let early = Duration::from_millis(100);
         let waits = tokio::time::timeout(early, async {
@@ -432,6 +447,53 @@ mod tests {
         restarted_running.unwrap();
         sleeper.stop().await;
         assert!(sleeper.supervisor.state().is_none());
+    }
+
+    #[tokio::test]
+    async fn whoever_waits_for_it_waits_for_the_start_at_launch_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        fs::write(&config, "at launch").unwrap();
+        let sleeper = sleeper(&config);
+        let long = Duration::from_secs(20);
+        let wait = sleeper.wait_ready(long);
+        tokio::pin!(wait);
+        // asked for before the start has begun, when nothing runs yet
+        assert!(poll!(&mut wait).is_pending());
+        sleeper.launch(start(&sleeper)).await;
+        assert!(poll!(&mut wait).is_pending(), "nothing answers yet");
+        let port = sleeper
+            .url()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .to_owned();
+        let _answers = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        wait.await;
+        assert_eq!(sleeper.supervisor.state(), Some(State::Running));
+        sleeper.stop().await;
+    }
+
+    #[tokio::test]
+    async fn nobody_waits_when_none_is_to_be_started_at_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        fs::write(&config, "not at launch").unwrap();
+        let not_started = sleeper(&config);
+        assert!(!not_started.is_starting());
+        // turned off between nektar's start and the server's
+        fs::write(&config, "at launch").unwrap();
+        let turned_off = sleeper(&config);
+        assert!(turned_off.is_starting());
+        turned_off.save("not at launch".into()).unwrap();
+        turned_off.launch(start(&turned_off)).await;
+        for sleeper in [not_started, turned_off] {
+            let wait = sleeper.wait_ready(Duration::from_secs(20));
+            tokio::pin!(wait);
+            assert!(poll!(wait).is_ready());
+            assert!(sleeper.supervisor.state().is_none());
+        }
     }
 
     #[tokio::test]
