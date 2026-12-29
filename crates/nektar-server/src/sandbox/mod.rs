@@ -46,6 +46,7 @@ use tokio::sync::Semaphore;
 use self::container::max_tar;
 use self::image::Build;
 use self::result::{hashes, in_folder, keep_files, keep_scratch, listing, state_notes, untar};
+use crate::num::spoken;
 use crate::podman::Podman;
 
 pub(crate) use self::container::label_for;
@@ -56,7 +57,6 @@ pub(crate) use self::image::CONTEXT;
 #[cfg(test)]
 pub use self::image::{IMAGE, Status};
 pub use self::result::{OutFile, Run};
-pub use crate::num::spoken;
 
 /// How long a run may take before it is stopped, how much memory the answer's sandbox may use,
 /// and how many files of the out folder are kept: Settings' "Time a run may take", "Memory a run

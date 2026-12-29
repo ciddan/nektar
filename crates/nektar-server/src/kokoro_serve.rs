@@ -341,14 +341,17 @@ mod tests {
         ))
     }
 
+    /// How long a test waits for anything before it fails, as those in `tests/server` do
+    /// (waiting.rs): far longer than the slowest machine takes.
+    const PATIENCE: Duration = Duration::from_mins(2);
+
     async fn until(what: &str, done: impl Fn() -> bool) {
-        for _ in 0..500 {
-            if done() {
-                return;
+        let looks = async {
+            while !done() {
+                sleep(Duration::from_millis(10)).await;
             }
-            sleep(Duration::from_millis(10)).await;
-        }
-        panic!("never {what}");
+        };
+        assert!(timeout(PATIENCE, looks).await.is_ok(), "never {what}");
     }
 
     #[tokio::test]
@@ -407,7 +410,7 @@ mod tests {
         let early = timeout(Duration::from_millis(200), &mut asked).await;
         assert!(early.is_err(), "{early:?}");
         kokoro.start_at_launch().await;
-        let said = timeout(Duration::from_secs(10), asked).await;
+        let said = timeout(PATIENCE, asked).await;
         let why = said.expect("the wait ends").unwrap().unwrap_err();
         assert_eq!(
             why,
@@ -446,12 +449,12 @@ mod tests {
         // asked twice: the port has answered by then, and the first answer been read
         let mut times = asked.subscribe();
         let twice = times.wait_for(|(times, _)| *times >= 2);
-        let twice = timeout(Duration::from_secs(10), twice).await;
+        let twice = timeout(PATIENCE, twice).await;
         drop(twice.expect("its voices are asked for until they come"));
         assert_eq!(kokoro.managed.supervisor.state(), Some(State::Starting));
 
         asked.send_modify(|(_, has)| *has = true);
-        let ready = timeout(Duration::from_secs(10), kokoro.ready()).await;
+        let ready = timeout(PATIENCE, kokoro.ready()).await;
         assert_eq!(ready.expect("the start ends"), Ok(kokoro.url().unwrap()));
         assert_eq!(kokoro.managed.supervisor.state(), Some(State::Running));
         kokoro.stop().await;
@@ -501,7 +504,7 @@ mod tests {
         let next = kokoro.url().unwrap();
         assert_ne!(next, first);
         let _voices = has_voices(&kokoro).await;
-        let ready = timeout(Duration::from_secs(20), asked).await;
+        let ready = timeout(PATIENCE, asked).await;
         assert_eq!(ready.expect("the start ends"), Ok(next));
         kokoro.stop().await;
     }

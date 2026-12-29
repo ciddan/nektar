@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use super::client::{Comfy, JobState, Made, Place};
-use crate::sandbox::spoken;
+use crate::num::spoken;
 
 /// How many questions in a row ComfyUI may leave unanswered before the job is given up. One
 /// that timed out, or met a broken connection, says nothing of a job that takes minutes.

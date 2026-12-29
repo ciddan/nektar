@@ -150,6 +150,20 @@ mod tests {
     use super::*;
     use crate::fetch::{Fetcher, Installer, Registries, Room};
 
+    /// How long a test waits for anything before it fails, as those in `tests/server` do
+    /// (waiting.rs): far longer than the slowest machine takes.
+    const PATIENCE: Duration = Duration::from_mins(2);
+
+    async fn until(what: &str, so: impl Fn() -> bool) {
+        let looks = async {
+            while !so() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let waited = tokio::time::timeout(PATIENCE, looks).await;
+        assert!(waited.is_ok(), "never {what}");
+    }
+
     #[test]
     fn the_cache_keeps_to_its_size_the_one_used_longest_ago_going_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -216,24 +230,23 @@ mod tests {
     }
 
     /// An install that can't start gives its use of the cache back on a worker of the runtime.
-    #[test]
-    fn a_use_given_back_while_the_cache_is_pruned_doesn_t_wait_for_that() {
+    #[tokio::test]
+    async fn a_use_given_back_while_the_cache_is_pruned_doesn_t_wait_for_that() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Arc::new(Cache::new(dir.path().to_owned()));
         let (npm, uv) = (cache.use_folders(&["npm"]), cache.use_folders(&["uv"]));
         let (gave_back, has) = std::sync::mpsc::channel();
-        let pruning = cache.in_use.lock();
-        std::thread::spawn(move || {
-            drop(npm);
-            gave_back.send(()).unwrap();
-        });
-        let given_back = has.recv_timeout(Duration::from_secs(20));
-        assert_eq!(given_back, Ok(()), "it waits for the pruning");
-        assert_eq!(*pruning, ["npm", "uv"]);
-        drop(pruning);
-        while *cache.in_use.lock() != ["uv"] {
-            std::thread::sleep(Duration::from_millis(5));
+        {
+            let pruning = cache.in_use.lock();
+            std::thread::spawn(move || {
+                drop(npm);
+                gave_back.send(()).unwrap();
+            });
+            let given_back = has.recv_timeout(PATIENCE);
+            assert_eq!(given_back, Ok(()), "it waits for the pruning");
+            assert_eq!(*pruning, ["npm", "uv"]);
         }
+        until("given back", || *cache.in_use.lock() == ["uv"]).await;
         drop(uv);
         assert!(cache.in_use.lock().is_empty());
     }
@@ -287,14 +300,7 @@ mod tests {
             .await
             .unwrap();
         assert!(fetched.installed(), "{fetched:?}");
-        let pruned = async {
-            while cache.join("uv").exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(20), pruned)
-            .await
-            .expect("the cache is pruned");
+        until("pruned", || !cache.join("uv").exists()).await;
     }
 
     /// An install past its size is stopped as it goes on, not told of it once it has ended.
@@ -334,9 +340,7 @@ mod tests {
                 let log = fs::read_to_string(&log).unwrap_or_default();
                 log.lines().filter(|l| l.starts_with("run ")).count()
             };
-            while runs() < times {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            until(&format!("started {times} times"), || runs() >= times).await;
         };
         let cache = dir.path().join("cache");
         let fetcher = fetcher(podman, &cache);
