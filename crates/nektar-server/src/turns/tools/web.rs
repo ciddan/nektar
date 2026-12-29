@@ -159,7 +159,7 @@ fn rounds_left(left: usize, most: usize) -> String {
 
 impl WebStep {
     /// A step that has just begun.
-    fn begun(kind: WebKind) -> Self {
+    pub(super) fn begun(kind: WebKind) -> Self {
         WebStep {
             kind,
             q: String::new(),

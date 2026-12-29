@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::family::{Family, Stopping, tools};
-use super::map;
-use super::outcome::Outcome;
+use super::map::{self, MapArgs};
+use super::outcome::{Failure, Outcome};
 use super::shared::{Calling, Given, Shared};
 use super::{DOWNLOAD_TOOL, Offered};
 use crate::num::counted;
@@ -70,10 +70,16 @@ impl Family for Maps {
             let told = "Map limit reached for this answer: answer with the maps shown.";
             return Ok(Outcome::past_limit(told));
         }
+        let asked: MapArgs = at.args.read();
+        // (which shows nothing, and so doesn't count)
+        if asked.names_none() {
+            let why = "no places to show. Name each place, or give its lat and lon.";
+            return Ok(Failure::from(why).into());
+        }
         self.shown += 1;
         at.reply.phase(Phase::Locating);
         let left = self.limits.maps - self.shown;
-        Ok(map::show_map(at, left, self.limits).await)
+        Ok(map::show_map(at, asked, left, self.limits).await)
     }
 
     fn steered(&mut self, _ended: &Message) {}

@@ -131,7 +131,7 @@ impl Family for Searching {
     fn definition(&self, tool: Tool, shared: &Shared) -> Value {
         match tool {
             Tool::Search => search_tool(shared.offered, &self.engines, self.pictures.most),
-            Tool::Open => open_tool(shared.offered),
+            Tool::Open => open_tool(shared.offered, self.limits),
         }
     }
 
@@ -145,9 +145,10 @@ impl Family for Searching {
 
     fn stopping(tool: Tool) -> Stopping {
         match tool {
-            Tool::Search => Stopping::Marked(
-                |step| matches!(step, Step::Web(step) if step.kind == WebKind::Search),
-            ),
+            Tool::Search => Stopping::Marked(|step| match step {
+                Step::Web(step) => step.kind == WebKind::Search,
+                step => matches!(step, Step::ImageSearch(_)),
+            }),
             // the pages open side by side end by themselves ([`Searching::open`])
             Tool::Open => Stopping::Finishes,
         }
@@ -281,7 +282,7 @@ fn engine_property(offered: Offered, engines: &SearchEngines) -> Option<Value> {
 
 /// The tool that reads a page. It points to download_file for a file it doesn't read, when that's
 /// `offered`.
-fn open_tool(offered: Offered) -> Value {
+fn open_tool(offered: Offered, limits: WebLimits) -> Value {
     let files = if offered.code {
         format!(
             " Anything else (a PDF, a picture, an archive) it only tells what it is: fetch that \
@@ -291,10 +292,11 @@ fn open_tool(offered: Offered) -> Value {
         " Anything else (a PDF, a picture, an archive) it only tells what it is.".to_owned()
     };
     let open = format!(
-        "Read what is at an address: a web page's text, cut to a few thousand characters, with \
+        "Read what is at an address: a web page's text, cut to {} characters, with \
          its links written [words](address) and the files it links to listed after it; or a text \
-         file (JSON, CSV, XML, code), cut to about 12,000 characters.{files} Use it on a link \
-         from the results when the snippet is not enough, or on a link a page gave."
+         file (JSON, CSV, XML, code), cut to {} characters.{files} Use it on a link \
+         from the results when the snippet is not enough, or on a link a page gave.",
+        limits.page_chars, limits.text_chars
     );
     json!({
         "type": "function",
@@ -333,6 +335,7 @@ mod tests {
 
     use super::*;
     use crate::page_limits::DownloadLimits;
+    use crate::turns::steps::{ImageSearchStep, WebStep};
     use crate::turns::tools::download::download_tool;
 
     #[test]
@@ -415,6 +418,16 @@ mod tests {
     }
 
     #[test]
+    fn a_search_stopped_has_its_step_marked_whatever_it_looks_for() {
+        let Stopping::Marked(its) = Searching::stopping(Tool::Search) else {
+            panic!("a search is dropped where it is")
+        };
+        assert!(its(&Step::ImageSearch(ImageSearchStep::default())));
+        assert!(its(&Step::Web(WebStep::begun(WebKind::Search))));
+        assert!(!its(&Step::Web(WebStep::begun(WebKind::Open))));
+    }
+
+    #[test]
     fn open_and_download_file_name_each_other_only_when_both_are_offered() {
         let offered = |web, code| Offered {
             web,
@@ -422,7 +435,7 @@ mod tests {
             images: false,
         };
         let open = |o| {
-            open_tool(o)["function"]["description"]
+            open_tool(o, WebLimits::default())["function"]["description"]
                 .as_str()
                 .unwrap()
                 .to_owned()

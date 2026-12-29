@@ -43,6 +43,8 @@ async fn an_answer_shows_as_many_maps_and_places_as_settings_allow() {
         ),
     ] {
         set(&nektar, settings).await;
+        // a call that names no place shows none, and leaves as many
+        nektar.flm.call_tool("show_map", json!({}));
         for _ in 0..=maps {
             nektar.flm.call_tool("show_map", json!({"places": places}));
         }
@@ -85,6 +87,8 @@ async fn open_gives_the_model_as_much_of_a_text_as_settings_say() {
         nektar.flm.call_tool("open", json!({"url": url}));
         asked_with_web(&nektar, &format!("q-{id}"), None, id).await;
         read.push(tool_answers(&nektar)[0].clone());
+        let says = format!("code), cut to {most} characters.");
+        assert!(described(&nektar, "open").contains(&says), "{says}");
     }
     let [little, more, all] = &read[..] else {
         unreachable!()

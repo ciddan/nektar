@@ -15,7 +15,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::args::{self, text_as_written};
-use super::outcome::{Failure, Outcome, failed};
+use super::outcome::{Outcome, failed};
 use super::pictures;
 use super::shared::Calling;
 use crate::App;
@@ -71,7 +71,7 @@ struct Found {
 /// What a call of the map tool gives.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct MapArgs {
+pub(super) struct MapArgs {
     #[serde(deserialize_with = "places")]
     places: Vec<AskedPlace>,
     #[serde(deserialize_with = "text_as_written")]
@@ -80,17 +80,27 @@ struct MapArgs {
     zoom: Option<f64>,
 }
 
+impl MapArgs {
+    pub(super) fn names_none(&self) -> bool {
+        self.places.is_empty()
+    }
+}
+
 /// The places, as [`asked_places`] reads them.
 fn places<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<AskedPlace>, D::Error> {
     args::with(from, asked_places)
 }
 
-/// Shows the places a call names on a map, with a step in the reply for it. Answers what the
+/// Shows the places a call `asked` for on a map, with a step in the reply for it. Answers what the
 /// model is given: what was found, what wasn't, and how many maps the answer has left
 /// (`left`, after this one, of Settings' `limits`).
-pub(super) async fn show_map(at: Calling<'_>, left: usize, limits: WebLimits) -> Outcome {
+pub(super) async fn show_map(
+    at: Calling<'_>,
+    asked: MapArgs,
+    left: usize,
+    limits: WebLimits,
+) -> Outcome {
     let (app, reply) = (at.app, at.reply);
-    let asked: MapArgs = at.args.read();
     let language = language(asked.language.as_deref());
     let zoom = asked.zoom.map(|z| z.clamp(1.0, 18.0));
     let mut asked = asked.places;
@@ -104,10 +114,6 @@ pub(super) async fn show_map(at: Calling<'_>, left: usize, limits: WebLimits) ->
         missing: Vec::new(),
         zoom,
     };
-    if asked.is_empty() {
-        let why = "no places to show. Name each place, or give its lat and lon.";
-        return Failure::from(why).into();
-    }
     let at = reply.add_step(Step::Map(step.clone()));
 
     // the geocoder one place at a time, as Nominatim asks; then the cards, all at once
