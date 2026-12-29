@@ -1301,6 +1301,44 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_reply_that_isn_t_json_keeps_the_store_from_nothing_but_its_own_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for id in ["before", "cut", "after"] {
+            store.save_conversation(chat(id), true).unwrap();
+            let reply: Message = serde_json::from_value(json!({"id": id, "parent": null,
+                "role": "assistant", "content": "It's on", "finish": "running", "steps": [
+                    {"kind": "image", "state": "running", "background": true}]}))
+            .unwrap();
+            store.save_message(id, reply).unwrap();
+        }
+        // cut short, as by a disk that filled
+        let cut = "UPDATE messages SET body = substr(body, 1, length(body) / 2) WHERE id = 'cut'";
+        assert_eq!(store.connect().unwrap().execute(cut, []).unwrap(), 1);
+        drop(store);
+
+        let store = Store::open(dir.path()).unwrap();
+        for id in ["before", "after"] {
+            let (_, messages) = store.conversation(id).unwrap();
+            assert_eq!(messages[0].body["finish"], "incomplete", "{id}");
+            assert_eq!(messages[0].body["steps"][0]["state"], "err", "{id}");
+        }
+        assert_eq!(store.conversations(None).unwrap().len(), 3);
+        assert_eq!(store.conversations(Some("on")).unwrap().len(), 3);
+        assert!(store.conversation("cut").is_err());
+        // and it opens again, with the reply as it is
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        // the chat can be thrown away
+        store.bin_conversation("cut", 1, |_| false).unwrap();
+        assert_eq!(
+            store.empty_bin(&["cut".into()], |_| false).unwrap(),
+            ["cut"]
+        );
+        assert_eq!(store.conversations(None).unwrap().len(), 2);
+    }
+
+    #[test]
     fn a_message_is_saved_and_edited_in_its_place_in_the_tree() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();

@@ -106,10 +106,13 @@ impl Store {
         // Do this outside the migration transaction. A second opener can encounter a reader
         // of the old journal mode, so let SQLite wait for it.
         db.write_to_a_log()?;
-        // a reply being written when the server stopped won't be finished
+        warn_of_unreadable_messages(&db);
+        // a reply being written when the server stopped won't be finished. One whose body isn't
+        // JSON is passed over: reading it in SQL is an error, which would end the opening.
         db.execute(
             "UPDATE messages SET body = json_set(body, '$.finish', ?1)
-             WHERE role = 'assistant' AND json_extract(body, '$.finish') = ?2",
+             WHERE role = 'assistant'
+                 AND CASE WHEN json_valid(body) THEN json_extract(body, '$.finish') END = ?2",
             [Finish::Incomplete.word(), Finish::Running.word()],
         )?;
         // nor a picture ComfyUI was making for one in the background
@@ -161,7 +164,28 @@ fn in_a_turn(db: &mut Db, write: impl FnOnce(&Writing<'_>) -> Result<()>) -> Res
     Ok(())
 }
 
-/// How long a temporary file goes unwritten before it's taken for one a stopped server left: well
+/// Says in the log which messages can't be read, as their body isn't JSON (cut short, say): each
+/// keeps its chat from opening, and nothing else says which it is.
+fn warn_of_unreadable_messages(db: &Db) {
+    let unreadable = || -> Result<Vec<(String, String)>> {
+        let mut stmt =
+            db.prepare("SELECT conversation_id, id FROM messages WHERE NOT json_valid(body)")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    match unreadable() {
+        Ok(messages) => {
+            for (conversation, id) in messages {
+                tracing::warn!(
+                    "message {id} in conversation {conversation} can't be read: what is kept \
+                     of it isn't JSON. Its chat doesn't open until it is put right or removed."
+                );
+            }
+        }
+        Err(error) => tracing::warn!("could not look for messages that can't be read: {error}"),
+    }
+}
+
 /// past the longest a download may take (`download.rs`).
 const STRAY_AFTER: Duration = Duration::from_secs(60 * 60);
 
