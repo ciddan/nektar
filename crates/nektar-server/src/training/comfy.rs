@@ -22,6 +22,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::base_models::base_model;
 use super::files::{Named, TrainingFiles, mime, run_folder, whats_there};
 use super::parts::Parts;
 use crate::App;
@@ -30,8 +31,6 @@ use crate::paths::only_names;
 use crate::store::{FileKind, Training, TrainingFile};
 use crate::store_routes::{read_body, result};
 
-/// What LoraManager calls the base models trained on, by their Hugging Face repository.
-const BASE_MODELS: [(&str, &str); 1] = [("krea/Krea-2-Raw", "Krea 2")];
 /// What the files of a LoRA end in, besides its preview's.
 const LORA_ENDINGS: [&str; 2] = ["safetensors", "metadata.json"];
 const PREVIEW_ENDINGS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
@@ -327,10 +326,9 @@ async fn tell(
     if let Some(trigger) = config.trigger_word() {
         what["civitai"] = json!({"trainedWords": [trigger]});
     }
-    let repo = config.model();
-    let known = BASE_MODELS.iter().find(|(of, _)| Some(*of) == repo);
-    if let Some((_, base_model)) = known {
-        what["base_model"] = json!(base_model);
+    let known = config.model().and_then(base_model);
+    if let Some(known) = known {
+        what["base_model"] = json!(known.in_lora_manager);
     }
     app.comfy.describe_lora(base, path, what).await?;
     if known.is_none() {

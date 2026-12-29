@@ -41,6 +41,7 @@ use super::toolkit::{Answers, Job, Toolkit};
 use super::train::{Look, Trainer};
 use crate::serve_settings::{RunPodLimits, RunPodSettings};
 use crate::store::{Approved, Error, FileKind, Files, POD_PREFIX, Pod, PodState, Rental, Training};
+use crate::training::base_models::{BaseModel, base_model};
 use crate::{App, Config, random_hex, serve_settings};
 
 const MINUTE: i64 = 60_000;
@@ -65,24 +66,6 @@ const PRICE_SLACK: f64 = 0.005;
 /// So many minutes, in ms.
 fn minutes(n: u32) -> i64 {
     i64::from(n) * MINUTE
-}
-
-/// A base model a pod has to download, by its Hugging Face repository.
-struct BaseModel {
-    repo: &'static str,
-    /// its one file, and that file's size
-    file: &'static str,
-    bytes: u64,
-}
-
-const BASE_MODELS: [BaseModel; 1] = [BaseModel {
-    repo: "krea/Krea-2-Raw",
-    file: "raw.safetensors",
-    bytes: 26_300_000_000,
-}];
-
-fn base_model(repo: &str) -> Option<&'static BaseModel> {
-    BASE_MODELS.iter().find(|model| model.repo == repo)
 }
 
 impl BaseModel {
