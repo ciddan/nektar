@@ -27,7 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 
 use crate::fetch::Registries;
-use crate::net::is_public;
+use crate::net::{Nat64, is_public};
 
 /// The longest a request's head may be.
 const MAX_HEAD: usize = 8 * 1024;
@@ -534,7 +534,7 @@ async fn open(head: &str, allowed: &[Allowed]) -> Result<(TcpStream, String, u16
     let addresses: Vec<SocketAddr> =
         match tokio::time::timeout(WAIT, tokio::net::lookup_host((host.as_str(), port))).await {
             Ok(Ok(found)) => found
-                .filter(|a| entry.any_address || is_public(a.ip()))
+                .filter(|a| entry.any_address || is_public(a.ip(), Nat64::AsInside))
                 .collect(),
             _ => return Err(refused("its name couldn't be resolved")),
         };

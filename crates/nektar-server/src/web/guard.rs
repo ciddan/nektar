@@ -10,7 +10,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::Url;
 
 use super::WebError;
-use crate::net::is_public;
+use crate::net::{Nat64, is_public};
 
 /// An address the page may open: http or https, and, when it names a literal address, a public
 /// one. Names are checked when they're resolved, by [`PublicResolver`].
@@ -20,10 +20,10 @@ pub(super) fn check_literal_address(url: &Url) -> Result<(), String> {
     }
     match url.host() {
         None => Err("http and https links only".into()),
-        Some(url::Host::Ipv4(ip)) if !is_public(ip.into()) => {
+        Some(url::Host::Ipv4(ip)) if !is_public(ip.into(), Nat64::Refused) => {
             Err(format!("not a public address: {ip}"))
         }
-        Some(url::Host::Ipv6(ip)) if !is_public(ip.into()) => {
+        Some(url::Host::Ipv6(ip)) if !is_public(ip.into(), Nat64::Refused) => {
             Err(format!("not a public address: {ip}"))
         }
         Some(_) => Ok(()),
@@ -58,7 +58,7 @@ async fn public_addresses(name: &str) -> Result<Vec<SocketAddr>, Resolution> {
     if addresses.is_empty() {
         return Err(Resolution::Failed(format!("no address for {name}")));
     }
-    if addresses.iter().any(|a| !is_public(a.ip())) {
+    if addresses.iter().any(|a| !is_public(a.ip(), Nat64::Refused)) {
         return Err(Resolution::NotPublic(format!(
             "not a public address: {name}"
         )));

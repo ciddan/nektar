@@ -4,15 +4,30 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+/// What is made of an address in `64:ff9b::/96`, NAT64's well-known prefix. On a network with
+/// IPv6 alone that is how a name whose server has IPv4 alone resolves, the IPv4 address being the
+/// last 32 bits.
+///
+/// The two who ask differ, as they did before there was one judge for both; which of them is
+/// right is for the security review to decide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nat64 {
+    /// it is as public as the IPv4 address inside: for installs (fetch_proxy.rs)
+    AsInside,
+    /// it isn't public, whatever is inside: for pages, downloads and the map's services
+    /// (web/guard.rs)
+    Refused,
+}
+
 /// Whether `ip` is an address on the internet: not this machine's, a private network's,
 /// link-local, shared (as Tailscale's), for documentation or benchmarks, multicast, reserved, nor
 /// one that hides another address that isn't public.
-pub fn is_public(ip: IpAddr) -> bool {
+pub fn is_public(ip: IpAddr, nat64: Nat64) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_v4(ip),
         IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
             Some(v4) => is_public_v4(v4),
-            None => is_public_v6(ip),
+            None => is_public_v6(ip, nat64),
         },
     }
 }
@@ -39,8 +54,12 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || a >= 240)
 }
 
-fn is_public_v6(ip: Ipv6Addr) -> bool {
+fn is_public_v6(ip: Ipv6Addr, nat64: Nat64) -> bool {
     let s = ip.segments();
+    if nat64 == Nat64::AsInside && s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let [.., a, b, c, d] = ip.octets();
+        return is_public_v4(Ipv4Addr::new(a, b, c, d));
+    }
     // 6to4: the IPv4 address it reaches is the 32 bits after the prefix
     if s[0] == 0x2002 {
         let [_, _, a, b, c, d, ..] = ip.octets();
@@ -51,7 +70,7 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         // IPv4-compatible (::a.b.c.d), long deprecated
         || s[..6] == [0; 6]
-        // NAT64, which hides an IPv4 address
+        // NAT64, which hides an IPv4 address, and a network's own (64:ff9b:1::/48)
         || (s[0] == 0x64 && s[1] == 0xff9b)
         // unique local
         || (s[0] & 0xfe00) == 0xfc00
@@ -107,8 +126,8 @@ mod tests {
         "240.0.0.0 255.255.255.255 |",
         // unspecified, loopback, IPv4-compatible
         ":: ::ffff:ffff | ::1:0:0",
-        // NAT64
-        "64:ff9b:: 64:ff9b:ffff:ffff:ffff:ffff:ffff:ffff | 64:ff9a:ffff::1 64:ff9c::",
+        // around NAT64's well-known prefix, a network's own among them; the prefix itself is below
+        "64:ff9b::1:0:0 64:ff9b:ffff:ffff:ffff:ffff:ffff:ffff | 64:ff9a:ffff::1 64:ff9c::",
         // Teredo
         "2001:: 2001:0:ffff:ffff:ffff:ffff:ffff:ffff | 2001:1::",
         // documentation
@@ -121,16 +140,44 @@ mod tests {
         "ff00:: ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff |",
     ];
 
+    /// Whether `text` is public to both who ask, who make the same of it.
+    fn is_public_to_both(text: &str) -> bool {
+        let judged = [Nat64::AsInside, Nat64::Refused].map(|nat64| is_public(ip(text), nat64));
+        assert_eq!(judged[0], judged[1], "{text}");
+        judged[0]
+    }
+
     #[test]
     fn no_address_of_these_ranges_is_public_and_those_beside_them_are() {
         for range in NOT_PUBLIC {
             let (inside, beside) = range.split_once('|').unwrap();
             for inside in inside.split_whitespace() {
-                assert!(!is_public(ip(inside)), "{inside}");
+                assert!(!is_public_to_both(inside), "{inside}");
             }
             for beside in beside.split_whitespace() {
-                assert!(is_public(ip(beside)), "{beside}");
+                assert!(is_public_to_both(beside), "{beside}");
             }
+        }
+    }
+
+    #[test]
+    fn nat64_s_well_known_prefix_is_as_the_address_inside_to_installs_and_refused_to_pages() {
+        for (inside, public) in [
+            ("0.0.0.0", false),
+            ("10.1.2.3", false),
+            ("100.100.100.100", false),
+            ("127.0.0.1", false),
+            ("169.254.169.254", false),
+            ("192.88.99.1", false),
+            ("192.168.1.1", false),
+            ("255.255.255.255", false),
+            ("1.1.1.1", true),
+            ("104.16.0.1", true),
+            ("223.255.255.255", true),
+        ] {
+            let outer = ip(&format!("64:ff9b::{inside}"));
+            assert_eq!(is_public(outer, Nat64::AsInside), public, "{inside}");
+            assert!(!is_public(outer, Nat64::Refused), "{inside}");
         }
     }
 
@@ -146,17 +193,14 @@ mod tests {
             ("2002:c0a8:0101::1", false),
             ("2002:a9fe:a9fe::1", false),
             ("2002:6810:1::1", true),
-            // NAT64 and Teredo, whatever they hide
-            ("64:ff9b::a9fe:a9fe", false),
-            ("64:ff9b::7f00:1", false),
-            ("64:ff9b::6810:1", false),
-            ("64:ff9b:1::1", false),
+            // a network's own NAT64 and Teredo, whatever they hide
+            ("64:ff9b:1::6810:1", false),
             ("2001:0:4136:e378::1", false),
             // IPv4-compatible
             ("::7f00:1", false),
             ("::8.8.8.8", false),
         ] {
-            assert_eq!(is_public(ip(outer)), public, "{outer}");
+            assert_eq!(is_public_to_both(outer), public, "{outer}");
         }
     }
 
@@ -168,7 +212,7 @@ mod tests {
             "fd7a:115c:a1e0::1",
             "fec0::1",
         ] {
-            assert!(!is_public(ip(private)), "{private}");
+            assert!(!is_public_to_both(private), "{private}");
         }
         for public in [
             "1.1.1.1",
@@ -178,7 +222,7 @@ mod tests {
             "2606:4700:4700::1111",
             "2606:4700::6810:1",
         ] {
-            assert!(is_public(ip(public)), "{public}");
+            assert!(is_public_to_both(public), "{public}");
         }
     }
 }
