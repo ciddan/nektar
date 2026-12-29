@@ -194,6 +194,30 @@ async fn more_trainings_join_the_pod_until_they_would_cost_more_than_approved() 
 }
 
 #[tokio::test]
+async fn a_note_of_a_training_comes_once_its_chat_can_be_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, runpod) = nektar_that_trains(dir.path()).await;
+    let step = chat_asks_to_train(&nektar, "chat", &["mira"], 1000).await;
+    let approved = approve_ask(&nektar, &step, json!({"rent": approval()})).await;
+    assert_eq!(approved.status, 200, "{}", approved.text());
+    messages_when(&nektar, "chat", 4).await;
+    all_quiet(&nektar).await;
+    training_is(&nektar, "mira", "training").await;
+
+    let data = nektar.dir.path().join("data/nektar.db");
+    let db = rusqlite::Connection::open(data).unwrap();
+    db.execute_batch("ALTER TABLE messages RENAME TO messages_away")
+        .unwrap();
+    runpod.set_job("mira", |job| job.status = "completed".to_owned());
+    training_is(&nektar, "mira", "done").await;
+    a_few_looks(&runpod).await;
+    db.execute_batch("ALTER TABLE messages_away RENAME TO messages")
+        .unwrap();
+    let messages = messages_when(&nektar, "chat", 5).await;
+    assert_eq!(messages[4]["what"], "done", "{messages:?}");
+}
+
+#[tokio::test]
 async fn a_reply_stopped_before_it_says_how_to_connect_leaves_that_to_the_note() {
     let dir = tempfile::tempdir().unwrap();
     let (nektar, _runpod) = nektar_that_trains(dir.path()).await;

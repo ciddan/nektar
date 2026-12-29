@@ -166,6 +166,44 @@ async fn a_model_that_can_t_see_pictures_gets_the_note_alone_before_the_next_que
 }
 
 #[tokio::test]
+async fn a_note_the_store_failed_to_keep_comes_after_the_next_reply() {
+    let (nektar, _comfy) = nektar_with_workflow().await;
+    let data = nektar.dir.path().join("data/nektar.db");
+    let db = rusqlite::Connection::open(data).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON messages
+         WHEN NEW.role = 'user' AND NEW.id <> 'q1' AND NEW.id <> 'q2'
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+    )
+    .unwrap();
+    nektar
+        .flm
+        .call_tool("use_skill", json!({"name": "Portraits"}));
+    nektar.flm.call_tool(
+        "generate_image",
+        json!({"skill": "Portraits", "file": "portrait.json"}),
+    );
+    let settings = json!({"model": "qwen3:0.6b", "web": false});
+    let start = turn_request(
+        "chat",
+        question("q1", None, "A fox"),
+        "r1",
+        settings.clone(),
+    );
+    whole_turn(&nektar, start).await;
+    let made = |reply: &Value| reply["steps"][0]["state"] == "ok";
+    once_saved(&nektar, "chat", "r1", made).await;
+    all_quiet(&nektar).await;
+
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    let next = question("q2", Some("r1"), "And now?");
+    whole_turn(&nektar, turn_request("chat", next, "r2", settings)).await;
+    let messages = messages_when(&nektar, "chat", 5).await;
+    let note = messages.iter().find(|m| m["event"] == "picture");
+    assert_eq!(note.unwrap()["about"], "r1", "{messages:?}");
+}
+
+#[tokio::test]
 async fn the_note_goes_on_the_branch_the_picture_was_asked_on() {
     let (nektar, comfy) = nektar_with_workflow().await;
     comfy.state.lock().unwrap().hold = true;

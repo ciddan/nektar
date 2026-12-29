@@ -272,7 +272,8 @@ pub fn post_waiting(app: Arc<App>) -> futures_util::future::BoxFuture<'static, (
     })
 }
 
-/// Posts a job's note, and starts the look; false when the runner is busy.
+/// Posts a job's note, and starts the look; false when the runner is busy, or the store failed: it
+/// is tried again as the next turn ends.
 async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     let (note_text, state, pictures, skip_look) = {
         let now = job.now.lock();
@@ -306,9 +307,9 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
         answered: look.then(|| job.settings.clone()),
     };
     match put_in_chat(app, note).await {
-        Posted::Busy => return false,
+        Posted::Busy | Posted::Failed => return false,
         // the reply is gone, or its chat is in the bin, and the note with it
-        Posted::Nowhere | Posted::Failed => finish(job, End::default()),
+        Posted::Nowhere => finish(job, End::default()),
         Posted::Quiet(note) => finish(job, End::note(&note)),
         Posted::Answered { note, answer, turn } => finish(job, End::look(&note, &answer, &turn)),
     }

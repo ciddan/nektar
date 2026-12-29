@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use super::begin::start_reply;
 use super::{Begun, Kind, TurnSettings, empty_reply};
 use crate::App;
-use crate::store::{Message, Role, Store, TrainingNote, now_ms};
+use crate::store::{Error, Message, Role, Store, TrainingNote, now_ms};
 
 /// A note to put in a chat.
 pub(super) struct Note {
@@ -40,7 +40,7 @@ pub(super) enum Posted {
     Busy,
     /// the reply it is about is gone, its chat is in the bin, or the chat was told another way
     Nowhere,
-    /// the store failed, which is logged
+    /// the store failed, which is logged: later too
     Failed,
     Quiet(Message),
     /// with the model's answer, which the turn writes
@@ -49,6 +49,19 @@ pub(super) enum Posted {
         answer: Message,
         turn: String,
     },
+}
+
+impl Posted {
+    /// What came of a note that couldn't be put in its chat.
+    fn not(error: &Error) -> Self {
+        match error {
+            Error::Missing(_) | Error::Invalid(_) => Posted::Nowhere,
+            Error::Conflict(_) | Error::Internal(_) => {
+                tracing::warn!("putting a note in a chat: {error}");
+                Posted::Failed
+            }
+        }
+    }
 }
 
 /// Puts a note in its chat, and has the model answer it, if it is to.
@@ -85,9 +98,12 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
             store.branch_end_from(&id, &about)
         })
         .await;
-    let Ok(Some(end)) = end else {
-        app.turns.forget(&turn);
-        return Posted::Nowhere;
+    let end = match end {
+        Ok(Some(end)) => end,
+        nowhere => {
+            app.turns.forget(&turn);
+            return nowhere.map_or_else(|error| Posted::not(&error), |_| Posted::Nowhere);
+        }
     };
     let created = now_ms();
     let note = Message {
@@ -97,10 +113,6 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
         role: Role::User,
         content: text,
         body,
-    };
-    let failed = |error| {
-        tracing::warn!("saving a note in a chat: {error}");
-        Posted::Failed
     };
 
     let (Some(answer_id), Some(settings)) = (answer_id, answered) else {
@@ -112,7 +124,7 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
         app.turns.forget(&turn);
         return match posted {
             Ok(_) => Posted::Quiet(note),
-            Err(error) => failed(error),
+            Err(error) => Posted::not(&error),
         };
     };
     // the answer: written as the reply the note is about was
@@ -123,7 +135,7 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
         Ok((begun.save(store, entry, None)?, ()))
     };
     if let Err(error) = start_reply(app, &turn, settings, None, save).await {
-        return failed(error);
+        return Posted::not(&error);
     }
     Posted::Answered {
         note,
