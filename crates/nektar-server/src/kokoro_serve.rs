@@ -227,7 +227,7 @@ impl KokoroServe {
         }
         // asked for only once it runs: a start may take another port
         let url = || self.url().unwrap_or_default();
-        if self.managed.supervisor.state() == Some(State::Running) {
+        if self.answers() && !self.managed.is_starting() {
             return Ok(url());
         }
         let since = Instant::now();
@@ -235,10 +235,11 @@ impl KokoroServe {
         let _ = timeout(START_TIMEOUT, self.managed.started()).await;
         self.managed.settled().await;
         loop {
-            match self.managed.supervisor.state() {
-                None => return Err(self.trouble()),
-                Some(State::Running) => return Ok(url()),
-                Some(State::Starting) => {}
+            if self.answers() {
+                return Ok(url());
+            }
+            if self.managed.supervisor.state().is_none() {
+                return Err(self.trouble());
             }
             let left = START_TIMEOUT.saturating_sub(since.elapsed());
             if left.is_zero() {
@@ -250,6 +251,12 @@ impl KokoroServe {
                 sleep(POLL).await;
             }
         }
+    }
+
+    /// Whether the one nektar started answers, and isn't on its way out.
+    fn answers(&self) -> bool {
+        let supervisor = &self.managed.supervisor;
+        supervisor.state() == Some(State::Running) && !supervisor.is_stopping()
     }
 
     /// Why speech can't be had now, without waiting: off, or a Kokoro nektar runs that has
@@ -446,6 +453,55 @@ mod tests {
         let ready = timeout(Duration::from_secs(10), kokoro.ready()).await;
         assert_eq!(ready.expect("the start ends"), Ok(kokoro.url().unwrap()));
         assert_eq!(kokoro.managed.supervisor.state(), Some(State::Running));
+        kokoro.stop().await;
+    }
+
+    /// Answers as Kokoro's voice list, where it is asked for now.
+    async fn has_voices(kokoro: &KokoroServe) -> fake_flm::Served {
+        let port = kokoro.url().unwrap().rsplit(':').next().unwrap().to_owned();
+        let app = axum::Router::new().route("/v1/audio/voices", axum::routing::get(|| async {}));
+        fake_flm::serve(port.parse().unwrap(), app).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn speech_asked_for_while_kokoro_is_restarted_goes_to_the_one_started_since() {
+        let dir = tempfile::tempdir().unwrap();
+        // the first goes only once it may, whatever signal it gets, or once the test has ended
+        let (up, go) = (dir.path().join("up"), dir.path().join("go"));
+        let kokoro = kokoro(
+            dir.path(),
+            &format!(
+                "[ -e {up} ] && exec sleep 30; trap : TERM; touch {up}; \
+                 while [ -e {up} ] && [ ! -e {go} ]; do sleep 0.02; done",
+                up = up.display(),
+                go = go.display()
+            ),
+        );
+        kokoro.start_at_launch().await;
+        let first = kokoro.url().unwrap();
+        // (it stays, so the next Kokoro finds its port taken)
+        let _voices = has_voices(&kokoro).await;
+        until("up", || up.exists()).await;
+        assert_eq!(kokoro.ready().await, Ok(first.clone()));
+
+        let restarting = tokio::spawn({
+            let kokoro = kokoro.clone();
+            async move { kokoro.restart().await }
+        });
+        until("being stopped", || kokoro.managed.supervisor.is_stopping()).await;
+        let asked = kokoro.ready();
+        tokio::pin!(asked);
+        assert!(
+            futures_util::poll!(&mut asked).is_pending(),
+            "it is on its way out"
+        );
+        std::fs::write(&go, "").unwrap();
+        restarting.await.unwrap().unwrap();
+        let next = kokoro.url().unwrap();
+        assert_ne!(next, first);
+        let _voices = has_voices(&kokoro).await;
+        let ready = timeout(Duration::from_secs(20), asked).await;
+        assert_eq!(ready.expect("the start ends"), Ok(next));
         kokoro.stop().await;
     }
 
