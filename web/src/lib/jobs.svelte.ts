@@ -87,6 +87,8 @@ function apply(job: Job, event: JobEvent) {
     case 'end':
       if (event.note) void noteArrived(job.conversation, event.note, event.reply, event.turn)
       break
+    default:
+      event satisfies never
   }
 }
 

@@ -224,6 +224,10 @@ function applyEvent(conv: Conv, into: Writing | null, event: TurnEvent) {
     case 'end':
       if (event.reply) Object.assign(a, event.reply)
       break
+    case 'landed':
+      break // a background job's (jobs.svelte.ts)
+    default:
+      event satisfies never
   }
 }
 
