@@ -59,9 +59,21 @@ function blank(key: string): Draft {
   return { key, text: '', skill: null, images: [], docs: [], readingImages: 0 }
 }
 
-/** The open chat's draft, which the composer shows and edits; none, with no key, until one is
- * opened. */
-export const composer = $state({ draft: blank('') })
+export const composer = $state({
+  /** the open chat's draft, which the composer shows and edits; none, with no key, until one is
+   * opened */
+  draft: blank(''),
+  /** what was last said about a message, for three seconds, in the line under the box */
+  said: '',
+})
+
+/** Says `message` in the line under the message box. */
+export function say(message: string) {
+  composer.said = message
+  setTimeout(() => {
+    if (composer.said === message) composer.said = ''
+  }, 3000)
+}
 
 /** The drafts this page holds, each with what stops its saving. Only the open one, and those
  * still reading an attachment, are kept: another is read from the server when it is opened. */

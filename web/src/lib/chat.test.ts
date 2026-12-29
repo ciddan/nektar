@@ -8,8 +8,10 @@ let server = eventServer()
 const { joinTurn, noteArrived, submit } = await import('./chat.svelte')
 const { fromStored } = await import('./conv-tree')
 const { store } = await import('./convs.svelte')
+const { composer } = await import('./drafts.svelte')
 const { loadQueue, queue } = await import('./queue.svelte')
 const { settings } = await import('./settings.svelte')
+const { saveErrors } = await import('./store-writes.svelte')
 const { chat, turnSettings } = await import('./turn-state.svelte')
 
 const message = (id: string, parent: string | null, more: Partial<Msg> = {}): Msg => ({
@@ -211,6 +213,7 @@ test('a question that can’t be queued doesn’t end the turn followed by then'
     'alone',
     () => new Promise((resolve) => (refuse = () => resolve(refusal(500, 'The disk is full.')))),
   )
+  server.answering = 'c'
   refuse?.()
   // the question and why it wasn't answered are beside the turn's, whose reply is written on
   const beside = () => store.cur?.branches.map((m) => [m.content, m.error])
@@ -222,12 +225,30 @@ test('a question that can’t be queued doesn’t end the turn followed by then'
   )
   expect(chat.busy).toBe(true)
   expect(contents()).toEqual(['first', 'one', 'second', ''])
+  // and the user is told
+  await until(() => expect(composer.said).toContain('The disk is full.'))
+  // the server goes on with its queue once that reply is written
+  server.answers['GET /turns'] = () => [
+    { turn: 'next', kind: 'compact', conversation: 'c', reply: '', first: '', running: true },
+  ]
   await writes(begun('a6', 'q5'), 'two')
   await until(() => expect(chat.busy).toBe(false))
-  // the page has saved its own two, and not the reply the server writes
-  const put = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')
-  const messages = put.map(([path]) => String(path).split('/messages/')[1]).filter(Boolean)
-  expect(messages).toEqual(store.cur?.branches.map((m) => m.id))
+  await pass(3000)
+  const puts = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([, init]) => init?.method === 'PUT')
+      .map(([path, init]) => ({ path: String(path), body: JSON.parse(init?.body as string) }))
+  expect(puts()).toEqual([])
+  // then the page saves its own two, and not the reply the server wrote, nor a branch to show
+  server.answering = ''
+  server.answers['GET /turns'] = () => []
+  await pass(1000)
+  const ids = store.cur?.branches.map((m) => m.id) ?? []
+  await until(() => expect(puts()).toHaveLength(3))
+  expect(puts().map(({ path }) => path.split('/messages/')[1])).toEqual([undefined, ...ids])
+  expect(puts()[0]?.body).not.toHaveProperty('leaf')
+  expect(saveErrors.size).toBe(0)
 })
 
 test('a turn the server lists before its question is saved is followed once it is', async () => {

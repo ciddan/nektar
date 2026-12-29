@@ -43,9 +43,9 @@ import {
   type Phase,
 } from './turn-state.svelte'
 import { findSkill } from './skills.svelte'
-import { composer } from './drafts.svelte'
+import { composer, say } from './drafts.svelte'
 import { playSession, speaking, unlock } from './speech-player.svelte'
-import { errorMessage } from './util'
+import { errorMessage, sleep } from './util'
 
 /**
  * A summary of the shown branch's messages before `m`, for a conversation forked from it: the
@@ -355,18 +355,25 @@ async function startReply(
     // Nektar answers elsewhere, as another page asked: the question waits in the queue
     const elsewhere =
       kind === 'send' && !ctl.signal.aborted && e instanceof RequestError && e.status === 409
-    if (elsewhere && (await queueInstead(cur, at, chosen))) return null
+    const unqueued = elsewhere ? await queueInstead(cur, at, chosen) : null
+    if (elsewhere && !unqueued) return null
     // not started: the page keeps what it showed, as it would a turn that failed
     if (ctl.signal.aborted) a.finish = 'aborted'
     else {
       a.finish = 'error'
       a.error = 'Error: ' + errorMessage(e)
     }
-    // (the page's turn was over before the question was queued, and it may follow another by now)
-    if (!elsewhere) turnEnded(a)
+    if (!unqueued) turnEnded(a)
     else {
+      // (the page's turn was over before the question was to be queued: it may follow another now)
       if (!chat.busy) chat.phase = 'error'
       void loadQueue()
+      if (cur.messages.at(-1)?.id !== a.id) {
+        say(unqueued + ' · It is beside the question being answered.')
+        void saveBeside(cur, written)
+        return null
+      }
+      say(unqueued)
     }
     saveMessages(cur, written)
     return null
@@ -375,16 +382,29 @@ async function startReply(
 }
 
 /** The question at `at`, sent while Nektar answered elsewhere, queued in place of its reply.
- * False when it couldn't be: the question and its reply are back, beside what came meanwhile. */
-async function queueInstead(cur: Conv, at: number, skill: string | null): Promise<boolean> {
+ * Answers why it couldn't be, or null: the question and its reply are back then, beside what came
+ * meanwhile. */
+async function queueInstead(cur: Conv, at: number, skill: string | null): Promise<string | null> {
   const [question, reply] = cur.messages.splice(at)
   finish('idle')
   const { content, images, docs, files } = $state.snapshot(question!) as Msg
   const why = await enqueue(content, { images, docs, files }, skill, { conv: cur })
-  if (!why) return true
-  place(cur, question!)
-  place(cur, reply!)
-  return false
+  if (why) {
+    place(cur, question!)
+    place(cur, reply!)
+  }
+  return why
+}
+
+/** Saves messages beside the branch `conv` shows, once Nektar has answered in it, its queue too:
+ * until then the server takes none. */
+async function saveBeside(conv: Conv, written: Msg[]) {
+  for (;;) {
+    if (chat.busy) await turnOver()
+    else if (await runningTurn(conv.id).catch(() => undefined)) await sleep(1000)
+    else if (!chat.busy) break
+  }
+  saveMessages(conv, written, true)
 }
 
 /**

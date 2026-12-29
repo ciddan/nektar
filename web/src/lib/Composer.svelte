@@ -22,7 +22,7 @@
   import { chatLevel, chatRemembers, chatSpeaks, chooseMemories, chooseReasoning, chooseSpeak, store } from './convs.svelte'
   import { inApp, onDroppedFiles, pastedFiles, pastesFileAddresses } from './desktop'
   import { dismissable } from './dismissable'
-  import { composer, draftKey, openDraft, saveDraftNow } from './drafts.svelte'
+  import { composer, draftKey, openDraft, saveDraftNow, say } from './drafts.svelte'
   import { NO_RUNNER, chosen, engine, readsImages, refresh } from './engine.svelte'
   import Icon from './Icon.svelte'
   import Mascot from './mascot/Mascot.svelte'
@@ -78,16 +78,8 @@
   const SEND_AFTER = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter'
   const STEER_KEYS = `Enter to steer · ${SEND_AFTER} to send after · Esc to stop`
 
-  /** what was last said about the message, for three seconds */
-  let said = $state('')
-  function say(message: string) {
-    said = message
-    setTimeout(() => {
-      if (said === message) said = ''
-    }, 3000)
-  }
   const hint = $derived.by(() => {
-    if (said) return said
+    if (composer.said) return composer.said
     if (answeringHere()) return touch ? '' : STEER_KEYS
     return chat.busy ? ELSEWHERE : keysHint
   })

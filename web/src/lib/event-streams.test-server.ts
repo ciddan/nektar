@@ -38,6 +38,9 @@ export function eventServer() {
     streams: [] as OpenStream[],
     answers: {} as Record<string, Answer>,
     gone: false,
+    /** the conversation the server is writing a reply in: it takes no message into it meanwhile,
+     * nor which branch it shows */
+    answering: '',
     away: false,
     /** the page is shown again, or hidden */
     show(visible: boolean) {
@@ -57,6 +60,11 @@ export function eventServer() {
     'fetch',
     vi.fn(async (path: string, init?: RequestInit) => {
       if (server.away) throw new TypeError('Failed to fetch')
+      const saves = /^\/store\/conversations\/([^/]+)(\/messages\/)?/.exec(path)
+      if (init?.method === 'PUT' && saves?.[1] === server.answering) {
+        if (saves[2] || 'leaf' in JSON.parse(init.body as string))
+          return refusal(409, 'Nektar is answering in this conversation.')
+      }
       const answer = server.answers[`${init?.method ?? 'GET'} ${path.split('?')[0]}`]
       if (answer) {
         const sent = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined

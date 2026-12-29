@@ -390,10 +390,11 @@ export function keepCur(firstText: string, conv = store.cur) {
 }
 
 /** Saves `written` of the conversation's messages, and the conversation itself with the branch it
- * shows. A write that fails goes on from the message it stopped at. */
-export function saveMessages(conv: Conv, written: Msg[]) {
+ * shows, unless they are `beside` that one. A write that fails goes on from the message it stopped
+ * at. */
+export function saveMessages(conv: Conv, written: Msg[], beside = false) {
   conv.updated = Date.now()
-  const summary = withLeaf(conv)
+  const summary = beside ? summaryOf(conv) : withLeaf(conv)
   const messages = $state.snapshot(written) as Msg[]
   let summarySaved = false
   let saved = 0
