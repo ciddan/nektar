@@ -533,8 +533,8 @@ picks among them. The test of speech's pacing holds both sides without a sleep: 
 for more than 2 s ahead of the listener, and none after the audio before it has run out.
 
 As the first agent measured it: run by itself, the suite passed 5 times of 5 on `main` and 8 of 10
-on the branch; with 4 copies at once, 1 of 20 and 33 of 40. That was before the last commits of the
-branch, and it wasn't run under load after them. What it named of the failures on the branch:
+on the branch; with 4 copies at once, 1 of 20 and 34 of 40. That was before the last commits of the
+branch, and it wasn't run under load after them. The failures on the branch, all of them:
 
 - A chat that asked for a training while the watcher looked could be told of the pod twice: 2 of
   the 10 runs, and 2 of the 40. A race in the server, fixed since ("Found while fixing").
