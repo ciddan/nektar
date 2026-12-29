@@ -8,7 +8,8 @@
 // message to the conversation's leaf: `messages` holds that branch, in order, and `branches` the
 // messages of the others.
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
-import type { Conv, ConvSummary, Msg, StoredConv } from './conv-types'
+import { fromStored, splitBranch, summaryOf } from './conv-tree'
+import type { Conv, ConvSummary, Msg } from './conv-types'
 import { forgetDraft } from './drafts.svelte'
 import { RequestError } from './http'
 import { findPrompt } from './prompts.svelte'
@@ -30,40 +31,6 @@ import {
 } from './store-api'
 import type { Reasoning } from './server-types'
 import { afterWrites, hasWrites, queueWrite } from './store-writes.svelte'
-
-/** A new message, to follow the shown branch's last. */
-export function newMsg(conv: Conv, fields: Pick<Msg, 'role' | 'content'> & Partial<Msg>): Msg {
-  return {
-    id: crypto.randomUUID(),
-    parent: conv.messages.at(-1)?.id ?? null,
-    created: Date.now(),
-    ...fields,
-  }
-}
-
-/** The branch to `leaf` out of all of a conversation's messages, and the others. Without a
- * leaf that is one of them, the branch to the newest message. */
-function splitBranch(all: Msg[], leaf: string | null | undefined) {
-  const byId = new Map(all.map((m) => [m.id, m]))
-  const newest = all.reduce<Msg | undefined>(
-    (n, m) => (!n || m.created >= n.created ? m : n),
-    undefined,
-  )
-  let at = (leaf ? byId.get(leaf) : undefined) ?? newest
-  const shown: Msg[] = []
-  while (at && !shown.includes(at)) {
-    shown.push(at)
-    at = at.parent ? byId.get(at.parent) : undefined
-  }
-  shown.reverse()
-  const on = new Set(shown)
-  return { messages: shown, branches: all.filter((m) => !on.has(m)) }
-}
-
-/** The page's conversation from the server's. */
-export function fromStored({ leaf, messages, ...summary }: StoredConv): Conv {
-  return { ...summary, ...splitBranch(messages, leaf) }
-}
 
 export const store = $state({
   /** the server's list, for the sidebar: all, or those matching the search */
@@ -90,29 +57,6 @@ const gone = new SvelteSet<string>()
 // Only the latest list and the latest conversation asked for are shown.
 let listRequest = 0
 let openRequest = 0
-
-/** The conversation without its messages, as the server's list has it. */
-export const summaryOf = ({
-  id,
-  title,
-  created,
-  updated,
-  promptId,
-  reasoning,
-  speak,
-  memories,
-  projectId,
-}: Conv): ConvSummary => ({
-  id,
-  title,
-  created,
-  updated,
-  promptId,
-  reasoning: reasoning ?? null,
-  speak: speak ?? false,
-  memories: memories ?? null,
-  projectId: projectId ?? null,
-})
 
 /** With its shown branch: sent only when that changes, as the server moves it while it writes a
  * reply, and refuses it from the page meanwhile. */
@@ -481,19 +425,6 @@ export function addConversation(conv: Conv) {
   saveTurn(store.cur, 0)
 }
 
-/** The messages beside each other: those following the same message, by its id ('' for first
- * messages), oldest first. */
-export function siblingsByParent(conv: Conv): Map<string, Msg[]> {
-  const byParent = new Map<string, Msg[]>()
-  for (const m of [...conv.messages, ...conv.branches]) {
-    const key = m.parent ?? ''
-    byParent.set(key, [...(byParent.get(key) ?? []), m])
-  }
-  for (const siblings of byParent.values())
-    siblings.sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
-  return byParent
-}
-
 /** Shows the branch through `m`: to the newest message after it, or to it when none follows. */
 export function showBranch(conv: Conv, m: Msg) {
   const all = [...conv.messages, ...conv.branches]
@@ -542,27 +473,6 @@ export function editMessage(conv: Conv, m: Msg, text: string) {
   // each a write of its own: a page left before the first is saved still sends the other
   save(conv, () => putConversation(summary))
   save(conv, () => putMessage(conv.id, message))
-}
-
-/** Starts a branch beside question `m`, with `text` in its place and its pictures and documents:
- * the shown branch ends with the new question, and the messages from `m` on become another
- * branch. Answers the new question, which is saved with its reply. */
-export function branchQuestion(conv: Conv, m: Msg, text: string): Msg | undefined {
-  const at = conv.messages.indexOf(m)
-  if (at < 0 || m.role !== 'user') return
-  conv.branches.push(...conv.messages.splice(at))
-  const { images, docs, files, summary, deleted } = m
-  const question = newMsg(conv, {
-    role: 'user',
-    content: text,
-    images,
-    docs,
-    files,
-    summary,
-    deleted,
-  })
-  conv.messages.push(question)
-  return question
 }
 
 /** Copies the shown branch into a new conversation, which opens: up to `m`, or from `m` on.
@@ -620,14 +530,6 @@ export function forkConversation(conv: Conv, m: Msg, mode: 'to' | 'from', summar
   openRequest++ // one being opened isn't wanted any more
   store.loading = false
   store.cur = fork
-}
-
-/** Sets the shown branch's last reply aside, as another branch, for one written again. */
-export function setReplyAside(conv: Conv) {
-  const reply = conv.messages.at(-1)
-  if (reply?.role !== 'assistant') return
-  conv.messages.pop()
-  conv.branches.push(reply)
 }
 
 /** Keeps a reply's Reasoning block open or closed, as the reader left it. */

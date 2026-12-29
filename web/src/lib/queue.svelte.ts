@@ -10,11 +10,11 @@ import {
   catchUp,
   chat,
   joinTurn,
-  known,
   turnSettings,
   turnStarted,
 } from './chat.svelte'
-import { keepCur, newConv, refreshConversations, store, summaryOf } from './convs.svelte'
+import { keepCur, newConv, refreshConversations, store } from './convs.svelte'
+import { summaryOf, known } from './conv-tree'
 import type { Conv, Msg } from './conv-types'
 import { attachmentId, composer } from './drafts.svelte'
 import { settings } from './settings.svelte'

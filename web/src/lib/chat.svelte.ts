@@ -4,19 +4,17 @@
 // saves it all as it goes, whether or not a page follows. A message written while it answers is
 // queued (queue.svelte.ts): it steers the reply, which its turn takes up between tool calls and
 // goes on after in another reply, or the turn that ends says the server sent it next.
+import { keepCur, newConv, refreshConversations, saveTurn, store } from './convs.svelte'
+import type { Conv, Msg, StoredConv } from './conv-types'
 import {
+  known,
+  place,
   branchQuestion,
   fromStored,
-  keepCur,
-  newConv,
   newMsg,
-  refreshConversations,
-  saveTurn,
   setReplyAside,
-  store,
   summaryOf,
-} from './convs.svelte'
-import type { Conv, Msg, StoredConv } from './conv-types'
+} from './conv-tree'
 import { engine } from './engine.svelte'
 import { getConversation, markRead } from './store-api'
 import { loadJobs } from './jobs.svelte'
@@ -557,10 +555,6 @@ export async function joinTurn(conv: Conv) {
   if (a) await followReply(conv, a, info.turn)
 }
 
-/** Message `id` of `conv`, on the shown branch or beside it. */
-export const known = (conv: Conv, id: string) =>
-  [...conv.messages, ...conv.branches].find((m) => m.id === id)
-
 /** The messages the server has of `conv` that the page doesn't, put where they go: queued
  * messages it sent while the page followed no turn. */
 export async function catchUp(conv: Conv) {
@@ -609,19 +603,6 @@ async function followReply(conv: Conv, a: Msg, turn: string) {
   // object read stays as it was.
   const shown = store.answering
   await followWriting(shown, known(shown, a.id) ?? a, turn)
-}
-
-/** Message `m` in `conv`, as the server put it there: on the shown branch, if it follows its end,
- * else beside it. A new version of a question on the shown branch, `edit` (a queued edit), is
- * shown in its place, as the server shows it. */
-function place(conv: Conv, m: Msg, edit = false) {
-  if ([...conv.messages, ...conv.branches].some((n) => n.id === m.id)) return
-  const parent = m.parent ?? null
-  if ((conv.messages.at(-1)?.id ?? null) === parent) return void conv.messages.push(m)
-  const beside = edit ? conv.messages.findIndex((n) => (n.parent ?? null) === parent) : -1
-  if (beside < 0) return void conv.branches.push(m)
-  conv.branches.push(...conv.messages.splice(beside))
-  conv.messages.push(m)
 }
 
 /** Pictures made in the background are done, or there is news of a training (training-watch.svelte.ts):
