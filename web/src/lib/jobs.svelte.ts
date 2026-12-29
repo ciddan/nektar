@@ -2,11 +2,13 @@
 // turns/jobs.rs). The page follows each job the server has: the reply's image step as it changes,
 // the newest preview, and at the end the note that says the pictures are done, with Nektar's
 // look at them, which chat.svelte.ts follows as a reply.
+import { untrack } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { noteArrived } from './chat.svelte'
 import { store } from './convs.svelte'
 import type { Conv, Msg } from './conv-types'
 import { followStream } from './follow-stream'
+import { chat } from './turn-state.svelte'
 import { jobEventsPath, listJobs, type JobEvent, type JobInfo } from './turns-api'
 
 export interface Job extends JobInfo {
@@ -25,8 +27,20 @@ export const jobsIn = (conversation: string | undefined): Job[] =>
 export const jobFor = (reply: string, at: number): Job | undefined =>
   [...jobs.values()].find((j) => j.reply === reply && j.at === at)
 
+/**
+ * Follows the pictures made in the background: those there are as the page opens, and after that
+ * each a reply asks for, as it does, and any others as a turn ends. For a component that is always
+ * there.
+ */
+export function watchJobs() {
+  $effect(() => {
+    if (chat.busy && !chat.background) return
+    untrack(() => void loadJobs())
+  })
+}
+
 /** Follows the jobs the server has that this page doesn't follow yet. */
-export async function loadJobs() {
+async function loadJobs() {
   const listed = await listJobs().catch(() => [])
   for (const info of listed) {
     if (jobs.has(info.job)) continue

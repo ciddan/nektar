@@ -73,6 +73,15 @@ export function followAddress() {
   }
 }
 
+/** Shows a conversation, as following a link to it does: settles once it is open, or couldn't be. */
+export async function goToChat(id: string) {
+  const hash = '#chat/' + encodeURIComponent(id)
+  if (location.hash !== hash) history.pushState(null, '', hash)
+  route.view = 'chat'
+  route.section = null
+  await openConv(id)
+}
+
 /** The chat's address for a conversation: a new one, without messages yet, has none of its own. */
 const chatHash = (conv: { id: string; messages: unknown[] }) =>
   conv.messages.length ? '#chat/' + encodeURIComponent(conv.id) : '#chat'

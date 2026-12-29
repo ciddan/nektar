@@ -16,7 +16,6 @@ import {
   summaryOf,
 } from './conv-tree'
 import { getConversation, markRead } from './store-api'
-import { loadJobs } from './jobs.svelte'
 import { followStream } from './follow-stream'
 import { RequestError } from './http'
 import {
@@ -39,6 +38,7 @@ import {
   finish,
   starting,
   stopBeginning,
+  turnOver,
   turnSettings,
   type Phase,
 } from './turn-state.svelte'
@@ -120,6 +120,8 @@ export function stop() {
 
 /** The turn run by the server whose events the page follows, to stop it. */
 let following: string | null = null
+/** Every turn the page has followed: the page may learn of one in two ways, and follows it once. */
+const followed = new Set<string>()
 
 /** Before a model's load ends: the wait for ComfyUI to be done with the GPU, then the load. */
 const beforeLoaded = (phase: Phase) => phase === 'waiting' || phase === 'loading'
@@ -203,8 +205,7 @@ function applyEvent(conv: Conv, into: Writing | null, event: TurnEvent) {
       break
     case 'reply':
       Object.assign(a, event.fields)
-      // pictures being made in the background: followed from now on (jobs.svelte.ts)
-      if (event.fields.steps?.some((s) => s.kind === 'image' && s.background)) void loadJobs()
+      if (event.fields.steps?.some((s) => s.kind === 'image' && s.background)) chat.background++
       break
     case 'preview':
       chat.preview = { reply: a.id, step: event.step, src: event.src }
@@ -230,6 +231,7 @@ function applyEvent(conv: Conv, into: Writing | null, event: TurnEvent) {
  */
 function followTurn(turn: string, apply: (event: TurnEvent) => void): Promise<TurnEnd | null> {
   following = turn
+  followed.add(turn)
   const over = () => {
     if (following === turn) following = null
   }
@@ -261,7 +263,6 @@ async function savedReply(conv: Conv, a: Msg) {
 function turnEnded(a: Msg) {
   finish(a.finish === 'error' ? 'error' : a.finish === 'aborted' ? 'stopped' : 'idle')
   void refreshConversations()
-  void loadJobs()
   // a stopped reply holds what was queued after it
   void loadQueue()
 }
@@ -417,16 +418,31 @@ export async function joinTurn(conv: Conv) {
   // a summary being written writes no reply
   if (info.kind === 'compact' || info.kind === 'summary') return
   // A queued message the server sent, which this page hasn't seen go. The server lists its turn
-  // a moment before the question and reply are saved: they are read again until they are there.
+  // a moment before the question and reply are saved, and it has events once they are.
   // The reply is followed only into its own message, never another in its place: from the one the
   // turn began with, as its events do.
-  for (let tries = 0; !known(conv, info.first) && tries < 10; tries++) {
-    if (tries) await new Promise((resolve) => setTimeout(resolve, 200))
+  if (!known(conv, info.first)) await catchUp(conv)
+  if (!known(conv, info.first)) {
+    await turnBegun(info.turn)
     await catchUp(conv)
-    if (chat.busy || store.cur !== conv) return
   }
+  if (chat.busy || store.cur !== conv) return
   const a = known(conv, info.first)
   if (a) await followReply(conv, a, info.turn)
+}
+
+/** Settles once turn `turn` has an event: what it began with is saved by then. Or once the server
+ * no longer has it. */
+async function turnBegun(turn: string) {
+  const begun = new AbortController()
+  await followStream<TurnEvent>(
+    turnEventsPath(turn),
+    () => {
+      begun.abort()
+      return true
+    },
+    begun.signal,
+  )
 }
 
 /** The messages the server has of `conv` that the page doesn't, put where they go: queued
@@ -451,24 +467,40 @@ async function queuedStarted(next: TurnNext) {
   const edit = !!queue.items.find((q) => q.id === next.question.id)?.edits
   dequeued(next.question.id)
   // the turn before it ends first on this page
-  for (let tries = 0; chat.busy && tries < 100; tries++) {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  }
-  if (chat.busy) return
-  const here = store.cur?.id === next.conversation ? store.cur : null
-  if (here) {
-    place(here, next.question, edit)
-    place(here, next.reply)
-  }
+  await turnOver()
   void refreshConversations()
-  const conv = here ?? (await getConversation(next.conversation).then(fromStored, () => null))
-  const a = conv && [...conv.messages, ...conv.branches].find((m) => m.id === next.reply.id)
-  if (!conv || !a || chat.busy) return
-  await followReply(conv, a, next.turn)
+  const show = (conv: Conv) => {
+    place(conv, next.question, edit)
+    place(conv, next.reply)
+  }
+  await followNext(next.conversation, show, next.reply.id, next.turn)
+}
+
+/**
+ * Follows turn `turn`, which writes `reply` in conversation `id`, once the page follows no other:
+ * the server began it by itself, and the page may be busy meanwhile, or somewhere else. `show` puts
+ * what the turn began with where the page has the conversation open.
+ */
+async function followNext(id: string, show: (conv: Conv) => void, reply: string, turn: string) {
+  while (!followed.has(turn)) {
+    if (chat.busy) {
+      await turnOver()
+      continue
+    }
+    const open = store.cur?.id === id ? store.cur : null
+    if (open) show(open)
+    const conv = open ?? (await getConversation(id).then(fromStored, () => null))
+    // begun, or opened, while the conversation was read
+    if (chat.busy || (!open && store.cur?.id === id)) continue
+    const a = conv && known(conv, reply)
+    if (conv && a) await followReply(conv, a, turn)
+    return
+  }
 }
 
 /** Follows turn `turn`, which writes reply `a` in `conv`, as the page's own. */
 async function followReply(conv: Conv, a: Msg, turn: string) {
+  if (followed.has(turn)) return
   begin(true)
   chat.phase = 'reading'
   store.answering = conv
@@ -479,15 +511,17 @@ async function followReply(conv: Conv, a: Msg, turn: string) {
   await followWriting(shown, known(shown, a.id) ?? a, turn)
 }
 
-/** Pictures made in the background are done, or there is news of a training (training-watch.svelte.ts):
- * the note that says so is in conversation `id`, and Nektar's answer to it, `reply`, is written by turn `turn`, if there is one. The page shows
- * them where it has the conversation, and follows the answer, from wherever it is. */
+/** Pictures made in the background are done, or there is news of a training
+ * (training-watch.svelte.ts): the note that says so is in conversation `id`, and Nektar's answer to
+ * it, `reply`, is written by turn `turn`, if there is one. The page shows them where it has the
+ * conversation, and follows the answer, from wherever it is, once its own reply has ended. */
 export async function noteArrived(id: string, note: Msg, reply?: Msg, turn?: string) {
-  const here = [store.cur, store.answering].find((c) => c?.id === id) ?? null
-  if (here) {
-    place(here, note)
-    if (reply) place(here, reply)
+  const show = (conv: Conv) => {
+    place(conv, note)
+    if (reply) place(conv, reply)
   }
+  const here = [store.cur, store.answering].find((c) => c?.id === id)
+  if (here) show(here)
   const shown = async () => {
     if (store.cur?.id !== id) return
     await markRead(id).catch(() => {})
@@ -495,15 +529,7 @@ export async function noteArrived(id: string, note: Msg, reply?: Msg, turn?: str
   await shown()
   void refreshConversations()
   if (!turn || !reply) return
-  // the page's own reply ends first: the server waits for it
-  for (let tries = 0; chat.busy && tries < 50; tries++) {
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
-  if (chat.busy) return
-  const conv = here ?? (await getConversation(id).then(fromStored, () => null))
-  const a = conv && [...conv.messages, ...conv.branches].find((m) => m.id === reply.id)
-  if (!conv || !a) return
-  await followReply(conv, a, turn)
+  await followNext(id, show, reply.id, turn)
   await shown()
   void refreshConversations()
 }

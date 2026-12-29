@@ -4,11 +4,10 @@
 // message's reply when the turn before it says it has begun (chat.svelte.ts). A message that steers
 // doesn't wait for the reply being written to end: its turn takes it up between its tool calls. An
 // edited question can wait too: it is sent as a new version beside the question it edits.
-import { catchUp, joinTurn } from './chat.svelte'
 import { afterSaves, answeringHere, chat, turnSettings, turnStarted } from './turn-state.svelte'
 import { keepCur, newConv, refreshConversations, store } from './convs.svelte'
-import { summaryOf, known } from './conv-tree'
-import type { Conv, Msg } from './conv-types'
+import { summaryOf } from './conv-tree'
+import type { Msg } from './conv-types'
 import { attachmentId, composer } from './drafts.svelte'
 import { settings } from './settings.svelte'
 import {
@@ -162,7 +161,6 @@ export async function enqueue(
     posting.delete(ask.id)
   }
   void refreshConversations()
-  watchQueue()
   return null
 }
 
@@ -227,7 +225,6 @@ export async function unqueue(q: QueuedMsg, edit: boolean) {
 export async function sendNow(q: QueuedMsg) {
   q.ahead = true
   await sendQueued(q.id).catch(() => {})
-  watchQueue()
 }
 
 /** A held queue, the one after `after`, goes on; or is emptied. */
@@ -238,52 +235,6 @@ export async function resumeQueue(after: string | null, how: 'resume' | 'clear')
   if (how === 'clear') queue.items = queue.items.filter((q) => q.after !== after)
   await changeQueue(how, conv, after).catch(() => {})
   void refreshConversations()
-  // the watch reads the queue again, and shows what the server sent from it
-  if (how === 'resume') watchQueue()
-  else await loadQueue()
-}
-
-let watching: ReturnType<typeof setInterval> | null = null
-/** Queued messages of the open chat the server has sent that the page doesn't show yet, each
- * with the times it was looked for. */
-const unseen = new Map<string, number>()
-/** How many times a sent message is looked for: one another page removed never comes. */
-const LOOKS = 10
-
-/**
- * While the open chat has queued messages that will go, or sent ones the page doesn't show yet,
- * and the page follows no turn: looks for what the server began. The page follows a turn it
- * learns of from the turn before it, but not one begun by another page, a Send, a Resume, or
- * after a summary.
- */
-export function watchQueue() {
-  if (watching) return
-  let looking = false
-  watching = setInterval(() => {
-    const cur = store.cur
-    const waiting = queue.items.some((q) => !q.held || q.ahead)
-    if (!cur || queue.conv !== cur.id || (!waiting && !unseen.size)) {
-      clearInterval(watching!)
-      watching = null
-      unseen.clear()
-      return
-    }
-    if (chat.busy || looking) return
-    looking = true
-    void look(cur).finally(() => (looking = false))
-  }, 1000)
-}
-
-/** One look at the open chat `cur`: its queue read again, what left it shown, and the reply
- * being written followed. */
-async function look(cur: Conv) {
-  const before = queue.items.map((q) => q.id)
-  await loadQueue(cur.id)
-  for (const id of before) if (!queue.items.some((q) => q.id === id)) unseen.set(id, 0)
-  if (unseen.size) await catchUp(cur)
-  for (const [id, looks] of unseen) {
-    if (known(cur, id) || looks + 1 >= LOOKS) unseen.delete(id)
-    else unseen.set(id, looks + 1)
-  }
-  await joinTurn(cur)
+  // (a queue that goes on is read again by its watch, queue-watch.svelte.ts)
+  if (how === 'clear') await loadQueue()
 }

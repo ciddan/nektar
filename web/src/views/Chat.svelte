@@ -20,7 +20,8 @@
   import ModelMenu from '../lib/ModelMenu.svelte'
   import PromptPicker from '../lib/PromptPicker.svelte'
   import QueuedMessages from '../lib/QueuedMessages.svelte'
-  import { loadQueue, queue, watchQueue } from '../lib/queue.svelte'
+  import { loadQueue, queue } from '../lib/queue.svelte'
+  import { watchQueue } from '../lib/queue-watch.svelte'
   import { settings } from '../lib/settings.svelte'
   import SummaryDivider from '../lib/SummaryDivider.svelte'
   import TrainingNote from '../lib/TrainingNote.svelte'
@@ -55,12 +56,12 @@
   $effect(() => {
     const conv = store.cur
     untrack(() => {
-      void loadQueue(conv?.id).then(() => {
-        if (conv) watchQueue()
-      })
+      void loadQueue(conv?.id)
       if (conv) void joinTurn(conv)
     })
   })
+
+  watchQueue()
 
   // A queued edit taken back to change opens its question's box again, with the queued text.
   $effect(() => {

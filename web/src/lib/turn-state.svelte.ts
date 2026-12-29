@@ -37,6 +37,9 @@ export const chat = $state({
   phase: 'idle' as Phase,
   /** the newest preview of a picture being made: the reply's, its step's, as a data URL */
   preview: null as { reply: string; step: number; src: string } | null,
+  /** how often the reply being written has told of pictures made in the background: each time
+   * there may be a job to follow (jobs.svelte.ts) */
+  background: 0,
   /** what the reply is written with, as its turn began: a message that steers it must be for the
    * same model and web search */
   writtenWith: null as { model: string; web: boolean } | null,
@@ -47,14 +50,25 @@ export const chat = $state({
 /** What stops the turn the page is busy with, before the server has it. */
 let abort: AbortController | null = null
 
+/** Settles when the turn the page is busy with ends. */
+let over: Promise<void> = Promise.resolve()
+let markOver = () => {}
+
+/** Settles once the turn the page is busy with now has ended: at once, when there is none. Another
+ * may have begun by the time the caller goes on, for one who waited too: whoever wants to begin
+ * one looks at `chat.busy` again. */
+export const turnOver = () => over
+
 /** A turn begins: the page is busy with it, a reply's or only a summary's, and its clock runs.
  * Answers what stops it. */
 export function begin(replying: boolean): AbortController {
   chat.busy = true
   chat.replying = replying
+  chat.background = 0
   chat.writtenWith = null
   chat.compactFailed = null
   startClock()
+  over = new Promise((resolve) => (markOver = resolve))
   abort = new AbortController()
   return abort
 }
@@ -66,6 +80,7 @@ export function finish(phase: Phase) {
   chat.phase = phase
   abort = null
   store.answering = null
+  markOver()
 }
 
 /** Stops the turn the page is busy with, if the server doesn't have it yet. */

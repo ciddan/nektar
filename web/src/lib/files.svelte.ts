@@ -7,7 +7,7 @@ import { saveOriginal } from './export'
 import { goToFile } from './files-rail.svelte'
 import { chatsOf, displayName, hashesOf, sourceOf, totalSize } from './files-list'
 import { RequestError } from './http'
-import { route } from './router.svelte'
+import { goToChat } from './router.svelte'
 import type { FileChat, FileCounts, FileFilter, KeptFile } from './server-types'
 import { deleteStoredFiles, getFilesPage } from './store-api'
 
@@ -145,13 +145,9 @@ const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
 
 /** Opens a chat the file is in, at the file. */
 export async function showInChat(chat: FileChat, hash: string) {
-  location.hash = '#chat/' + encodeURIComponent(chat.id)
-  // the address is followed, and the chat read, in a moment
-  const until = Date.now() + 5000
-  while (Date.now() < until) {
-    if (route.view === 'chat' && store.cur?.id === chat.id && !store.loading) break
-    await frame()
-  }
+  await goToChat(chat.id)
+  // it couldn't be opened, or another was meanwhile
+  if (store.cur?.id !== chat.id) return
   await tick()
   // after the chat has scrolled to its end, as it does when it opens
   await frame()

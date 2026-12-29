@@ -12,7 +12,7 @@ import { chat } from './turn-state.svelte'
 import { mayCatchUp, readsElsewhere, type Reader } from './chat-catch-up'
 import { store, unsaved } from './convs.svelte'
 import type { Conv } from './conv-types'
-import { loadQueue, queue, watchQueue } from './queue.svelte'
+import { loadQueue, queue } from './queue.svelte'
 import { getConversation } from './store-api'
 
 /** While `still`, what was caught up is being drawn for a reader who is elsewhere in the thread,
@@ -58,6 +58,6 @@ export async function catchUpOpenChat(reader: () => Reader) {
     arrival.still = false
     underWay = false
   }
-  void loadQueue(conv.id).then(watchQueue)
+  void loadQueue(conv.id)
   await joinTurn(conv)
 }

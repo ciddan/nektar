@@ -11,7 +11,7 @@
   import FilesRail from './lib/FilesRail.svelte'
   import { filesRailShown } from './lib/files-rail.svelte'
   import { loadServe } from './lib/flm-serve.svelte'
-  import { loadJobs } from './lib/jobs.svelte'
+  import { watchJobs } from './lib/jobs.svelte'
   import { resumePull } from './lib/model-library.svelte'
   import Rail from './lib/Rail.svelte'
   import PreviewPanel from './lib/PreviewPanel.svelte'
@@ -61,6 +61,8 @@
   // the chat shown goes first among those Ctrl+Tab switches to
   $effect(noteViewed)
 
+  watchJobs()
+
   // a page belongs to its conversation: another one closes the panel
   $effect(() => {
     void store.cur?.id
@@ -92,7 +94,6 @@
     void loadServe() // the app may be starting flm serve
     void loadKokoroServe() // whether replies can be read aloud
     void resumePull()
-    void loadJobs() // pictures may be being made in the background
     void watchTrainings() // a pod may be rented, with notes to come
     // every 8 s, but not while a reply streams: FLM serves one request at a time
     const timer = setInterval(() => {
