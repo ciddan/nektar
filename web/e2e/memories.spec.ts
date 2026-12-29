@@ -1,7 +1,7 @@
 // Memories: what the model keeps between chats. The user writes, edits, removes and restores them
 // in Settings; what the model saves is a step with Undo, or a card when it waits for the user.
 import type { Page } from '@playwright/test'
-import { answerOf, lastReply, questionsIn, repliesIn } from './chat'
+import { answerOf, expectOnlyAnswer, lastReply, questionsIn, repliesIn } from './chat'
 import { expect, test } from './fixtures'
 import {
   TEXT_MODEL,
@@ -121,7 +121,7 @@ test('what the model remembers is a step with Undo, and other chats have it', as
   await page.goto(app)
   await send(page, 'My cat is Smilla')
   const reply = lastReply(page)
-  await expect(answerOf(reply)).toHaveText('Hello there!')
+  await expectOnlyAnswer(reply, 'Hello there!')
   await openWork(reply)
   const step = reply.locator('.wstep', { hasText: 'Remembered' })
   await expect(step).toContainText('Remembered: Has a cat named Smilla')

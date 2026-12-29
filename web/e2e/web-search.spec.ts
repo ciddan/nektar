@@ -1,6 +1,6 @@
 // Web search in the chat: the model searches, and the reply lists each search it made. A search
 // that fails keeps its query, with the reason on the line below.
-import { answerOf, lastReply, statsOf } from './chat'
+import { expectOnlyAnswer, lastReply, statsOf } from './chat'
 import { expect, test } from './fixtures'
 import { TEXT_MODEL, chooseModel, openConversation, seedConversations, send } from './helpers'
 
@@ -32,7 +32,7 @@ test('a failed search shows its query and why, and the model is told', async ({
   await expect(step.locator('small')).toHaveText(REFUSED)
 
   // the model reads why, and answers without it
-  await expect(answerOf(lastReply(page))).toContainText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   const result = flm.last.messages.find((m) => m.role === 'tool')
   expect(result?.content).toBe(
     'Error: ' + REFUSED + '\n\n9 of 10 rounds of searches and pages left in this answer.',
@@ -147,7 +147,7 @@ test('an engine asked only when asked for is left out of the other searches', as
   await send(page, 'Tell me about hummingbirds')
   await expect.poll(() => flm.searxSearches.length).toBe(1)
   expect(new URLSearchParams(flm.searxSearches[0]).get('engines')).toBe('bing,duckduckgo')
-  await expect(answerOf(lastReply(page))).toContainText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
 
   flm.searchEngine = 'brave'
   await send(page, 'Look on Brave')

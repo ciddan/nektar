@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import {
   answerOf,
+  expectOnlyAnswer,
   chatNamed,
   chatRowsIn,
   lastReply,
@@ -232,7 +233,7 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
   }
   await page.goto(app)
   await send(page, 'a fox, please')
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
 
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText(
@@ -379,7 +380,7 @@ test('a picture made in the background lets the chat go on, then lands with Nekt
   await page.goto(app)
   await send(page, 'a fox, please')
   // the reply is written, the picture still being made
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   const step = page.locator('.img').first()
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   await expect(step.locator('summary')).toContainText('in the background')
@@ -400,7 +401,7 @@ test('a picture made in the background lets the chat go on, then lands with Nekt
   flm.imageCall = null
   await send(page, 'a name for it?')
   await expect(repliesIn(page)).toHaveCount(2)
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   await sidebar.click()
   await page.getByRole('button', { name: 'New chat' }).click()
   if (!(await row.isVisible())) await sidebar.click()
@@ -416,7 +417,7 @@ test('a picture made in the background lets the chat go on, then lands with Nekt
   await expect(note).toContainText(/The picture is done · asked for at \d/)
   await expect(note.locator('img')).toHaveCount(1)
   await expect(repliesIn(page)).toHaveCount(3)
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
   await expect(step.locator('summary')).not.toContainText('in the background')
   await expect(step.locator('.waited')).toHaveCount(0)
@@ -439,7 +440,7 @@ test('a picture made in the background has its own Stop', async ({ page, app, fl
   flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
   await page.goto(app)
   await send(page, 'a fox, please')
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   const step = lastReply(page).locator('.img')
   await expect(stepResults(step)).toHaveText('queued')
   // the reply is written: the composer's Stop is gone, the step has its own
@@ -488,7 +489,7 @@ test('a message queued in another chat makes its picture there, and the page sho
   await expect(questionsIn(page)).toHaveCount(2)
   const step = lastReply(page).locator('.img')
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   await expect(statsOf(lastReply(page))).toBeVisible()
   comfy.close()
 })
@@ -528,7 +529,7 @@ test('a picture queued in a new chat, sent while another is shown, is all there 
   await expect(step.locator('summary')).toContainText('Makes a picture with portrait.json')
   comfy.hold = false
   await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
-  await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
   await expect(statsOf(lastReply(page))).toBeVisible()
   comfy.close()
 })

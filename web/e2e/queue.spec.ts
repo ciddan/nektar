@@ -8,6 +8,7 @@ import type { Page } from '@playwright/test'
 import { podmanState } from './backend'
 import {
   answerOf,
+  expectOnlyAnswer,
   chatNamed,
   lastReply,
   questionTurns,
@@ -387,7 +388,7 @@ test.describe('a reply that runs code', () => {
     await expect(userTexts(page)).toHaveCount(2)
     await expect(userTexts(page).last()).toHaveText('Make it blue')
     await expect(queued(page)).toHaveCount(0)
-    await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+    await expectOnlyAnswer(lastReply(page), 'Hello there!')
     await expect(statsOf(lastReply(page))).toBeVisible()
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
     const first = repliesIn(page).first()
@@ -485,7 +486,7 @@ test.describe('a reply that runs code', () => {
     await expect(answerOf(lastReply(page))).toContainText('xxx')
     expect(await shown(page)).toEqual(['user', 'reply', 'user', 'reply'])
     flm.release()
-    await expect(answerOf(lastReply(page))).toHaveText('x'.repeat(200))
+    await expectOnlyAnswer(lastReply(page), 'x'.repeat(200))
     await expect(statsOf(lastReply(page))).toBeVisible()
     await expect(repliesIn(page).first()).toContainText('Python')
   })
@@ -539,7 +540,7 @@ test.describe('a reply that runs code', () => {
       await expect.poll(async () => (await getQueue(app)).length).toBe(1)
       go()
       await expect(userTexts(page)).toHaveText(['Work on it', 'Make it blue'])
-      await expect(answerOf(lastReply(page))).toHaveText('Hello there!')
+      await expectOnlyAnswer(lastReply(page), 'Hello there!')
     })
   })
 })

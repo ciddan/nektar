@@ -1,7 +1,7 @@
 // The chat as a test sees it: its questions and replies, a reply's parts, a step of its work, and
 // the chats in the sidebar. By role and name, as a screen reader finds them; those the page
 // gives no name are found by their class, here.
-import type { Locator, Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 
 type Within = Page | Locator
 
@@ -17,6 +17,12 @@ export const lastReply = (within: Within) => repliesIn(within).last()
 
 /** What a reply answers, without its work: one, or one for each stretch between its steps. */
 export const answerOf = (reply: Within) => reply.getByRole('group', named('Answer'))
+/** Waits for a reply to answer `text`, and to say nothing else: no words between its steps, no
+ * step's note, no summary. For a reply with steps, whose answer is only one place for a text. */
+export async function expectOnlyAnswer(reply: Locator, text: string) {
+  await expect(answerOf(reply)).toHaveText(text)
+  await expect(reply.locator('.md')).toHaveCount(1)
+}
 /** The line under a reply: its speed, its tokens, the time to its first. */
 export const statsOf = (reply: Within) => reply.getByRole('group', named('Reply statistics'))
 
