@@ -3,8 +3,8 @@
   // on this computer, and optionally its projector (which lets it read pictures) and a draft
   // model. Nektar registers a model on this computer where it is, without copying it.
   import AddFromHf from './AddFromHf.svelte'
-  import type { LlamaCandidate, LlamaFolder } from './api'
-  import * as api from './api'
+  import * as llamaApi from './llama-models-api'
+  import type { LlamaCandidate, LlamaFolder } from './server-types'
   import Dialog from './Dialog.svelte'
   import Icon from './Icon.svelte'
   import { addModel, llama } from './llama-models.svelte'
@@ -57,7 +57,7 @@
     browsing = true
     error = ''
     try {
-      const listed = await api.llamaFolder(dir)
+      const listed = await llamaApi.llamaFolder(dir)
       if (request !== browseRequest) return
       folder = listed
       // the folder as the server spelled it, unless another was typed meanwhile, or the field is

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings' "RunPod": the account Nektar rents GPUs from to train LoRAs. Its key goes to the
   // server and is never shown again.
-  import { loraPlaces } from './api'
+  import { loraPlaces } from './trainings-api'
   import KeyField from './KeyField.svelte'
   import LimitField from './LimitField.svelte'
   import LoraFolder from './LoraFolder.svelte'

@@ -3,8 +3,8 @@
   // and optionally its projector and a draft. The total shows against the memory the model can
   // use and the disk it goes on. Nektar downloads the files into its models folder; the Models
   // view shows the download's progress.
-  import type { HfFile, HfQuantization, HfRepo } from './api'
-  import * as api from './api'
+  import * as llamaApi from './llama-models-api'
+  import type { HfFile, HfQuantization, HfRepo } from './server-types'
   import { download } from './llama-models.svelte'
   import { byteSize, errorMessage } from './util'
 
@@ -63,7 +63,7 @@
     looking = true
     error = ''
     try {
-      repo = await api.hfRepo(given.trim())
+      repo = await llamaApi.hfRepo(given.trim())
       preselect(repo)
     } catch (failure) {
       repo = null

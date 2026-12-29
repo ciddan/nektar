@@ -1,7 +1,7 @@
 <script lang="ts">
   // Under a reply that asked to train LoRAs, or looked at how they go: what is trained, with the
   // approval it waits for, and the pod it runs on.
-  import { trainings as readTrainings } from './api'
+  import { trainings as readTrainings } from './trainings-api'
   import ApprovalCard from './ApprovalCard.svelte'
   import PodBox from './PodBox.svelte'
   import { runpod } from './runpod.svelte'

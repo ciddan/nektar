@@ -1,12 +1,14 @@
 // Speech: Kokoro as Nektar runs it, or one it uses as it is, and the voice it speaks in. A change
 // to the thread count starts it again; turning it off stops it.
-import * as api from './api'
+import * as serversApi from './servers-api'
+import * as speechApi from './speech-api'
+import type { KokoroServeStatus } from './server-types'
 import { serveStateText } from './runners'
 import { serveStore } from './serve-store'
 
 export const kokoroServe = $state({
   /** null until the server answers, or when it doesn't */
-  status: null as api.KokoroServeStatus | null,
+  status: null as KokoroServeStatus | null,
   /** Kokoro's voices, once it has listed them */
   voices: [] as string[],
   /** a save, start or restart is under way */
@@ -39,9 +41,9 @@ export const speechSetUp = (): boolean => {
 /** The voice when neither a request nor the settings name one, as the server has it. */
 export const DEFAULT_VOICE = 'af_nicole'
 
-const server = serveStore<api.KokoroServeStatus>(kokoroServe, {
-  read: api.kokoroServeStatus,
-  send: api.saveKokoroServeSettings,
+const server = serveStore<KokoroServeStatus>(kokoroServe, {
+  read: serversApi.kokoroServeStatus,
+  send: serversApi.saveKokoroServeSettings,
   busy: (on) => (kokoroServe.busy = on),
   savesApply: true,
   loaded() {
@@ -55,11 +57,11 @@ export const loadKokoroServe = server.load
 export const saveKokoroServe = server.save
 
 /** Starts Kokoro again with the saved settings and the config file's command, or starts it. */
-export const restartKokoroServe = () => server.apply(api.restartKokoroServe)
+export const restartKokoroServe = () => server.apply(serversApi.restartKokoroServe)
 
 async function loadVoices() {
   try {
-    kokoroServe.voices = (await api.speechVoices()).voices.map((v) => v.id)
+    kokoroServe.voices = (await speechApi.speechVoices()).voices.map((v) => v.id)
   } catch {
     kokoroServe.voices = []
   }
@@ -74,7 +76,7 @@ let playing: HTMLAudioElement | null = null
 /** Says the sample in `voice`, at `speed`. */
 export async function trySample(voice: string, speed: number): Promise<void> {
   playing?.pause()
-  const audio = new Audio(URL.createObjectURL(await api.speak(SAMPLE, voice, speed)))
+  const audio = new Audio(URL.createObjectURL(await speechApi.speak(SAMPLE, voice, speed)))
   audio.addEventListener('ended', () => URL.revokeObjectURL(audio.src), { once: true })
   playing = audio
   await audio.play()

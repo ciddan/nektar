@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { LlamaPull } from './api'
+import type { LlamaPull } from './server-types'
 import { eventServer } from './event-streams.test-server'
 import { isPulling, pullFollower, pullPercent } from './pulls'
 

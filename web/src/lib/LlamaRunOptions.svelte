@@ -3,7 +3,8 @@
   // in Settings → Model: its context, its KV cache, the GPU or the CPU, speculative decoding with
   // its draft, and other llama-server options. Saving rewrites its preset, which llama-server
   // reads at once.
-  import type { KvCache, LlamaModel, LlamaRunOptions } from './api'
+  import type { LlamaModel, LlamaRunOptions } from './llama-models-api'
+  import type { KvCache } from './server-types'
   import { llama, setOptions } from './llama-models.svelte'
   import { nf, errorMessage } from './util'
 

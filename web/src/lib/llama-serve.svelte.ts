@@ -1,6 +1,7 @@
 // llama.cpp's llama-server as the desktop app runs it: the settings it starts with, and
 // whether it runs. A change to them starts it again, so the Models view's list may change too.
-import * as api from './api'
+import * as serversApi from './servers-api'
+import type { LlamaServeStatus } from './server-types'
 import { refresh } from './engine.svelte'
 import { loadLlama } from './llama-models.svelte'
 import { serveStateText } from './runners'
@@ -8,7 +9,7 @@ import { serveStore } from './serve-store'
 
 export const llamaServe = $state({
   /** null until the server answers, or when it doesn't */
-  status: null as api.LlamaServeStatus | null,
+  status: null as LlamaServeStatus | null,
   /** a save, start or restart is under way */
   busy: false,
   /** why the last save or restart failed */
@@ -28,9 +29,9 @@ export function llamaText(): string {
   return serveStateText(router?.state)
 }
 
-const server = serveStore<api.LlamaServeStatus>(llamaServe, {
-  read: api.llamaServeStatus,
-  send: api.saveLlamaServeSettings,
+const server = serveStore<LlamaServeStatus>(llamaServe, {
+  read: serversApi.llamaServeStatus,
+  send: serversApi.saveLlamaServeSettings,
   busy: (on) => (llamaServe.busy = on),
   savesApply: true,
   // the page needn't wait for its next check of the engine and the models to see them
@@ -47,4 +48,4 @@ export const loadLlamaServe = server.load
 export const saveLlamaServe = server.save
 
 /** Starts llama-server again with the saved settings, or starts it. */
-export const restartLlamaServe = () => server.apply(api.restartLlamaServe)
+export const restartLlamaServe = () => server.apply(serversApi.restartLlamaServe)

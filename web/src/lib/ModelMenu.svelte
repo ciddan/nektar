@@ -2,7 +2,8 @@
   // The installed models, to pick one. Shown under the empty chat's picker, under the top bar's chip,
   // and in the chat's settings sheet on a phone (ChatSheet.svelte).
   // With models on more than one runner, each runner's are under its own heading.
-  import type { Model, Runner } from './api'
+  import type { Model } from './models-api'
+  import type { Runner } from './server-types'
   import { NO_RUNNER, engine, modelName } from './engine.svelte'
   import { go } from './router.svelte'
   import { mascotAct } from './mascot/mascot'

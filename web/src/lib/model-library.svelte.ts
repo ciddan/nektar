@@ -1,14 +1,16 @@
-import * as api from './api'
+import * as flmApi from './flm-models-api'
+import type { ModelLibrary } from './flm-models-api'
+import type { ModelPull, ModelRemoval } from './server-types'
 import { refresh } from './engine.svelte'
 import { isPulling, pullFollower } from './pulls'
 import { settings } from './settings.svelte'
 import { errorMessage } from './util'
 
 export const library = $state({
-  data: null as api.ModelLibrary | null,
+  data: null as ModelLibrary | null,
   loading: false,
   error: '',
-  pull: null as api.ModelPull | null,
+  pull: null as ModelPull | null,
   working: false,
   actionError: '',
 })
@@ -21,7 +23,7 @@ export function loadLibrary(fresh = false): Promise<void> {
     library.loading = true
     library.error = ''
     try {
-      library.data = await api.modelLibrary(fresh)
+      library.data = await flmApi.modelLibrary(fresh)
       const current = library.data.pull
       if (!current && !isPulling(library.pull) && !library.working) library.pull = null
       if (
@@ -68,7 +70,7 @@ export function loadLibrary(fresh = false): Promise<void> {
 
 export async function resumePull() {
   try {
-    const pull = await api.currentPull()
+    const pull = await flmApi.currentPull()
     if (!library.pull && pull) void watch(pull)
   } catch {
     // The catalog shows the connection error if the user opens Models.
@@ -76,9 +78,9 @@ export async function resumePull() {
 }
 
 /** Shows a download, and follows it until it ends; then reads the models again. */
-const watch = pullFollower<api.ModelPull>({
-  path: api.pullPath,
-  current: api.currentPull,
+const watch = pullFollower<ModelPull>({
+  path: flmApi.pullPath,
+  current: flmApi.currentPull,
   show: (pull) => (library.pull = pull),
   async over() {
     await loading
@@ -96,10 +98,10 @@ export async function download(model: string) {
   library.working = true
   library.actionError = ''
   try {
-    void watch(await api.beginPull(model))
+    void watch(await flmApi.beginPull(model))
   } catch (e) {
     library.actionError = errorMessage(e)
-    const current = await api.currentPull().catch(() => null)
+    const current = await flmApi.currentPull().catch(() => null)
     if (current && isPulling(current)) void watch(current)
   } finally {
     library.working = false
@@ -110,7 +112,7 @@ export async function stopPull(id: string) {
   library.working = true
   library.actionError = ''
   try {
-    await api.cancelPull(id)
+    await flmApi.cancelPull(id)
   } catch (e) {
     library.actionError = errorMessage(e)
   } finally {
@@ -118,10 +120,10 @@ export async function stopPull(id: string) {
   }
 }
 
-export async function remove(model: string, preview: api.ModelRemoval) {
+export async function remove(model: string, preview: ModelRemoval) {
   library.working = true
   try {
-    const { affected } = await api.removeModel(model, preview)
+    const { affected } = await flmApi.removeModel(model, preview)
     if (settings.model && affected.includes(settings.model)) settings.model = null
     if (library.pull && affected.includes(library.pull.model)) library.pull = null
   } finally {

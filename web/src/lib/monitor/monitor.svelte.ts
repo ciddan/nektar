@@ -1,5 +1,7 @@
 // What the Monitor shows, polled once a second while it is open.
-import * as api from '../api'
+import * as modelsApi from '../models-api'
+import * as monitorApi from '../monitor-api'
+import type { Health } from '../server-types'
 import { chat } from '../turn-state.svelte'
 import { clock } from '../turn-clock.svelte'
 import { profileTurn, type ProfiledTurn } from './phases'
@@ -9,7 +11,7 @@ import { errorMessage } from '../util'
 export const LIVE_SAMPLES = 120
 
 export const monitor = $state({
-  health: null as api.Health | null,
+  health: null as Health | null,
   turns: [] as ProfiledTurn[],
   error: '',
   /** tokens written per second, one sample a second, oldest first */
@@ -36,7 +38,7 @@ async function poll() {
   monitor.liveTps.push(sampleSpeed())
   if (monitor.liveTps.length > LIVE_SAMPLES) monitor.liveTps.shift()
   try {
-    const [h, turns] = await Promise.all([api.health(), api.profile()])
+    const [h, turns] = await Promise.all([modelsApi.health(), monitorApi.profile()])
     monitor.health = h
     monitor.turns = turns.map(profileTurn)
     monitor.error = ''

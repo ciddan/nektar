@@ -2,7 +2,7 @@
   // What a training made: its checkpoints side by side, each with the pictures made with it, so
   // that the same prompt is in one row. Each LoRA can be saved, or put into ComfyUI, and those not
   // kept deleted.
-  import { deleteTrainingFiles, trainingFilePath, trainingFiles } from './api'
+  import { deleteTrainingFiles, trainingFilePath, trainingFiles } from './trainings-api'
   import Icon from './Icon.svelte'
   import Lightbox from './Lightbox.svelte'
   import { runpod } from './runpod.svelte'

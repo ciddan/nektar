@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { removalPreview, type LibraryModel, type ModelPull, type ModelRemoval } from '../lib/api'
+  import { removalPreview } from '../lib/flm-models-api'
+  import type { LibraryModel } from '../lib/flm-models-api'
+  import type { ModelPull, ModelRemoval } from '../lib/server-types'
   import ConfirmDialog from '../lib/ConfirmDialog.svelte'
   import { engine, refresh } from '../lib/engine.svelte'
   import Icon from '../lib/Icon.svelte'

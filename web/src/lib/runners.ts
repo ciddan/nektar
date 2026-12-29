@@ -1,6 +1,5 @@
 // The model runners, as the page names them.
-import type { Runner } from './api'
-import type { ServeState } from './server-types'
+import type { Runner, ServeState } from './server-types'
 
 export interface RunnerInfo {
   /** the runner's own name */

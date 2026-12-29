@@ -1,7 +1,8 @@
 // The sandbox where the model runs code, as Settings shows it (sandbox.rs on the server): Podman,
 // the image, and the image's build, which "Running code" starts when it is on and the image isn't
 // there.
-import * as api from './api'
+import * as sandboxApi from './sandbox-api'
+import type { SandboxStatus } from './server-types'
 import { settings } from './settings.svelte'
 import { errorMessage } from './util'
 
@@ -10,7 +11,7 @@ const FOLLOW_EVERY = 1000
 
 export const sandbox = $state({
   /** null until the server answers */
-  status: null as api.SandboxStatus | null,
+  status: null as SandboxStatus | null,
   /** why the server couldn't be asked, or the build not started */
   error: '',
 })
@@ -19,7 +20,7 @@ let following: ReturnType<typeof setTimeout> | undefined
 
 export async function loadSandbox() {
   try {
-    sandbox.status = await api.sandboxStatus()
+    sandbox.status = await sandboxApi.sandboxStatus()
     sandbox.error = ''
   } catch (e) {
     sandbox.error = errorMessage(e)
@@ -46,7 +47,7 @@ export function sandboxState(): { ok: boolean; text: string } {
 /** Builds the image, and follows the build. */
 export async function buildSandbox() {
   try {
-    sandbox.status = await api.buildSandbox()
+    sandbox.status = await sandboxApi.buildSandbox()
     sandbox.error = ''
   } catch (e) {
     sandbox.error = errorMessage(e)

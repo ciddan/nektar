@@ -1,7 +1,7 @@
 <script lang="ts">
   // Asks the user to approve the trainings a chat asked for: a pod rented for them, with the GPU
   // and the most it may cost, or a higher cap for the pod there is. Nothing is rented before.
-  import { approveTrainings, rejectTrainings } from './api'
+  import { approveTrainings, rejectTrainings } from './trainings-api'
   import { loadForApproval, runpod } from './runpod.svelte'
   import {
     dollars,

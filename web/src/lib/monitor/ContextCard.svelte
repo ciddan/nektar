@@ -6,7 +6,7 @@
   // counting the request again without them. Otherwise the server guesses each part from its size
   // (prompt_parts.rs), and the parts here are those guesses scaled to the model's count. The reply
   // is the model's own count.
-  import type { PromptParts } from '../api'
+  import type { PromptParts } from '../monitor-api'
   import { COMPACT_AT } from '../context.svelte'
   import { settings } from '../settings.svelte'
   import { fmt } from '../util'

@@ -2,7 +2,7 @@
   // The chosen model's sampling settings, in Settings under the model: they go with every request
   // for it, on any runner. An empty field keeps the runner's default, except the temperature,
   // where it keeps the one Settings has for every model.
-  import type { Sampling } from './api'
+  import type { Sampling } from './server-types'
   import { modelName } from './engine.svelte'
   import { sampling, saveSampling } from './sampling.svelte'
   import { settings } from './settings.svelte'

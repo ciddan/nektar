@@ -1,12 +1,13 @@
 // An OpenAI-compatible API elsewhere, as Settings sets it up: its address, its key, and which
 // of its models to offer. Saving uses it at once, so the model menu is checked again after.
-import * as api from './api'
+import * as serversApi from './servers-api'
+import type { RemoteSettings, RemoteStatus } from './server-types'
 import { refresh } from './engine.svelte'
 import { errorMessage } from './util'
 
 export const remoteApi = $state({
   /** null until the server answers, or when it doesn't */
-  status: null as api.RemoteStatus | null,
+  status: null as RemoteStatus | null,
   /** a save is under way */
   busy: false,
   /** why the last save failed */
@@ -15,7 +16,7 @@ export const remoteApi = $state({
 
 export async function loadRemote() {
   try {
-    remoteApi.status = await api.remoteStatus()
+    remoteApi.status = await serversApi.remoteStatus()
   } catch {
     remoteApi.status = null
   }
@@ -33,13 +34,13 @@ export function remoteText(): string {
 
 /** Saves a change to the settings. `key`: a new key; null takes the saved one away; left out,
  * the saved one stays. */
-export async function saveRemote(change: Partial<api.RemoteSettings>, key?: string | null) {
+export async function saveRemote(change: Partial<RemoteSettings>, key?: string | null) {
   const status = remoteApi.status
   if (!status) return
   remoteApi.busy = true
   try {
     const settings = { ...status.settings, ...change }
-    remoteApi.status = await api.saveRemoteSettings(
+    remoteApi.status = await serversApi.saveRemoteSettings(
       key === undefined ? settings : { ...settings, key },
     )
     remoteApi.error = ''

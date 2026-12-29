@@ -2,7 +2,7 @@
 // while a pod is rented, with the notes the server put in chats of them, which show where their
 // chat is open. Nothing is asked for while nothing goes on, but when the page begins, comes to
 // the front again, or a reply asks to train.
-import { trainingNotes } from './api'
+import { trainingNotes } from './trainings-api'
 import { noteArrived } from './chat.svelte'
 import { reloadConversations, store } from './convs.svelte'
 import { loadRental, runpod } from './runpod.svelte'

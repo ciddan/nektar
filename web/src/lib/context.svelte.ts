@@ -8,7 +8,7 @@
 // The server counts (crates/nektar-server/src/turns/context.rs), as it is what compacts: the
 // page asks it, and draws what it answers.
 import { untrack } from 'svelte'
-import * as api from './api'
+import * as modelsApi from './models-api'
 import { chat } from './turn-state.svelte'
 import { whenSaved } from './convs.svelte'
 import type { Conv, Msg } from './conv-types'
@@ -38,7 +38,7 @@ async function count(conv: Conv, model: string) {
   const { id, promptId } = conv
   try {
     await whenSaved(id)
-    const use = await api.contextUse(id, model, promptId)
+    const use = await modelsApi.contextUse(id, model, promptId)
     if (newest()) Object.assign(counted, { conversation: id, model, use })
   } catch {
     // the meter keeps what it shows; the next change asks again

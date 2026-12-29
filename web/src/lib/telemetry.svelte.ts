@@ -1,7 +1,7 @@
 // Settings' "Telemetry": where the server sends its traces, logs and metrics, if anywhere. They
 // are set in its config file and read as it starts, so the page shows them and says when the
 // file has changed since, which a restart applies.
-import * as api from './api'
+import * as monitorApi from './monitor-api'
 import type { TelemetryStatus } from './server-types'
 import { errorMessage } from './util'
 
@@ -14,7 +14,7 @@ export const telemetry = $state({
 
 export async function loadTelemetry() {
   try {
-    telemetry.status = await api.telemetryStatus()
+    telemetry.status = await monitorApi.telemetryStatus()
     telemetry.error = ''
   } catch (e) {
     telemetry.error = errorMessage(e)

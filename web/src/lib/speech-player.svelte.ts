@@ -7,7 +7,7 @@
 // player reads the stream as it comes and queues all of it: no timer stands between it and its
 // audio, as timers of a page that isn't shown are slowed. Stopping hangs up, which stops Kokoro
 // too. One thing plays at a time: playing another reply stops the one before.
-import * as api from './api'
+import * as speechApi from './speech-api'
 import { RequestError } from './http'
 import { readPcm } from './pcm'
 import { errorMessage } from './util'
@@ -50,12 +50,12 @@ export function stopSpeaking() {
 
 /** Reads reply `message`'s text aloud, in Settings → Speech's voice. */
 export const readAloud = (message: string, text: string) =>
-  play(message, (signal) => api.speakStream(text, signal))
+  play(message, (signal) => speechApi.speakStream(text, signal))
 
 /** Plays the audio of a reply being read as it's written, from its speech session `id`. A
  * session that has gone (played elsewhere, or left too long) says nothing. */
 export const playSession = (message: string, id: string) =>
-  play(message, (signal) => api.speechSession(id, signal), true)
+  play(message, (signal) => speechApi.speechSession(id, signal), true)
 
 async function play(
   message: string,

@@ -3,13 +3,14 @@
 // DuckDuckGo, asked directly when SearXNG doesn't answer. Each can be turned off, and SearXNG's
 // engines on, even one SearXNG has off itself; one that's on may be asked only by a search that
 // names it. The server keeps the choices and asks only what is on.
-import * as api from './api'
+import * as webApi from './web-api'
+import type { WebProviders } from './web-api'
 import { refresh } from './engine.svelte'
 import { errorMessage } from './util'
 
 export const webProviders = $state({
   /** null until the server answers */
-  status: null as api.WebProviders | null,
+  status: null as WebProviders | null,
   /** a change is being saved */
   busy: false,
   /** why the last change failed */
@@ -18,14 +19,14 @@ export const webProviders = $state({
 
 export async function loadWebProviders() {
   try {
-    webProviders.status = await api.webProviders()
+    webProviders.status = await webApi.webProviders()
   } catch {
     webProviders.status = null
   }
 }
 
 /** Where the chat's searches go, in words. */
-export function webSearchText(status: api.WebProviders): string {
+export function webSearchText(status: WebProviders): string {
   if (status.using === 'searxng') {
     const on = status.searxng?.engines.filter((e) => e.on && !e.named).length ?? 0
     return `Searches go to SearXNG, which asks ${on} ${on === 1 ? 'engine' : 'engines'}`
@@ -64,10 +65,10 @@ export async function setNamedOnly(id: string, only: boolean) {
   await save({ off: status.off, on: status.on, named })
 }
 
-async function save(choices: Parameters<typeof api.saveWebProviders>[0]) {
+async function save(choices: Parameters<typeof webApi.saveWebProviders>[0]) {
   webProviders.busy = true
   try {
-    webProviders.status = await api.saveWebProviders(choices)
+    webProviders.status = await webApi.saveWebProviders(choices)
     webProviders.error = ''
   } catch (e) {
     webProviders.error = errorMessage(e)

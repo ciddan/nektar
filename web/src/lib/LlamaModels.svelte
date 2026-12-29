@@ -2,7 +2,8 @@
   // The Models view's llama.cpp section: the models Nektar registered, adding one (downloaded from
   // Hugging Face or from files on this computer), the download under way, and removing one.
   import { onMount } from 'svelte'
-  import type { LlamaModel, Model } from './api'
+  import type { LlamaModel } from './llama-models-api'
+  import type { Model } from './models-api'
   import AddLlamaModel from './AddLlamaModel.svelte'
   import ConfirmDialog from './ConfirmDialog.svelte'
   import LlamaRunOptions from './LlamaRunOptions.svelte'

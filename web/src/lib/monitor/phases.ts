@@ -1,6 +1,6 @@
 // Where a turn's time went, in the phases the runners report: FastFlowLM in its usage chunk,
 // llama.cpp in its timings.
-import type { Turn } from '../api'
+import type { Turn } from '../monitor-api'
 
 export type PhaseKey = 'load' | 'prompt' | 'write' | 'other'
 

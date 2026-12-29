@@ -1,7 +1,7 @@
 <script lang="ts">
   // Puts checkpoints of a trained LoRA into ComfyUI, each under a name and with one of the
   // training's pictures as its preview; or gives those that are there already another preview.
-  import { changeComfyPreview, loraPlaces, saveToComfy, trainingFilePath } from './api'
+  import { changeComfyPreview, loraPlaces, saveToComfy, trainingFilePath } from './trainings-api'
   import LoraFolder from './LoraFolder.svelte'
   import type { LoraPlaces, TrainingFile, TrainingFiles } from './server-types'
   import { type Checkpoint, comfyName, previewsFor } from './training-files'

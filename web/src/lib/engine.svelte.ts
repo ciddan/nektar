@@ -1,13 +1,16 @@
 // What the page knows about the engine: whether a model runner answers (FastFlowLM's, llama.cpp's
 // or a remote API), their models, the server's health.
-import * as api from './api'
+import * as modelsApi from './models-api'
+import * as webApi from './web-api'
+import type { Model } from './models-api'
+import type { Health, Runner } from './server-types'
 import { settings } from './settings.svelte'
 import { pretty, errorMessage } from './util'
 
 export const engine = $state({
   online: false,
-  health: null as api.Health | null,
-  models: [] as api.Model[],
+  health: null as Health | null,
+  models: [] as Model[],
   webOk: false,
   error: '',
 })
@@ -26,7 +29,7 @@ export function modelName(id: string): string {
 }
 
 /** The runner a listed model is on, which the top bar's chip shows by its colour. */
-export const modelRunner = (id: string): api.Runner | null => {
+export const modelRunner = (id: string): Runner | null => {
   const model = engine.models.find((m) => m.id === id)
   return model ? (model.runner ?? 'flm') : null
 }
@@ -41,7 +44,7 @@ export function refresh(afterCurrent = false): Promise<void> {
   if (afterCurrent && running) return running.then(() => refresh())
   running ??= (async () => {
     try {
-      const [h, m] = await Promise.all([api.health(), api.models()])
+      const [h, m] = await Promise.all([modelsApi.health(), modelsApi.models()])
       engine.health = h
       engine.models = m.filter(
         (model) => !model.capabilities || model.capabilities.includes('completion'),
@@ -59,7 +62,7 @@ export function refresh(afterCurrent = false): Promise<void> {
       if (!settings.model && engine.models.length === 1) settings.model = engine.models[0]!.id
     }
     try {
-      engine.webOk = (await api.webStatus()).search
+      engine.webOk = (await webApi.webStatus()).search
     } catch {
       engine.webOk = false
     }
