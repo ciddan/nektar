@@ -6,8 +6,10 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test as base } from '@playwright/test'
-import { REPO, freePort, startBackend, writeCatalog, type Backend } from '../backend'
+import { REPO, freePort, startBackend, writeCatalog } from '../backend'
+import { safeEnvironment } from '../environment'
 import { FakeFlm } from '../fake-flm'
+import { whileRunning, type Running } from '../stand-in'
 import { Session } from './webdriver'
 
 export const APP_BINARY = join(REPO, 'target', 'debug', 'nektar')
@@ -39,7 +41,7 @@ interface Fixtures {
    * machine, instead of starting its own */
   appElsewhere: boolean
   /** that server */
-  elsewhere: Backend | null
+  elsewhere: Running | null
   app: App
 }
 
@@ -47,9 +49,10 @@ export const test = base.extend<Fixtures>({
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
   flm: async ({}, use) => {
     const flm = new FakeFlm()
-    await flm.start()
-    await use(flm)
-    await flm.stop()
+    await whileRunning(
+      flm.start().then(() => flm),
+      use,
+    )
   },
 
   appStartsFlm: [false, { option: true }],
@@ -57,9 +60,7 @@ export const test = base.extend<Fixtures>({
 
   elsewhere: async ({ flm, appElsewhere }, use, testInfo) => {
     if (!appElsewhere) return use(null)
-    const backend = await startBackend(flm.url, testInfo.outputPath('elsewhere'))
-    await use(backend)
-    await backend.stop()
+    await whileRunning(startBackend(flm.url, testInfo.outputPath('elsewhere')), use)
   },
 
   app: async ({ flm, appStartsFlm, elsewhere }, use, testInfo) => {
@@ -72,18 +73,12 @@ export const test = base.extend<Fixtures>({
     // A private session bus gives this test its own app instance even when tests run in parallel.
     const bus = await startBus()
     const env: NodeJS.ProcessEnv = {
-      // the developer's own NEKTAR_* settings must not reach the app under test
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(([name]) => !name.startsWith('NEKTAR_')),
-      ),
+      // (no Podman, so no sandbox)
+      ...safeEnvironment({ flmUrl: flm.url }),
       DBUS_SESSION_BUS_ADDRESS: bus.address,
       TAURI_WEBVIEW_AUTOMATION: 'true', // lets the driver control the window
       NEKTAR_BACKEND: appStartsFlm ? `http://127.0.0.1:${await freePort()}` : flm.url,
       NEKTAR_FLM_BIN: join(REPO, 'target', 'debug', 'fake-flm-cli'),
-      // never the real DuckDuckGo: the stand-in FLM answers with its bot check
-      NEKTAR_DUCKDUCKGO: flm.url + '/duckduckgo',
-      // nor the machine's own Podman: no sandbox
-      NEKTAR_PODMAN: '',
       FLM_CONFIG_PATH: modelList,
       FLM_MODEL_PATH: dir,
       XDG_CONFIG_HOME: folder('config'),
@@ -179,22 +174,27 @@ async function startDriver(env: NodeJS.ProcessEnv) {
   child.stdout?.on('data', (piece) => (output += piece))
   child.stderr?.on('data', (piece) => (output += piece))
   const url = `http://127.0.0.1:${port}`
-  await until(async () => {
-    if (child.exitCode !== null) throw new Error(`${DRIVER} exited:\n${output}`)
-    const status = await fetch(`${url}/status`).catch(() => null)
-    return status?.ok ?? false
-  }, `${DRIVER} did not start`)
-  return {
-    url,
-    log: () => output,
-    stop: () => {
-      try {
-        process.kill(-child.pid!, 'SIGTERM')
-      } catch {
-        // gone already
-      }
-    },
+  let broken = ''
+  child.once('error', (error) => (broken = error.message))
+  const stop = () => {
+    try {
+      process.kill(-child.pid!, 'SIGTERM')
+    } catch {
+      // gone already, or never there
+    }
   }
+  try {
+    await until(async () => {
+      if (broken) throw new Error(`${DRIVER} couldn't be started: ${broken}`)
+      if (child.exitCode !== null) throw new Error(`${DRIVER} exited:\n${output}`)
+      const status = await fetch(`${url}/status`).catch(() => null)
+      return status?.ok ?? false
+    }, `${DRIVER} did not start`)
+  } catch (error) {
+    stop()
+    throw error
+  }
+  return { url, log: () => output, stop }
 }
 
 /** Waits for the page to load from the address the app chose. */

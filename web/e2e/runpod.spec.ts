@@ -138,7 +138,7 @@ test('a rented pod is shown with what it costs, and ended', async ({
   })
   await page.reload()
   const rental = card.getByTestId('rental')
-  await expect(rental).toContainText('of at most $20.00 · $2.69 an hour · US-NC-1 · nektar-')
+  await learns(page, rental, 'of at most $20.00 · $2.69 an hour · US-NC-1 · nektar-')
   // AI Toolkit's own page there, with the password Nektar chose
   await expect(rental.getByRole('link', { name: 'AI Toolkit' })).toHaveAttribute(
     'href',

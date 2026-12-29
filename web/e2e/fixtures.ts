@@ -1,6 +1,6 @@
 // What every browser test gets: its own stand-in FLM and its own backend in front of it, so no
 // test sees another's conversations, settings or recorded requests.
-import { test as base } from '@playwright/test'
+import { test as base, type TestInfo } from '@playwright/test'
 import {
   freePort,
   startBackend,
@@ -12,6 +12,7 @@ import {
 } from './backend'
 import { FakeFlm } from './fake-flm'
 import { hfRepo } from './gguf'
+import { whileRunning } from './stand-in'
 
 interface Fixtures {
   /** the stand-in flm serve, with the chat requests it received */
@@ -60,6 +61,22 @@ interface Fixtures {
   remoteApi: string
 }
 
+/** Gives a fixture's `use` the page's address, served by a backend in front of `flmUrl` with its
+ * files in the test's output folder, and stops the backend afterwards. What that printed is kept
+ * with a test that failed. */
+const serve = (
+  use: (url: string) => Promise<void>,
+  testInfo: TestInfo,
+  flmUrl: string,
+  options?: Parameters<typeof startBackend>[2],
+) =>
+  whileRunning(startBackend(flmUrl, testInfo.outputPath('backend'), options), async (backend) => {
+    await use(backend.url)
+    // why it answered with an error is in its log only
+    if (testInfo.status !== testInfo.expectedStatus)
+      await testInfo.attach('nektar-server.log', { body: backend.printed() })
+  })
+
 export const test = base.extend<Fixtures>({
   llamaLoadTime: [0.3, { option: true }],
   hfBreakAfter: [0, { option: true }],
@@ -71,108 +88,66 @@ export const test = base.extend<Fixtures>({
   hf: async ({ hfBreakAfter, hfPace }, use, testInfo) => {
     const root = testInfo.outputPath('hf')
     hfRepo(root)
-    const hf = await startFakeHf(root, hfBreakAfter, hfPace)
-    await use(hf.url)
-    await hf.stop()
+    await whileRunning(startFakeHf(root, hfBreakAfter, hfPace), (hf) => use(hf.url))
   },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
   remoteApi: async ({}, use) => {
-    const api = await startFakeOpenAi()
-    await use(api.url)
-    await api.stop()
+    await whileRunning(startFakeOpenAi(), (api) => use(api.url))
   },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
   flm: async ({}, use) => {
     const flm = new FakeFlm()
-    await flm.start()
-    await use(flm)
-    await flm.stop()
+    await whileRunning(
+      flm.start().then(() => flm),
+      use,
+    )
   },
 
   app: async ({ flm, nvidiaMemory, podman }, use, testInfo) => {
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
-      nvidiaMemory,
-      podman,
-    })
-    await use(backend.url)
-    await backend.stop()
+    await serve(use, testInfo, flm.url, { nvidiaMemory, podman })
   },
 
   appWithSearx: async ({ flm }, use, testInfo) => {
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), { searx: true })
-    await use(backend.url)
-    await backend.stop()
+    await serve(use, testInfo, flm.url, { searx: true })
   },
 
   appWithRunPod: async ({ flm, podman, trainingLooks }, use, testInfo) => {
-    const runpod = await startFakeRunPod(trainingLooks)
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
-      runpodUrl: runpod.url,
-      podman,
-    })
-    await use(backend.url)
-    await backend.stop()
-    await runpod.stop()
+    await whileRunning(startFakeRunPod(trainingLooks), (runpod) =>
+      serve(use, testInfo, flm.url, { runpodUrl: runpod.url, podman }),
+    )
   },
 
   appWithBuiltinSkills: async ({ flm }, use, testInfo) => {
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
-      builtinSkills: true,
-    })
-    await use(backend.url)
-    await backend.stop()
+    await serve(use, testInfo, flm.url, { builtinSkills: true })
   },
 
   appWithRegistry: async ({ flm }, use, testInfo) => {
-    const registry = await startRegistry(testInfo.outputPath('registry'))
-    // for the sandbox, which installs packages from it
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
-      podman: true,
-      registry: registry.url,
-      registryCa: registry.ca,
-    })
-    await use(backend.url)
-    await backend.stop()
-    await registry.stop()
+    await whileRunning(startRegistry(testInfo.outputPath('registry')), ({ url, ca }) =>
+      // for the sandbox, which installs packages from it
+      serve(use, testInfo, flm.url, { podman: true, registry: url, registryCa: ca }),
+    )
   },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
   appWithoutFlm: async ({}, use, testInfo) => {
-    const nobody = `http://127.0.0.1:${await freePort()}`
-    const backend = await startBackend(nobody, testInfo.outputPath('backend'))
-    await use(backend.url)
-    await backend.stop()
+    await serve(use, testInfo, `http://127.0.0.1:${await freePort()}`)
   },
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this pattern
   appStartingFlm: async ({}, use, testInfo) => {
-    const nobody = `http://127.0.0.1:${await freePort()}`
-    const backend = await startBackend(nobody, testInfo.outputPath('backend'), { startFlm: true })
-    await use(backend.url)
-    await backend.stop()
+    await serve(use, testInfo, `http://127.0.0.1:${await freePort()}`, { startFlm: true })
   },
 
   appWithLlama: async ({ flm, llamaLoadTime, hf }, use, testInfo) => {
-    const llama = await startFakeLlama(llamaLoadTime)
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
-      llamaUrl: llama.url,
-      hfUrl: hf,
-    })
-    await use(backend.url)
-    await backend.stop()
-    await llama.stop()
+    await whileRunning(startFakeLlama(llamaLoadTime), (llama) =>
+      serve(use, testInfo, flm.url, { llamaUrl: llama.url, hfUrl: hf }),
+    )
   },
 
   appStartingLlama: async ({ flm, hf, nvidiaMemory }, use, testInfo) => {
-    const backend = await startBackend(flm.url, testInfo.outputPath('backend'), {
-      startLlama: true,
-      hfUrl: hf,
-      nvidiaMemory,
-    })
-    await use(backend.url)
-    await backend.stop()
+    await serve(use, testInfo, flm.url, { startLlama: true, hfUrl: hf, nvidiaMemory })
   },
 })
 
