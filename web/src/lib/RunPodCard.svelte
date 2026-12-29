@@ -2,6 +2,7 @@
   // Settings' "RunPod": the account Nektar rents GPUs from to train LoRAs. Its key goes to the
   // server and is never shown again.
   import { loraPlaces } from './api'
+  import KeyField from './KeyField.svelte'
   import LimitField from './LimitField.svelte'
   import LoraFolder from './LoraFolder.svelte'
   import NumberField from './NumberField.svelte'
@@ -42,13 +43,6 @@
 
   const first = (id: string) => saveRunPod({ gpus: [id, ...chosen.filter((g) => g !== id)] })
   const without = (id: string) => saveRunPod({ gpus: chosen.filter((g) => g !== id) })
-
-  /** saves a new key and empties the field, which never shows the saved one */
-  function saveKey(field: HTMLInputElement) {
-    const key = field.value.trim()
-    field.value = ''
-    if (key) void saveRunPod({}, key)
-  }
 </script>
 
 {#if status}
@@ -70,24 +64,13 @@
       <p class="sub" style="margin:0">Nektar has no config file, so these settings can't be saved.</p>
     {/if}
 
-    <div class="field">
-      <label for="runpod-key">API key <small>kept in a file only you can read, and never shown again</small></label>
-      <div class="row key-row">
-        <input
-          id="runpod-key"
-          class="input"
-          type="password"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder={status.has_key ? 'Saved. Type a new one to replace it' : 'None'}
-          disabled={locked}
-          onchange={(e) => saveKey(e.currentTarget)}
-        />
-        {#if status.has_key}
-          <button class="sbtn" disabled={locked} onclick={() => saveRunPod({}, null)}>Forget key</button>
-        {/if}
-      </div>
-    </div>
+    <KeyField
+      id="runpod-key"
+      saved={status.has_key}
+      none="None"
+      disabled={locked}
+      save={(key) => saveRunPod({}, key)}
+    />
     <div class="field">
       <label for="runpod-template">Pod template <small>its id, from RunPod's My Templates</small></label>
       <input
@@ -239,13 +222,6 @@
 {/if}
 
 <style>
-  .key-row {
-    flex-wrap: nowrap;
-  }
-  .key-row .input {
-    flex: 1;
-    min-width: 0;
-  }
   .gpus {
     display: flex;
     flex-direction: column;

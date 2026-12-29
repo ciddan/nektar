@@ -1,6 +1,7 @@
 <script lang="ts">
   // Settings' "Remote API": an OpenAI-compatible API elsewhere, whose models are offered beside
   // the local ones. Its key goes to the server and is never shown again.
+  import KeyField from './KeyField.svelte'
   import NumberField from './NumberField.svelte'
   import { wholeOrNone } from './numbers'
   import { remoteApi, remoteText, saveRemote } from './remote-api.svelte'
@@ -10,13 +11,6 @@
   const state = $derived(remoteText())
   /** nothing can be changed while a save is under way, or without a config file to save in */
   const locked = $derived(remoteApi.busy || !remote?.can_save)
-
-  /** saves a new key and empties the field, which never shows the saved one */
-  function saveKey(field: HTMLInputElement) {
-    const key = field.value.trim()
-    field.value = ''
-    if (key) void saveRemote({}, key)
-  }
 </script>
 
 {#if remote}
@@ -50,27 +44,18 @@
         <small class="sub">NEKTAR_REMOTE_URL or --remote-url sets it, in place of the saved one</small>
       {/if}
     </div>
-    <div class="field">
-      <label for="remote-key">API key <small>kept in a file only you can read, and never shown again</small></label>
-      <div class="row key-row">
-        <input
-          id="remote-key"
-          class="input"
-          type="password"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder={remote.has_key ? 'Saved. Type a new one to replace it' : 'None, for a server that needs none'}
-          disabled={locked}
-          onchange={(e) => saveKey(e.currentTarget)}
-        />
-        {#if remote.has_key}
-          <button class="sbtn" disabled={remoteApi.busy} onclick={() => saveRemote({}, null)}>Forget key</button>
-        {/if}
-      </div>
+    <KeyField
+      id="remote-key"
+      saved={remote.has_key}
+      none="None, for a server that needs none"
+      disabled={locked}
+      kept={remoteApi.busy}
+      save={(key) => saveRemote({}, key)}
+    >
       {#if remote.key_from_env}
         <small class="sub">NEKTAR_REMOTE_KEY sets it, in place of the saved one</small>
       {/if}
-    </div>
+    </KeyField>
     <div class="field">
       <label for="remote-models">Models <small>the ones to offer, separated by commas; empty: all it lists</small></label>
       <input
@@ -131,13 +116,3 @@
     </div>
   </div>
 {/if}
-
-<style>
-  .key-row {
-    flex-wrap: nowrap;
-  }
-  .key-row .input {
-    flex: 1;
-    min-width: 0;
-  }
-</style>

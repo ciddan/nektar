@@ -1675,6 +1675,14 @@ different from card to card. E6 is the server's side of this.
 **Change.** A `ServeHead.svelte` and a `StartWithNektar.svelte`, or one `ServeCard` shell with a
 body snippet; pick one control for yes or no.
 
+**Partly done on `shared-components`.** `lib/ServeCard.svelte` is the card of a server Nektar runs,
+with its head; `lib/StartWithNektar.svelte`, `lib/CommandField.svelte` and `lib/KeyField.svelte` are
+the fields they had copies of, and `owns` in `lib/runners.ts` says whether the server is Nektar's to
+start again. The yes-or-no settings still have the control each had, as which one it is to be is
+Mikael's to say. Also kept, as they differ on purpose or as a user would notice: `flm serve`'s "Start
+with Nektar" can be pressed while a save is under way, and its log is named only once it failed; the
+remote API's key can be forgotten without a config file to save in, and RunPod's can't.
+
 ### U10. Inline rename is built four times with different blur behaviour
 
 Duplication · low · S · confirmed

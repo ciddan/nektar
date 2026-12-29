@@ -34,3 +34,6 @@ const SERVE_STATES: Record<ServeState, string> = {
 
 /** How a runner's server is, in words, for its card in Settings. */
 export const serveStateText = (state?: ServeState): string => SERVE_STATES[state ?? 'stopped']
+
+/** Nektar started the server that runs, or is starting one: it can start it again. */
+export const owns = (state?: ServeState): boolean => state === 'running' || state === 'starting'

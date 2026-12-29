@@ -2,6 +2,7 @@
   // Settings' "Speech": Kokoro, which reads text aloud on the CPU. Whether Nektar runs it, the
   // voice it speaks in, a sample, and how far ahead of the listener it works. The command is the
   // config file's to set.
+  import CommandField from './CommandField.svelte'
   import {
     DEFAULT_VOICE,
     kokoroAnswers,
@@ -13,11 +14,12 @@
   } from './kokoro-serve.svelte'
   import NumberField from './NumberField.svelte'
   import { numberOr, wholeOr } from './numbers'
+  import { owns } from './runners'
+  import ServeCard from './ServeCard.svelte'
+  import StartWithNektar from './StartWithNektar.svelte'
   import { textOrNull } from './util'
 
   const kokoro = $derived(kokoroServe.status)
-  /** Nektar started the one that runs, so it can start it again */
-  const owned = $derived(kokoro?.state === 'running' || kokoro?.state === 'starting')
   const standing = $derived(kokoroText())
   const note = $derived.by(() => {
     if (!kokoro) return ''
@@ -25,7 +27,7 @@
     if (!kokoro.available) return kokoro.reason ?? ''
     if (kokoro.state === 'external')
       return 'Something else answers on the port Nektar chose for Kokoro. Restart Nektar to pick another.'
-    if (owned)
+    if (owns(kokoro.state))
       return kokoro.applied
         ? `It answers at ${kokoro.url}. Nektar stops it when it quits.`
         : 'It runs with the settings it had. Restart it to apply the changes.'
@@ -49,68 +51,35 @@
 </script>
 
 {#if kokoro}
-  <div class="card form" id="kokoro-serve">
-    <h2 class="h2">Speech</h2>
-    <div class="row">
-      <span class="status" data-ok={String(kokoroAnswers())}><i></i>{standing}</span>
-      {#if kokoro.available && kokoro.settings.command}
-        <button
-          class="sbtn"
-          onclick={restartKokoroServe}
-          disabled={kokoroServe.busy || kokoro.state === 'starting'}
-          >{owned ? 'Restart Kokoro' : 'Start Kokoro'}</button
-        >
-      {/if}
-    </div>
-    {#if note}<p class="sub" style="margin:0">{note}</p>{/if}
-    {#if kokoro.state === 'failed' && kokoro.error}
-      <pre class="serve-error">{kokoro.error}</pre>
-    {/if}
-    {#if kokoro.available && kokoro.settings.command}
-      <p class="sub" style="margin:0">Its log is in {kokoro.log}</p>
-    {/if}
-    {#if kokoroServe.error}<p class="serve-problem">{kokoroServe.error}</p>{/if}
-    {#if kokoro.settings_error}
-      <p class="serve-problem">{kokoro.settings_error}. Nektar uses the defaults until it's fixed.</p>
-    {/if}
-
+  {@const runs = kokoro.available && !!kokoro.settings.command}
+  <ServeCard
+    id="kokoro-serve"
+    title="Speech"
+    name="Kokoro"
+    serve={kokoro}
+    stands={standing}
+    answers={kokoroAnswers()}
+    startable={runs}
+    busy={kokoroServe.busy}
+    onstart={restartKokoroServe}
+    {note}
+    log={runs ? `Its log is in ${kokoro.log}` : undefined}
+    problem={kokoroServe.error}
+  >
     {#if kokoro.available}
-      <div class="field">
-        <span>Start with Nektar</span>
-        <div class="seg">
-          <button
-            aria-pressed={kokoro.settings.start}
-            disabled={kokoroServe.busy}
-            onclick={() => saveKokoroServe({ start: true })}>On</button
-          >
-          <button
-            aria-pressed={!kokoro.settings.start}
-            disabled={kokoroServe.busy}
-            onclick={() => saveKokoroServe({ start: false })}>Off</button
-          >
-        </div>
-      </div>
-      <div class="field">
-        <label for="kokoro-command">Command <small>Kokoro-FastAPI or Kokoros, with {'{port}'} where its port goes</small></label>
-        <input
-          id="kokoro-command"
-          class="input"
-          spellcheck="false"
-          readonly
-          aria-describedby="kokoro-command-where"
-          placeholder="none yet"
-          value={kokoro.settings.command ?? ''}
-        />
-        {#if kokoro.command_error}
-          <small class="serve-problem">{kokoro.command_error}</small>
-        {:else if kokoro.command}
-          <small class="sub">Runs {kokoro.command}</small>
-        {/if}
-        <small class="sub" id="kokoro-command-where">
-          Set in Nektar's config file{#if kokoro.config_file}, <code>{kokoro.config_file}</code>{/if}, as
-          <code>command</code> under <code>[kokoro_server]</code>: Settings can't choose a program to run.
-        </small>
-      </div>
+      <StartWithNektar
+        start={kokoro.settings.start}
+        save={(start) => saveKokoroServe({ start })}
+        disabled={kokoroServe.busy}
+      />
+      <CommandField
+        id="kokoro-command"
+        hint="Kokoro-FastAPI or Kokoros, with {'{port}'} where its port goes"
+        placeholder="none yet"
+        command={kokoro.settings.command ?? ''}
+        found={kokoro}
+        table="kokoro_server"
+      />
     {/if}
 
     <div class="field">
@@ -180,5 +149,5 @@
         step={1000}
       />
     </div>
-  </div>
+  </ServeCard>
 {/if}
