@@ -42,7 +42,7 @@ function persist(prompt: Prompt, delay = 0) {
 }
 
 export function createPrompt(copy?: Prompt): string {
-  const id = crypto.getRandomValues(new Uint32Array(2)).join('-')
+  const id = crypto.randomUUID()
   const prompt = {
     id,
     name: copy ? promptName(copy) + ' (copy)' : 'Untitled prompt',
@@ -58,7 +58,7 @@ export function createPrompt(copy?: Prompt): string {
 
 /** Keeps a prompt that came with an imported conversation. */
 export function addPrompt(name: string, text: string): string {
-  const id = crypto.getRandomValues(new Uint32Array(2)).join('-')
+  const id = crypto.randomUUID()
   const prompt = {
     id,
     name: name.trim() || 'Imported prompt',

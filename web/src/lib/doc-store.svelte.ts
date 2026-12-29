@@ -174,7 +174,7 @@ export async function saveDocument(id: string, edit: DocumentEdit): Promise<Stor
 /** Makes a new document of a type and topic: of the same shape, empty, as the type's latest
  * other document, when it has one. Its id, or the reason it was refused (thrown). */
 export async function createDocument(type: string, topic: string): Promise<string> {
-  const id = crypto.getRandomValues(new Uint32Array(2)).join('-')
+  const id = crypto.randomUUID()
   const latest = documents.items
     .filter((d) => d.document_type === type)
     .toSorted((a, b) => b.updated - a.updated)[0]

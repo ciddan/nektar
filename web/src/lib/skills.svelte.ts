@@ -86,7 +86,7 @@ function persist(skill: Skill, delay = 0) {
 }
 
 export function createSkill(copy?: Skill): string {
-  const id = crypto.getRandomValues(new Uint32Array(2)).join('-')
+  const id = crypto.randomUUID()
   const skill = {
     id,
     name: copy ? skillName(copy) + ' (copy)' : 'Untitled skill',
