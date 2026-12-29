@@ -247,6 +247,11 @@ pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(bytes).map_err(|_| Error::Invalid("Invalid JSON body."))
 }
 
+/// A request's JSON body as what its route takes, or the answer that it isn't that.
+pub(crate) async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+    parse(&json_body(request).await?).map_err(failure)
+}
+
 /// A request's JSON body, or the answer that it has none.
 pub(crate) async fn json_body(request: Request) -> Result<axum::body::Bytes, Response> {
     let is_json = request

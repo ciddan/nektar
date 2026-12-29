@@ -40,7 +40,7 @@ use crate::Config;
 use crate::json::reply;
 use crate::serve_settings::{self, RUNPOD_CAP, RunPodSettings};
 use crate::store::{Approved, Error, NewRental, Pod, PodState, Rental};
-use crate::store_routes::{failure, json_body, parse, result};
+use crate::store_routes::{failure, read_body, result};
 use client::{Gpu, RawTemplate, RunPod};
 
 pub mod client;
@@ -445,11 +445,8 @@ pub fn check_cap(cap_usd: u32) -> Result<(), Error> {
 
 /// `POST /runpod/pods`.
 pub async fn rent(State(app): State<Arc<App>>, request: Request) -> Response {
-    let approval: Approval = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(approval) => approval,
-            Err(error) => return failure(error),
-        },
+    let approval: Approval = match read_body(request).await {
+        Ok(approval) => approval,
         Err(response) => return response,
     };
     let new = match approval.rental(&app) {
@@ -490,17 +487,13 @@ pub async fn raise_cap(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let cap = match json_body(request).await {
-        Ok(bytes) => parse(&bytes).and_then(|NewCap { cap_usd }| {
-            check_cap(cap_usd)?;
-            Ok(cap_usd)
-        }),
+    let NewCap { cap_usd: cap } = match read_body(request).await {
+        Ok(new) => new,
         Err(response) => return response,
     };
-    let cap = match cap {
-        Ok(cap) => cap,
-        Err(error) => return failure(error),
-    };
+    if let Err(error) = check_cap(cap) {
+        return failure(error);
+    }
     let raised = app.store.run(move |store| store.raise_cap(&id, cap)).await;
     if let Err(error) = raised {
         return failure(error);
@@ -528,11 +521,8 @@ pub async fn end(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let without_files = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(Ending { without_files }) => without_files,
-            Err(error) => return failure(error),
-        },
+    let Ending { without_files } = match read_body(request).await {
+        Ok(ending) => ending,
         Err(response) => return response,
     };
     let now = app.clock.now_ms();
@@ -564,17 +554,13 @@ pub async fn fetch_again(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    let cap = match json_body(request).await {
-        Ok(bytes) => parse(&bytes).and_then(|FetchingAgain { cap_usd }| {
-            cap_usd.map_or(Ok(()), check_cap)?;
-            Ok(cap_usd)
-        }),
+    let FetchingAgain { cap_usd: cap } = match read_body(request).await {
+        Ok(asked) => asked,
         Err(response) => return response,
     };
-    let cap = match cap {
-        Ok(cap) => cap,
-        Err(error) => return failure(error),
-    };
+    if let Err(error) = cap.map_or(Ok(()), check_cap) {
+        return failure(error);
+    }
     let asked = app.store.run(move |store| store.fetch_again(&id, cap));
     if let Err(error) = asked.await {
         return failure(error);

@@ -28,7 +28,7 @@ use crate::App;
 use crate::json::reply;
 use crate::paths::only_names;
 use crate::store::{FileKind, Training, TrainingFile};
-use crate::store_routes::{failure, json_body, parse, result};
+use crate::store_routes::{read_body, result};
 
 /// What LoraManager calls the base models trained on, by their Hugging Face repository.
 const BASE_MODELS: [(&str, &str); 1] = [("krea/Krea-2-Raw", "Krea 2")];
@@ -147,11 +147,8 @@ pub async fn save_one(
     UrlPath(id): UrlPath<String>,
     request: Request,
 ) -> Response {
-    let body: SavingBody = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(body) => body,
-            Err(error) => return failure(error),
-        },
+    let body: SavingBody = match read_body(request).await {
+        Ok(body) => body,
         Err(response) => return response,
     };
     let saving = Saving {
@@ -190,11 +187,8 @@ pub async fn change_preview(
     UrlPath(id): UrlPath<String>,
     request: Request,
 ) -> Response {
-    let body: PreviewBody = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(body) => body,
-            Err(error) => return failure(error),
-        },
+    let body: PreviewBody = match read_body(request).await {
+        Ok(body) => body,
         Err(response) => return response,
     };
     let changed = async {

@@ -23,7 +23,7 @@ use super::{folder, listed};
 use crate::App;
 use crate::guards::require_page_link;
 use crate::store::{Error, FileKind, Files, Store, TrainingFile};
-use crate::store_routes::{failure, json_body, parse, result, save_file, stored_file};
+use crate::store_routes::{failure, read_body, result, save_file, stored_file};
 
 /// What the browser fetches itself, which can't send the page's header.
 pub fn linked(app: Arc<App>) -> Router<Arc<App>> {
@@ -132,11 +132,8 @@ pub async fn delete(
     UrlPath(id): UrlPath<String>,
     request: Request,
 ) -> Response {
-    let Deleting { files } = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(deleting) => deleting,
-            Err(error) => return failure(error),
-        },
+    let Deleting { files } = match read_body(request).await {
+        Ok(deleting) => deleting,
         Err(response) => return response,
     };
     let (data_dir, now) = (app.config.data_dir.clone(), app.clock.now_ms());

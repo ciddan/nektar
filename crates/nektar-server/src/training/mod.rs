@@ -52,7 +52,7 @@ use crate::random_hex;
 use crate::runpod::{Approval, More, Room, room_for};
 use crate::serve_settings::RunPodLimits;
 use crate::store::{Approve, Ask, Error, Files, NewTraining, Store, Training, TrainingState};
-use crate::store_routes::{failure, json_body, parse, result};
+use crate::store_routes::{failure, read_body, result};
 
 /// How many `GET /trainings` answers.
 const LISTED: u32 = 50;
@@ -357,11 +357,8 @@ pub async fn approve(
     UrlPath(id): UrlPath<String>,
     request: Request,
 ) -> Response {
-    let approving: Approving = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(approving) => approving,
-            Err(error) => return failure(error),
-        },
+    let approving: Approving = match read_body(request).await {
+        Ok(approving) => approving,
         Err(response) => return response,
     };
     let approve = match (approving.rent, approving.cap_usd) {
@@ -410,11 +407,8 @@ pub async fn notes(State(app): State<Arc<App>>, Query(after): Query<After>) -> R
 
 /// `POST /trainings`.
 pub async fn ask(State(app): State<Arc<App>>, request: Request) -> Response {
-    let asked = match json_body(request).await {
-        Ok(bytes) => match parse(&bytes) {
-            Ok(asked) => asked,
-            Err(error) => return failure(error),
-        },
+    let asked = match read_body(request).await {
+        Ok(asked) => asked,
         Err(response) => return response,
     };
     match add(&app, asked, None).await {
