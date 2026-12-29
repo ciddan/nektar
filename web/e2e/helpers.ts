@@ -1,23 +1,16 @@
 // Small things the browser tests do often.
-import { crc32, deflateSync } from 'node:zlib'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { strToU8, zipSync } from 'fflate'
+import { encodePng, pngChunk } from '../scripts/png'
+import { storeRequest as request } from '../scripts/seed'
 import { chatNamed } from './chat'
 
 export const TEXT_MODEL = 'qwen3:0.6b'
 export const VISION_MODEL = 'qwen3.6-hauhau:35b-a3b'
 
 /** Seed or inspect the same store the browser and the desktop app use. */
-export async function storeRequest(base: string, path: string, method = 'GET', body?: unknown) {
-  const response = await fetch(base + '/store' + path, {
-    method,
-    headers: { 'X-Nektar-UI': '1', 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  if (!response.ok)
-    throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`)
-  return response
-}
+export const storeRequest = (base: string, path: string, method = 'GET', body?: unknown) =>
+  request(base, path, method, body === undefined ? undefined : JSON.stringify(body))
 
 export const chooseModel = (base: string, model: string) =>
   storeRequest(base, '/settings', 'PUT', { model })
@@ -143,30 +136,11 @@ export async function openConversation(page: Page, title: string) {
   await page.getByTitle('Conversations').click()
 }
 
-/** One PNG chunk: its length, type, data and checksum. */
-function pngChunk(kind: string, data: Buffer): Buffer {
-  const typed = Buffer.concat([Buffer.from(kind, 'ascii'), data])
-  const size = Buffer.alloc(4)
-  size.writeUInt32BE(data.length)
-  const check = Buffer.alloc(4)
-  check.writeUInt32BE(crc32(typed))
-  return Buffer.concat([size, typed, check])
-}
-
 /** A small one-colour PNG. */
 export function png(width = 4, height = 4, rgb = [231, 102, 36]): Buffer {
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(width, 0)
-  header.writeUInt32BE(height, 4)
-  header.set([8, 2, 0, 0, 0], 8) // 8-bit RGB
   const row = Buffer.from([0, ...Array.from({ length: width }, () => rgb).flat()])
   const pixels = Buffer.concat(Array.from({ length: height }, () => row))
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk('IHDR', header),
-    pngChunk('IDAT', deflateSync(pixels)),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ])
+  return encodePng(width, height, pixels)
 }
 
 /** A small PNG carrying ComfyUI's graphs as SaveImage writes them, a tEXt chunk for each (name,

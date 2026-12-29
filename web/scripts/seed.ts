@@ -1,7 +1,8 @@
 // What the seed scripts share (seed-files.ts, seed-chat.ts): the store's routes as the page
 // calls them, an upload, and a picture of its own for every seed.
-import { crc32, deflateSync } from 'node:zlib'
+import { encodePng } from './png.ts'
 
+/** Asks one of the store's routes of the server at `base`; throws what it says when it refuses. */
 export async function storeRequest(
   base: string,
   path: string,
@@ -17,15 +18,6 @@ export async function storeRequest(
   if (!response.ok)
     throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`)
   return response
-}
-
-function chunk(type: string, data: Buffer) {
-  const length = Buffer.alloc(4)
-  length.writeUInt32BE(data.length)
-  const named = Buffer.concat([Buffer.from(type, 'latin1'), data])
-  const sum = Buffer.alloc(4)
-  sum.writeUInt32BE(crc32(named))
-  return Buffer.concat([length, named, sum])
 }
 
 /** A PNG `width` by `height`: a gradient in colors of its own, with a little noise, about as
@@ -48,16 +40,7 @@ export function picture(seed: number, width: number, height: number): Buffer {
       pixels[at++] = (b + noise) & 255
     }
   }
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(width, 0)
-  header.writeUInt32BE(height, 4)
-  header.set([8, 2, 0, 0, 0], 8)
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', header),
-    chunk('IDAT', deflateSync(pixels, { level: 1 })),
-    chunk('IEND', Buffer.alloc(0)),
-  ])
+  return encodePng(width, height, pixels, { level: 1 })
 }
 
 export async function upload(base: string, bytes: Buffer, mime: string): Promise<string> {

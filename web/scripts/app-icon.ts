@@ -10,9 +10,9 @@
 //     node scripts/app-icon.ts OUT.png [WEB_DIR]
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { crc32, deflateSync } from 'node:zlib'
 import { COLORS, REMOTE_COLORS, type Palette } from '../src/lib/mascot/palette.ts'
 import { POSES } from '../src/lib/mascot/poses.ts'
+import { encodePng } from './png.ts'
 
 const TILE = '#171a20' // the dark theme's surface
 const ROUNDED = 225 / 1024 // the tile's corners, of its size
@@ -70,30 +70,12 @@ function draw({ size, rounded, bird, colors }: Icon): Uint8Array {
   return pixels
 }
 
-function chunk(type: string, data: Uint8Array): Buffer {
-  const size = Buffer.alloc(4)
-  size.writeUInt32BE(data.length)
-  const typed = Buffer.concat([Buffer.from(type, 'latin1'), data])
-  const check = Buffer.alloc(4)
-  check.writeUInt32BE(crc32(typed))
-  return Buffer.concat([size, typed, check])
-}
-
 function png(size: number, pixels: Uint8Array): Buffer {
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(size, 0)
-  header.writeUInt32BE(size, 4)
-  header.set([8, 6, 0, 0, 0], 8) // 8-bit RGBA
   const rows = Buffer.alloc(size * (size * 4 + 1))
   for (let y = 0; y < size; y++) {
     rows.set(pixels.subarray(y * size * 4, (y + 1) * size * 4), y * (size * 4 + 1) + 1)
   }
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', header),
-    chunk('IDAT', deflateSync(rows)),
-    chunk('IEND', new Uint8Array()),
-  ])
+  return encodePng(size, size, rows, { alpha: true })
 }
 
 function write(path: string, icon: Icon) {
