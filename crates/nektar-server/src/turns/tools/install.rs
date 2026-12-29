@@ -107,7 +107,11 @@ pub(super) async fn install_packages(at: Calling<'_>) -> Outcome {
                 .to_owned(),
         ),
         (None, None) => {
-            Err("Say which language the packages are: node, deno or python.".to_owned())
+            let [others @ .., last] = &Language::ALL.map(|language| language.ecosystem().name);
+            Err(format!(
+                "Say which language the packages are: {} or {last}.",
+                others.join(", ")
+            ))
         }
     };
     let most = coding.limits.code.installs;
