@@ -2447,7 +2447,7 @@ seen; the third was read in the code and not run:
   until the page reads.
   **Fixed on `long-tail`** (`a1417c17`).
 
-Found while the long tail was done (`long-tail`). Those with a hash are fixed there; the last four
+Found while the long tail was done (`long-tail`). Those with a hash are fixed there; the last eleven
 are left:
 
 - **What answered on the port picked for llama.cpp's router was taken for it while the router didn't
@@ -2470,7 +2470,24 @@ are left:
   shown**, as the queue read meanwhile said it was held. `26f0194e`: what was asked is shown until
   the server has heard of it.
 - **A question that couldn't be queued ended the turn the page followed by then.** `10b8308f`: it is
-  a branch beside what came meanwhile.
+  a branch beside what came meanwhile. The line under the message box says that it wasn't sent and
+  why, and its two messages are saved once Nektar has answered in that chat, without the branch to
+  show: the server refuses them while the turn runs (`1cac5b2e`).
+- **A question refused after another chat was opened was queued in that one**, after its last
+  message. Older than the long tail. `f214cdee`: it is queued in its own.
+- **A Resume or a Send that the server never answered showed the queue as going for as long as it
+  hung.** `d76cf5e1`: after 30 seconds it is let go, the server's word counts again, and the line
+  under the box says that it didn't go through.
+- **A message queued or let go while a note's turn had the runner waited for some later turn's
+  end**, as nothing looked at the queue when that turn was forgotten. `7944f25e`: a turn that comes
+  to nothing, or only puts a note in a chat, is given up in one place, which looks at the queue once
+  the notes going in are in.
+- **A training's note could go into a chat ahead of a picture's that had failed in the same
+  round.** `be34b0b8`.
+- **A page opened just as Nektar starts read that a server it starts was stopped**, and showed that
+  until something read it again: the page follows only one that says it is starting. Older than the
+  long tail; two browser tests of llama.cpp's card failed by it now and then. `c4b5ccb0`: one that
+  is due to start says so from before the start has begun.
 - **The turn's stream was read again every 25 quiet seconds, though the server said it was there**,
   as while a model loads: its comments weren't counted. `58111499`.
 - **A download from Hugging Face that took another's place was shown and not followed.** `58111499`.
@@ -2484,13 +2501,35 @@ are left:
 - **Which of the two ways to take NAT64's prefix is right** for the installs and for the pages is
   open (E9).
 - **Two texts on the cards can no longer appear** (below).
+- **A reply whose body isn't JSON at all keeps the store from opening**, so Nektar doesn't start: a
+  statement run at opening (`store/schema.rs`) reads every reply's `finish` in SQL, and its error
+  ends the opening. Older than this work, shown by a throwaway test, and not fixed; `json_valid`
+  in that statement is the likely fix. It takes a damaged row, and it is the first thing to take
+  up.
+- **When the store fails to start a queued message, that message is held and no other is tried**
+  (`start_next`), so one queued for another chat in that moment waits for a later turn. By design:
+  going on to the next would, in a store that keeps failing, hold every queue.
+- **A note that failed is tried again only when a turn ends, a background picture is done, or the
+  pods' watcher tells.** In a quiet server without a pod it waits until then. A picture's note is in
+  memory and is lost at a restart; a training's is in the store.
+- **A page closed while a refused question waits for the turn to end loses that question**: the
+  server takes no message into the chat until then.
+- **A server's settings sent as the page is left go as one whole**, so one refused field refuses
+  those sent with it; and with no status read at that moment, nothing is sent.
+- **A read of the queue started during a look discards the look's own read.** A message that left
+  the queue in between is then shown by the turn being joined, and missed only when that turn has
+  already ended or not begun; it shows when the chat is read again.
+- **No test shows another app's run being interrupted**: the stand-in ComfyUI lists a job as pending
+  while it reports progress, so `an_app_stops_a_run_it_follows` shows it taken off the queue.
 
 The reviews of the branch put right what it had itself brought: for a time NAT64's prefix was
 refused to installs too, which would have stopped them on a network with IPv6 alone (`da18e144`); a
-rename from the list sent options another page may have changed (`522a236a`); a save that waited was
-lost when the page was closed, or when the one before it left no status (`c8112821`, `0f1f09cd`); a
-stream with nothing but comments was kept for ever (`e10a62f0`); and a download without a stream was
-asked for without a pause (`10b8308f`).
+rename, from the list or of the open chat, sent options another page may have changed (`522a236a`,
+`b5f8f014`); a save that waited was lost when the page was closed, or when the one before it left no
+status (`c8112821`, `0f1f09cd`); a stream with nothing but comments was kept for ever (`e10a62f0`); a
+download without a stream was asked for without a pause (`10b8308f`); one reply that couldn't be read
+kept every picture under way at the last stop from being marked failed (`8e55f68a`); and a test of a
+failing note asked while a note tried again could have the runner (`f09f0bc2`).
 
 Nothing was run against a real ComfyUI, remote API, llama.cpp or Podman, and the desktop app's tests
 were not run.
