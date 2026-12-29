@@ -8,6 +8,7 @@
   import ChatRow from './ChatRow.svelte'
   import { store } from './convs.svelte'
   import Icon from './Icon.svelte'
+  import InlineEdit from './InlineEdit.svelte'
   import { drag, listDrag } from './list-drag.svelte'
   import { longPress } from './long-press'
   import { inside, parentAt, placeFrom, type Place } from './project-tree'
@@ -161,21 +162,10 @@
     menuAt = menuAt ? null : { x: box.left, y: box.bottom + 4 }
   }
 
-  function focusAndSelect(input: HTMLInputElement) {
-    input.focus()
-    input.select()
-  }
-
-  function finishRename(input: HTMLInputElement, keep: boolean) {
-    if (!renaming) return
+  function rename(name: string) {
     renaming = false
-    if (keep) renameProject(project.id, input.value)
+    renameProject(project.id, name)
   }
-
-  function focusOnShow(node: HTMLElement) {
-    node.focus()
-  }
-
 </script>
 
 {#if asking}
@@ -192,20 +182,14 @@
   <div class="proj proj--rename">
     <span class="proj__chev"><Icon name={open ? 'chev' : 'chev-r'} size="xs" /></span>
     <span class="proj__folder"><Icon name="folder" size="sm" /></span>
-    <input
-      class="proj__name-input"
-      aria-label="New name for {project.name}"
+    <InlineEdit
+      look="project"
+      label="New name for {project.name}"
       value={project.name}
-      maxlength="200"
-      use:focusAndSelect
-      onkeydown={(event) => {
-        if (event.key === 'Enter') finishRename(event.currentTarget, true)
-        if (event.key === 'Escape') {
-          event.stopPropagation()
-          finishRename(event.currentTarget, false)
-        }
-      }}
-      onblur={(event) => finishRename(event.currentTarget, true)}
+      maxlength={200}
+      blur="save"
+      onsave={rename}
+      oncancel={() => (renaming = false)}
     />
   </div>
 {:else}
@@ -426,19 +410,6 @@
   }
   .proj--rename {
     cursor: default;
-  }
-  .proj__name-input {
-    flex: 1;
-    min-width: 0;
-    height: 32px;
-    padding: 0 8px;
-    border: 1.5px solid var(--accent);
-    border-radius: 9px;
-    outline: 0;
-    background: var(--surface);
-    color: var(--ink);
-    font: inherit;
-    font-weight: 500;
   }
   .proj__chats {
     display: flex;

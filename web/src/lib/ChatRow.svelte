@@ -9,6 +9,7 @@
   import { hasDraft } from './drafts.svelte'
   import { exportConversation } from './export'
   import Icon from './Icon.svelte'
+  import InlineEdit from './InlineEdit.svelte'
   import { jobsIn } from './jobs.svelte'
   import { drag, listDrag } from './list-drag.svelte'
   import { longPress } from './long-press'
@@ -134,34 +135,21 @@
     if (binned) onmoved({ kind: 'bin', to: null, undo: () => restore(binned) })
   }
 
-  function focusAndSelect(input: HTMLInputElement) {
-    input.focus()
-    input.select()
-  }
-
-  function finishRename(input: HTMLInputElement, keep: boolean) {
-    if (!renaming) return
+  function rename(title: string) {
     renaming = false
-    if (keep) renameListed(c.id, input.value)
+    renameListed(c.id, title)
   }
 </script>
 
 {#if renaming}
   <div class="navsession navsession--rename">
-    <input
-      class="navrename"
-      aria-label="Chat name"
+    <InlineEdit
+      label="Chat name"
       value={c.title}
-      maxlength="200"
-      use:focusAndSelect
-      onkeydown={(event) => {
-        if (event.key === 'Enter') finishRename(event.currentTarget, true)
-        if (event.key === 'Escape') {
-          event.stopPropagation()
-          finishRename(event.currentTarget, false)
-        }
-      }}
-      onblur={(event) => finishRename(event.currentTarget, true)}
+      maxlength={200}
+      blur="save"
+      onsave={rename}
+      oncancel={() => (renaming = false)}
     />
   </div>
 {:else}
@@ -338,18 +326,6 @@
   .navsession--rename {
     padding: 0 2px;
     cursor: default;
-  }
-  .navrename {
-    width: 100%;
-    height: 34px;
-    padding: 0 8px;
-    border: 1.5px solid var(--accent);
-    border-radius: 9px;
-    outline: 0;
-    background: var(--surface);
-    color: var(--ink);
-    font: inherit;
-    font-size: 13.5px;
   }
   .nav-answering {
     position: absolute;

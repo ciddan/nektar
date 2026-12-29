@@ -1697,6 +1697,10 @@ the top bar. Each copy also has its own handling of Escape (U1).
 
 **Change.** One `InlineEdit.svelte` (`value, onsave, oncancel, blur: 'save' | 'cancel'`).
 
+**Fixed on `shared-components`.** `lib/InlineEdit.svelte` is the field of all four. What leaving it
+does is a property, `blur`: the sidebar saves and the top bar lets go of what was typed, as each did
+and as the top bar's was meant to.
+
 ### U11. The active-row listbox is built three times; two scoped classes reuse global names
 
 Duplication · low · S · the listbox confirmed; the effect of `.card` is suspected

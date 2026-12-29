@@ -2,47 +2,29 @@
   // The open conversation's title in the top bar. A click lets it be renamed: Enter saves the
   // new title, and Escape or a click elsewhere keeps the old one.
   import { renameConversation } from './convs.svelte'
+  import InlineEdit from './InlineEdit.svelte'
 
   let { title }: { title: string } = $props()
 
   let editing = $state(false)
-  let draft = $state('')
-
-  function edit() {
-    draft = title
-    editing = true
-  }
-
-  function save(event: SubmitEvent) {
-    event.preventDefault()
-    renameConversation(draft)
-    editing = false
-  }
-
-  /** Puts the cursor in the field, with the title selected. */
-  function selectAll(input: HTMLInputElement) {
-    input.focus()
-    input.select()
-  }
 </script>
 
 {#if editing}
-  <form class="rename" onsubmit={save}>
-    <input
-      class="input"
-      aria-label="Conversation title"
-      bind:value={draft}
-      use:selectAll
-      onblur={() => (editing = false)}
-      onkeydown={(event) => {
-        if (event.key !== 'Escape') return
-        event.preventDefault() // it doesn't stop a reply too
+  <div class="rename">
+    <InlineEdit
+      look="page"
+      label="Conversation title"
+      value={title}
+      blur="cancel"
+      onsave={(name) => {
         editing = false
+        renameConversation(name)
       }}
+      oncancel={() => (editing = false)}
     />
-  </form>
+  </div>
 {:else}
-  <button class="top__title title-button" title="Rename the conversation" onclick={edit}>
+  <button class="top__title title-button" title="Rename the conversation" onclick={() => (editing = true)}>
     {title}
   </button>
 {/if}
