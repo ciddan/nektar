@@ -218,6 +218,40 @@ async fn a_note_of_a_training_comes_once_its_chat_can_be_read_again() {
 }
 
 #[tokio::test]
+async fn a_chat_whose_note_of_a_training_fails_holds_up_no_other_chat_s() {
+    let dir = tempfile::tempdir().unwrap();
+    let (nektar, runpod) = nektar_that_trains(dir.path()).await;
+    let step = chat_asks_to_train(&nektar, "one", &["mira"], 1000).await;
+    let approved = approve_ask(&nektar, &step, json!({"rent": approval()})).await;
+    assert_eq!(approved.status, 200, "{}", approved.text());
+    messages_when(&nektar, "one", 4).await;
+    training_is(&nektar, "mira", "training").await;
+    let joined = chat_asks_to_train(&nektar, "two", &["nova"], 1000).await;
+    assert_eq!(joined["joined"], true, "{joined}");
+    all_quiet(&nektar).await;
+
+    let data = nektar.dir.path().join("data/nektar.db");
+    let db = rusqlite::Connection::open(data).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON messages WHEN NEW.conversation_id = 'one'
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+    )
+    .unwrap();
+    for name in ["mira", "nova"] {
+        training_is(&nektar, name, "training").await;
+        runpod.set_job(name, |job| job.status = "completed".to_owned());
+        training_is(&nektar, name, "done").await;
+    }
+    let messages = messages_when(&nektar, "two", 3).await;
+    assert_eq!(messages[2]["what"], "done", "{messages:?}");
+    assert_eq!(all_messages(&nektar, "one").await.len(), 4);
+
+    db.execute_batch("DROP TRIGGER full").unwrap();
+    let messages = messages_when(&nektar, "one", 5).await;
+    assert_eq!(messages[4]["what"], "done", "{messages:?}");
+}
+
+#[tokio::test]
 async fn a_reply_stopped_before_it_says_how_to_connect_leaves_that_to_the_note() {
     let dir = tempfile::tempdir().unwrap();
     let (nektar, _runpod) = nektar_that_trains(dir.path()).await;

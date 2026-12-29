@@ -40,7 +40,7 @@ pub(super) enum Posted {
     Busy,
     /// the reply it is about is gone, its chat is in the bin, or the chat was told another way
     Nowhere,
-    /// the store failed, which is logged: later too
+    /// the store failed, which is logged: later too, but another chat's may go in now
     Failed,
     Quiet(Message),
     /// with the model's answer, which the turn writes
@@ -204,7 +204,8 @@ fn millis(time: Duration) -> u64 {
 }
 
 /// Puts the notes of trainings that wait in their chats, the oldest first, while the runner is
-/// free. Of several for one chat only the last is answered, for all of them.
+/// free. Of several for one chat only the last is answered, for all of them. A chat whose note the
+/// store failed to keep is passed over, with its later ones, until this is next called.
 pub(super) async fn post_training_notes(app: &Arc<App>) {
     let waiting = match app.store.run(|store| store.training_notes_waiting()).await {
         Ok(waiting) => waiting,
@@ -215,8 +216,12 @@ pub(super) async fn post_training_notes(app: &Arc<App>) {
     };
     // the chats with a note that is to be answered, by a later one
     let mut unanswered: Vec<String> = Vec::new();
+    let mut failed: Vec<&String> = Vec::new();
     for (i, waits) in waiting.iter().enumerate() {
         let conversation = &waits.ask.conversation;
+        if failed.contains(&conversation) {
+            continue;
+        }
         let more = waiting[i + 1..]
             .iter()
             .any(|later| later.ask.conversation == *conversation);
@@ -225,7 +230,11 @@ pub(super) async fn post_training_notes(app: &Arc<App>) {
             unanswered.push(conversation.clone());
         }
         match put_in_chat(app, training_note(waits, answered && !more)).await {
-            Posted::Busy | Posted::Failed => return,
+            Posted::Busy => return,
+            Posted::Failed => {
+                failed.push(conversation);
+                continue;
+            }
             Posted::Nowhere => {}
             Posted::Quiet(note) => {
                 let came = json!({"conversation": conversation, "note": note});

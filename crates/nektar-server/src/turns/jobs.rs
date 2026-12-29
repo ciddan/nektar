@@ -265,28 +265,46 @@ impl Jobs {
     }
 }
 
-/// Posts the notes that wait, while the runner is free, and then those of trainings: each with Nektar's look, if it has one,
-/// which takes the runner until it ends (and then posts the next). (Boxed: the look's turn may
-/// make pictures whose jobs post notes in turn.)
+/// Posts the notes that wait, while the runner is free, and then those of trainings: each with
+/// Nektar's look, if it has one, which takes the runner until it ends (and then posts the next).
+/// A chat whose note the store failed to keep is passed over, with what else waits for it, until
+/// this is next called: as a turn ends, as a picture made in the background is done, and at every
+/// look at the pods while a training's note waits. (Boxed: the look's turn may make pictures whose
+/// jobs post notes in turn.)
 pub fn post_waiting(app: Arc<App>) -> futures_util::future::BoxFuture<'static, ()> {
     Box::pin(async move {
         let _posting = app.jobs.posting.lock().await;
+        let mut failed: Vec<String> = Vec::new();
         for job in app.jobs.waiting() {
-            if !post_note(&app, &job).await {
-                return;
+            if failed.contains(&job.feed.conversation) {
+                continue;
+            }
+            match post_note(&app, &job).await {
+                Went::In => {}
+                Went::Later => return,
+                Went::Wrong => failed.push(job.feed.conversation.clone()),
             }
         }
         post_training_notes(&app).await;
     })
 }
 
-/// Posts a job's note, and starts the look; false when the runner is busy, or the store failed: it
-/// is tried again as the next turn ends.
-async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
+/// How the posting of a job's note went.
+enum Went {
+    /// it is in its chat, or has none to go in any more
+    In,
+    /// a reply is being written: no note can be posted now
+    Later,
+    /// the store failed: another chat's may go in
+    Wrong,
+}
+
+/// Posts a job's note, and starts the look.
+async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> Went {
     let (note_text, state, pictures, skip_look) = {
         let now = job.now.lock();
         let Some(landed) = &now.landed else {
-            return true;
+            return Went::In;
         };
         (
             landed.note.clone(),
@@ -315,13 +333,14 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
         answered: look.then(|| job.settings.clone()),
     };
     match put_in_chat(app, note).await {
-        Posted::Busy | Posted::Failed => return false,
+        Posted::Busy => return Went::Later,
+        Posted::Failed => return Went::Wrong,
         // the reply is gone, or its chat is in the bin, and the note with it
         Posted::Nowhere => finish(job, End::default()),
         Posted::Quiet(note) => finish(job, End::note(&note)),
         Posted::Answered { note, answer, turn } => finish(job, End::look(&note, &answer, &turn)),
     }
-    true
+    Went::In
 }
 
 /// The job's last event: no more follow.
