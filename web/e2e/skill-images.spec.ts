@@ -453,6 +453,32 @@ test('a picture made in the background has its own Stop', async ({ page, app, fl
   comfy.close()
 })
 
+test('a page opened while a picture is made in the background follows it to its end', async ({
+  page,
+  app,
+  flm,
+}) => {
+  const comfy = await fakeComfy()
+  comfy.hold = true
+  await chooseModel(app, TEXT_MODEL)
+  await withWorkflow(app, comfy.url)
+  flm.skillCall = 'Portraits'
+  flm.imageCall = { skill: 'Portraits', file: 'portrait.json' }
+  await page.goto(app)
+  await send(page, 'a fox, please')
+  await expectOnlyAnswer(lastReply(page), 'Hello there!')
+  await repliesSaved(app, 'a fox, please')
+  await page.reload()
+  const step = lastReply(page).locator('.img')
+  await expect(step.getByRole('button', { name: 'Stop this picture' })).toBeVisible()
+  await expect(page.locator('.jobs')).toContainText('1 picture in the making')
+  comfy.hold = false
+  await expect(step.locator('summary')).toContainText('Made a picture with portrait.json')
+  await expect(page.getByRole('note')).toContainText('The picture is done')
+  await expect(page.locator('.jobs')).toHaveCount(0)
+  comfy.close()
+})
+
 test('a message queued in another chat makes its picture there, and the page shows it all', async ({
   page,
   app,
