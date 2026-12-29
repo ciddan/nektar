@@ -1,8 +1,4 @@
-//! Downloading a model with `flm pull`: one download at a time, which the page follows as a
-//! stream of snapshots and can stop. The download belongs to the server, not the page: the page
-//! can leave and come back to it.
-//!
-//! A removal takes the same slot, so a download and a removal never overlap.
+//! Downloading a model with `flm pull`: one at a time, in the slot downloads.rs keeps.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
@@ -12,17 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::process::Child;
-use tokio::sync::watch;
 
+use crate::App;
 use crate::catalog::BUILTIN_MODEL_LIST;
 use crate::catalog::default_models_dirs;
+use crate::downloads::{self, Downloads, Job, ModelError, Pull, State};
 use crate::library::{ModelLibrary, is_installed};
 use crate::pull_progress::{PullProgress, strip_ansi};
-use crate::{App, json::reply, random_hex};
 
 /// How often the files are measured while `flm pull` is quiet.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
@@ -30,28 +25,6 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// How many 1 KiB blocks of the command's last output are kept, for a failure's message.
 const TAIL_BLOCKS: usize = 8;
-
-/// A refusal from the Models routes: its status, and the message the page shows.
-#[derive(Debug)]
-pub struct ModelError {
-    pub status: StatusCode,
-    pub message: String,
-}
-
-impl ModelError {
-    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-        }
-    }
-}
-
-impl IntoResponse for ModelError {
-    fn into_response(self) -> Response {
-        reply(self.status, json!({"error": self.message}))
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
@@ -75,331 +48,165 @@ impl Phase {
     }
 }
 
-/// Whether a snapshot is of a download still going.
-pub fn is_active_snapshot(snapshot: &Value) -> bool {
-    matches!(
-        snapshot["phase"].as_str(),
-        Some("downloading" | "cancelling" | "verifying")
-    )
-}
-
 /// A download of one of FLM's models, as the page follows it.
-#[derive(serde::Serialize, ts_rs::TS)]
+#[derive(Clone, PartialEq, serde::Serialize, ts_rs::TS)]
 #[ts(rename = "ModelPull")]
-pub(crate) struct Snapshot<'a> {
-    id: &'a str,
-    model: &'a str,
+pub struct Snapshot {
+    id: String,
+    model: String,
     phase: Phase,
     bytes_done: u64,
     /// none until `flm pull` has said what every file of it is
     bytes_total: Option<u64>,
-    message: Option<&'a str>,
+    message: Option<String>,
 }
 
-struct Job {
-    id: String,
-    model: String,
+impl downloads::Snapshot for Snapshot {
+    fn is_active(&self) -> bool {
+        self.phase.is_active()
+    }
+}
+
+/// A download of one of FLM's models.
+pub struct FlmPull {
+    shown: Snapshot,
     /// the model, and its base model when that is missing too
     tags: Vec<String>,
     progress: PullProgress,
-    bytes_done: u64,
-    bytes_total: Option<u64>,
-    phase: Phase,
-    message: Option<String>,
     /// `flm pull`'s process group, while it runs
     group: Option<i32>,
-    /// the snapshots the page follows
-    snapshots: watch::Sender<Value>,
 }
 
-impl Job {
-    fn snapshot(&self) -> Value {
-        json!(Snapshot {
-            id: &self.id,
-            model: &self.model,
-            phase: self.phase,
-            bytes_done: self.bytes_done,
-            bytes_total: self.bytes_total,
-            message: self.message.as_deref(),
-        })
-    }
-
+impl FlmPull {
     fn measure(&mut self) {
-        (self.bytes_done, self.bytes_total) = self.progress.measure();
-    }
-
-    /// Tells the page's streams, when something changed.
-    fn publish(&self) {
-        let snapshot = self.snapshot();
-        self.snapshots.send_if_modified(|current| {
-            let changed = *current != snapshot;
-            *current = snapshot;
-            changed
-        });
+        (self.shown.bytes_done, self.shown.bytes_total) = self.progress.measure();
     }
 
     fn cancel(&mut self) {
-        self.phase = Phase::Cancelling;
+        self.shown.phase = Phase::Cancelling;
         if let Some(group) = self.group {
             signal_group(group, libc::SIGTERM);
         }
-        self.publish();
     }
 }
 
-#[derive(Default)]
-struct State {
-    job: Option<Job>,
-    removing: bool,
-    closing: bool,
-}
+impl Pull for FlmPull {
+    type Snapshot = Snapshot;
 
-#[derive(Default)]
-pub struct Pulls {
-    state: Arc<Mutex<State>>,
-    /// held by a download, FLM's or Hugging Face's, from seeing that none runs until it is the
-    /// one that does
-    starting: Mutex<()>,
-}
+    const WAITS_FOR_REMOVAL: bool = true;
 
-/// The slot a removal holds: no download starts until it is dropped.
-pub struct RemovalSlot {
-    state: Arc<Mutex<State>>,
-}
-
-impl Drop for RemovalSlot {
-    fn drop(&mut self) {
-        self.state.lock().removing = false;
+    fn last(state: &mut State) -> &mut Option<Job<Self>> {
+        &mut state.flm
     }
-}
 
-impl Pulls {
-    /// Starts downloading `tag`, and answers the first snapshot.
-    pub async fn start(&self, app: &Arc<App>, tag: &str) -> Result<Value, ModelError> {
-        self.check_free()?;
-        hf_free(app)?;
-        if let Some(error) = store_error(app) {
-            return Err(ModelError::new(StatusCode::SERVICE_UNAVAILABLE, error));
-        }
-        let inventory = app
-            .library
-            .inventory()
-            .await
-            .map_err(|e| ModelError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
-        let Some(row) = inventory.get(tag).filter(|_| !tag.starts_with('-')) else {
-            return Err(ModelError::new(
-                StatusCode::NOT_FOUND,
-                "This model is absent from the FastFlowLM catalog.",
-            ));
-        };
-        if is_installed(row) {
+    fn snapshot(&self) -> &Snapshot {
+        &self.shown
+    }
+
+    fn stop(&mut self) -> Result<(), ModelError> {
+        if self.shown.phase == Phase::Downloading && self.group.is_some() {
+            self.cancel();
+        } else if self.shown.phase != Phase::Cancelling {
             return Err(ModelError::new(
                 StatusCode::CONFLICT,
-                "This model is already installed.",
+                "This download has already finished transferring.",
             ));
         }
-        let metadata = row.as_object().cloned().unwrap_or_default();
-        if let Some(reason) =
-            app.library
-                .unavailable_reason(tag, &metadata, &app.catalog.entries(), &app.catalog)
-        {
-            return Err(ModelError::new(StatusCode::CONFLICT, reason));
-        }
-        let mut tags = vec![tag.to_owned()];
-        if let Some(base) = row["base_model"].as_str()
-            && inventory.get(base).is_some_and(|b| !is_installed(b))
-        {
-            tags.push(base.to_owned());
-        }
+        Ok(())
+    }
 
-        // Checked again: another download may have started while the inventory was read. None
-        // starts between this look and the download's taking the slot.
-        let _turn = self.turn();
-        hf_free(app)?;
-        let mut state = self.state.lock();
-        check_free(&state)?;
+    fn close(&mut self) {
+        if self.shown.phase == Phase::Downloading {
+            self.cancel();
+        }
+    }
+}
+
+/// Starts downloading `tag`, and answers the first snapshot.
+pub async fn start(app: &Arc<App>, tag: &str) -> Result<Snapshot, ModelError> {
+    app.downloads.check_free::<FlmPull>()?;
+    if let Some(error) = store_error(app) {
+        return Err(ModelError::new(StatusCode::SERVICE_UNAVAILABLE, error));
+    }
+    let inventory = app
+        .library
+        .inventory()
+        .await
+        .map_err(|e| ModelError::new(StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let Some(row) = inventory.get(tag).filter(|_| !tag.starts_with('-')) else {
+        return Err(ModelError::new(
+            StatusCode::NOT_FOUND,
+            "This model is absent from the FastFlowLM catalog.",
+        ));
+    };
+    if is_installed(row) {
+        return Err(ModelError::new(
+            StatusCode::CONFLICT,
+            "This model is already installed.",
+        ));
+    }
+    let metadata = row.as_object().cloned().unwrap_or_default();
+    if let Some(reason) =
+        app.library
+            .unavailable_reason(tag, &metadata, &app.catalog.entries(), &app.catalog)
+    {
+        return Err(ModelError::new(StatusCode::CONFLICT, reason));
+    }
+    let mut tags = vec![tag.to_owned()];
+    if let Some(base) = row["base_model"].as_str()
+        && inventory.get(base).is_some_and(|b| !is_installed(b))
+    {
+        tags.push(base.to_owned());
+    }
+
+    // Another download may have started while the inventory was read: the slot is looked at
+    // again as it is taken.
+    let mut running = None;
+    let snapshot = app.downloads.begin(|id| {
         let (child, output) = spawn_pull(&app.library, tag).map_err(|e| {
             ModelError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("Could not start FastFlowLM: {e}"),
             )
         })?;
-        let job = Job {
-            id: random_hex(32),
-            model: tag.to_owned(),
+        let mut pull = FlmPull {
+            shown: Snapshot {
+                id,
+                model: tag.to_owned(),
+                phase: Phase::Downloading,
+                bytes_done: 0,
+                bytes_total: None,
+                message: None,
+            },
             progress: PullProgress::new(app.catalog.models_dir(), &tags),
             tags,
-            bytes_done: 0,
-            bytes_total: None,
-            phase: Phase::Downloading,
-            message: None,
             group: child.id().and_then(|pid| i32::try_from(pid).ok()),
-            snapshots: watch::Sender::new(Value::Null),
         };
-        let id = job.id.clone();
-        state.job = Some(job);
-        let job = state.job.as_mut().expect("just set");
-        job.measure();
-        job.publish();
-        let snapshot = job.snapshot();
-        drop(state);
-        tokio::spawn(run(app.clone(), id, child, output));
-        Ok(snapshot)
+        pull.measure();
+        running = Some((child, output));
+        Ok(pull)
+    })?;
+    if let Some((child, output)) = running {
+        tokio::spawn(run(app.clone(), snapshot.id.clone(), child, output));
     }
-
-    fn check_free(&self) -> Result<(), ModelError> {
-        check_free(&self.state.lock())
-    }
-
-    /// The turn to start a download, of either kind. Whoever has it sees whether one runs and
-    /// takes the slot before the next looks, so two started at once can't both find it free.
-    pub fn turn(&self) -> parking_lot::MutexGuard<'_, ()> {
-        self.starting.lock()
-    }
-
-    /// Takes the slot for a removal.
-    pub fn removal_slot(&self) -> Result<RemovalSlot, ModelError> {
-        let mut state = self.state.lock();
-        let busy = state.job.as_ref().is_some_and(|job| job.phase.is_active());
-        if state.closing || state.removing || busy {
-            return Err(ModelError::new(
-                StatusCode::CONFLICT,
-                "Wait for the current model operation to finish.",
-            ));
-        }
-        state.removing = true;
-        Ok(RemovalSlot {
-            state: self.state.clone(),
-        })
-    }
-
-    /// The last download, or null.
-    pub fn snapshot(&self) -> Value {
-        let state = self.state.lock();
-        state.job.as_ref().map_or(Value::Null, Job::snapshot)
-    }
-
-    /// The models a download is fetching, which the chat's picker leaves out. With
-    /// `include_unconfirmed`, also those of a download that may not have worked.
-    pub fn pending_tags(&self, include_unconfirmed: bool) -> HashSet<String> {
-        let state = self.state.lock();
-        let Some(job) = &state.job else {
-            return HashSet::new();
-        };
-        let pending = job.phase.is_active()
-            || (include_unconfirmed
-                && matches!(job.phase, Phase::Unconfirmed | Phase::Incompatible));
-        if pending {
-            job.tags.iter().cloned().collect()
-        } else {
-            HashSet::new()
-        }
-    }
-
-    /// Drops a finished download of a model that was removed since.
-    pub fn forget(&self, tags: &HashSet<String>) {
-        let mut state = self.state.lock();
-        if state
-            .job
-            .as_ref()
-            .is_some_and(|job| !job.phase.is_active() && tags.contains(&job.model))
-        {
-            state.job = None;
-        }
-    }
-
-    /// The snapshots of download `id`, from the current one on.
-    pub fn subscribe(&self, id: &str) -> Result<watch::Receiver<Value>, ModelError> {
-        let state = self.state.lock();
-        match &state.job {
-            Some(job) if job.id == id => Ok(job.snapshots.subscribe()),
-            _ => Err(ModelError::new(
-                StatusCode::NOT_FOUND,
-                "That download is no longer available.",
-            )),
-        }
-    }
-
-    /// Stops download `id`. The files so far stay, for the next try to continue from.
-    pub fn stop(&self, id: &str) -> Result<Value, ModelError> {
-        let mut state = self.state.lock();
-        let Some(job) = state.job.as_mut().filter(|job| job.id == id) else {
-            return Err(ModelError::new(
-                StatusCode::NOT_FOUND,
-                "That download is no longer available.",
-            ));
-        };
-        if job.phase == Phase::Downloading && job.group.is_some() {
-            job.cancel();
-        } else if job.phase != Phase::Cancelling {
-            return Err(ModelError::new(
-                StatusCode::CONFLICT,
-                "This download has already finished transferring.",
-            ));
-        }
-        Ok(job.snapshot())
-    }
-
-    /// Stops a download and takes no more: the server is going away.
-    pub fn close(&self) {
-        let mut state = self.state.lock();
-        state.closing = true;
-        if let Some(job) = state
-            .job
-            .as_mut()
-            .filter(|job| job.phase == Phase::Downloading)
-        {
-            job.cancel();
-        }
-    }
-
-    /// Waits up to `timeout` for a download to end.
-    pub async fn wait_idle(&self, timeout: Duration) {
-        let receiver = {
-            let state = self.state.lock();
-            state.job.as_ref().map(|job| job.snapshots.subscribe())
-        };
-        if let Some(mut receiver) = receiver {
-            let ended = receiver.wait_for(|snapshot| !is_active_snapshot(snapshot));
-            let _ = tokio::time::timeout(timeout, ended).await;
-        }
-    }
-
-    /// Changes download `id`, while it is going: what returns None does nothing.
-    fn update<T>(&self, id: &str, change: impl FnOnce(&mut Job) -> T) -> Option<T> {
-        let mut state = self.state.lock();
-        let job = state.job.as_mut().filter(|job| job.id == id)?;
-        let result = change(job);
-        job.publish();
-        Some(result)
-    }
+    Ok(snapshot)
 }
 
-/// Refuses while Hugging Face downloads a model: the two kinds of download share the one slot.
-fn hf_free(app: &App) -> Result<(), ModelError> {
-    if app.hf_pulls.is_active() {
-        return Err(ModelError::new(
-            StatusCode::CONFLICT,
-            "A model download is already running.",
-        ));
-    }
-    Ok(())
+/// The models a download is fetching, which the chat's picker leaves out. With
+/// `include_unconfirmed`, also those of a download that may not have worked.
+pub fn pending_tags(downloads: &Downloads, include_unconfirmed: bool) -> HashSet<String> {
+    let pending = downloads.read(|pull: &FlmPull| {
+        let phase = pull.shown.phase;
+        let pending = phase.is_active()
+            || (include_unconfirmed && matches!(phase, Phase::Unconfirmed | Phase::Incompatible));
+        pending.then(|| pull.tags.iter().cloned().collect())
+    });
+    pending.flatten().unwrap_or_default()
 }
 
-fn check_free(state: &State) -> Result<(), ModelError> {
-    if state.removing {
-        return Err(ModelError::new(
-            StatusCode::CONFLICT,
-            "Wait for the model removal to finish.",
-        ));
-    }
-    if state.closing || state.job.as_ref().is_some_and(|job| job.phase.is_active()) {
-        return Err(ModelError::new(
-            StatusCode::CONFLICT,
-            "A model download is already running.",
-        ));
-    }
-    Ok(())
+/// Drops a finished download of a model that was removed since.
+pub fn forget(downloads: &Downloads, tags: &HashSet<String>) {
+    downloads.forget(|pull: &FlmPull| tags.contains(&pull.shown.model));
 }
 
 /// Starts `flm pull TAG` in a process group of its own (so stopping it stops what it starts), its
@@ -425,24 +232,24 @@ fn signal_group(group: i32, signal: i32) {
 /// Follows download `id` to its end: reads the command's output for progress, measures the files
 /// while it is quiet, and, once the command exits, checks the model is ready.
 async fn run(app: Arc<App>, id: String, mut child: Child, output: std::io::PipeReader) {
-    let pulls = &app.pulls;
+    let downloads = &app.downloads;
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let reader = {
         let app = app.clone();
         let (id, tail) = (id.clone(), tail.clone());
-        tokio::task::spawn_blocking(move || read_output(output, &app.pulls, &id, &tail))
+        tokio::task::spawn_blocking(move || read_output(output, &app.downloads, &id, &tail))
     };
 
-    let exit = wait(pulls, &id, &mut child).await;
-    pulls.update(&id, |job| job.group = None);
+    let exit = wait(downloads, &id, &mut child).await;
+    downloads.update(&id, |pull: &mut FlmPull| pull.group = None);
     let _ = tokio::time::timeout(STOP_TIMEOUT, reader).await;
     app.library.invalidate().await;
 
-    let cancelled = pulls
-        .update(&id, |job| {
-            let cancelled = job.phase == Phase::Cancelling;
+    let cancelled = downloads
+        .update(&id, |pull: &mut FlmPull| {
+            let cancelled = pull.shown.phase == Phase::Cancelling;
             if !cancelled && exit.as_ref().is_ok_and(ExitStatus::success) {
-                job.phase = Phase::Verifying;
+                pull.shown.phase = Phase::Verifying;
             }
             cancelled
         })
@@ -465,24 +272,24 @@ async fn run(app: Arc<App>, id: String, mut child: Child, output: std::io::PipeR
         Some(message) if phase == Phase::Failed => Some(failure_message(message, &tail.lock())),
         other => other,
     };
-    pulls.update(&id, |job| {
-        job.measure();
-        job.phase = phase;
-        job.message = message;
+    downloads.update(&id, |pull: &mut FlmPull| {
+        pull.measure();
+        pull.shown.phase = phase;
+        pull.shown.message = message;
     });
 }
 
 /// Waits for `flm pull` to exit, measuring the files every second. Once stopped, it has a moment
 /// to exit before it is killed.
-async fn wait(pulls: &Pulls, id: &str, child: &mut Child) -> std::io::Result<ExitStatus> {
+async fn wait(downloads: &Downloads, id: &str, child: &mut Child) -> std::io::Result<ExitStatus> {
     loop {
         tokio::select! {
             exit = child.wait() => return exit,
             () = tokio::time::sleep(PROGRESS_INTERVAL) => {}
         }
-        let cancelling = pulls.update(id, |job| {
-            job.measure();
-            job.phase == Phase::Cancelling
+        let cancelling = downloads.update(id, |pull: &mut FlmPull| {
+            pull.measure();
+            pull.shown.phase == Phase::Cancelling
         });
         if cancelling == Some(true) {
             if let Ok(exit) = tokio::time::timeout(STOP_TIMEOUT, child.wait()).await {
@@ -499,7 +306,7 @@ async fn wait(pulls: &Pulls, id: &str, child: &mut Child) -> std::io::Result<Exi
 /// Reads the command's output, in blocks, into the progress, keeping the last few blocks.
 fn read_output(
     mut output: std::io::PipeReader,
-    pulls: &Pulls,
+    downloads: &Downloads,
     id: &str,
     tail: &Mutex<VecDeque<Vec<u8>>>,
 ) {
@@ -526,28 +333,31 @@ fn read_output(
             continue;
         };
         let complete: Vec<u8> = pending.drain(..=last).collect();
-        record_progress(pulls, id, complete.split(|&b| b == b'\n' || b == b'\r'));
+        record_progress(downloads, id, complete.split(|&b| b == b'\n' || b == b'\r'));
     }
     if !pending.is_empty() {
-        record_progress(pulls, id, std::iter::once(&pending[..]));
+        record_progress(downloads, id, std::iter::once(&pending[..]));
     }
 }
 
-fn record_progress<'a>(pulls: &Pulls, id: &str, lines: impl Iterator<Item = &'a [u8]>) {
-    pulls.update(id, |job| {
-        if !job.phase.is_active() {
+fn record_progress<'a>(downloads: &Downloads, id: &str, lines: impl Iterator<Item = &'a [u8]>) {
+    downloads.update(id, |pull: &mut FlmPull| {
+        if !pull.shown.phase.is_active() {
             return;
         }
         for line in lines {
-            job.progress.accept(&String::from_utf8_lossy(line));
+            pull.progress.accept(&String::from_utf8_lossy(line));
         }
-        job.measure();
+        pull.measure();
     });
 }
 
 /// After `flm pull` exited 0: whether `flm list` now reports the model ready.
 async fn check_ready(app: &App, id: &str) -> (Phase, Option<String>) {
-    let Some(model) = app.pulls.update(id, |job| job.model.clone()) else {
+    let model = app
+        .downloads
+        .update(id, |pull: &mut FlmPull| pull.shown.model.clone());
+    let Some(model) = model else {
         return (Phase::Failed, None);
     };
     let inventory = match app.library.inventory().await {
@@ -669,9 +479,58 @@ pub fn real_path(path: &Path) -> PathBuf {
     }
 }
 
+/// For the tests of the slot the downloads share (downloads.rs).
+#[cfg(test)]
+impl FlmPull {
+    pub fn going(model: &str) -> Self {
+        let tags = vec![model.to_owned(), "its-base".to_owned()];
+        FlmPull {
+            shown: Snapshot {
+                id: "a".to_owned(),
+                model: model.to_owned(),
+                phase: Phase::Downloading,
+                bytes_done: 0,
+                bytes_total: None,
+                message: None,
+            },
+            progress: PullProgress::new(Path::new("/nonexistent"), &tags),
+            tags,
+            group: None,
+        }
+    }
+
+    pub fn end(&mut self) {
+        self.shown.phase = Phase::Done;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_that_checks_its_files_can_t_be_stopped() {
+        let mut pull = FlmPull::going("m");
+        pull.shown.phase = Phase::Verifying;
+        // even before its command is seen to have gone
+        pull.group = Some(i32::MAX);
+        let refused = pull.stop().unwrap_err();
+        assert_eq!(
+            refused.message,
+            "This download has already finished transferring."
+        );
+        assert!(pull.shown.phase == Phase::Verifying);
+        pull.shown.phase = Phase::Cancelling;
+        assert!(pull.stop().is_ok(), "asked to stop once more");
+    }
+
+    #[test]
+    fn a_model_s_missing_base_is_pending_with_it() {
+        let downloads = Downloads::default();
+        downloads.begin(|_| Ok(FlmPull::going("m"))).unwrap();
+        let both = HashSet::from(["m".to_owned(), "its-base".to_owned()]);
+        assert_eq!(pending_tags(&downloads, false), both);
+    }
 
     #[test]
     fn a_failure_keeps_the_end_of_the_output() {

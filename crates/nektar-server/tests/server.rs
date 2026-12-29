@@ -24,6 +24,8 @@ use tokio::net::TcpStream;
 mod bin_leftovers;
 #[path = "server/checkpoint_notes.rs"]
 mod checkpoint_notes;
+#[path = "server/download_snapshots.rs"]
+mod download_snapshots;
 #[path = "server/memories.rs"]
 mod memories;
 #[path = "server/odd_arguments.rs"]

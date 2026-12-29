@@ -1,0 +1,111 @@
+## /flm/pull: none yet, or the other's
+200 null
+
+## /flm/pull: started
+202 {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"downloading","bytes_done":0,"bytes_total":null,"message":null}
+
+## /flm/pull: started again while it goes
+409 {"error":"A model download is already running."}
+
+## /llama/pull: started while /flm/pull goes
+409 {"error":"A model download is already running."}
+
+## /flm/pull: stopped
+202 {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"cancelling","bytes_done":BYTES,"bytes_total":BYTES,"message":null}
+
+## /flm/pull: once stopped
+200 data: {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"cancelled","bytes_done":BYTES,"bytes_total":BYTES,"message":null}
+
+## /flm/pull: stopped again once it has ended
+409 {"error":"This download has already finished transferring."}
+
+## /flm/pull: GET of one that isn't there
+404 {"error":"That download is no longer available."}
+
+## /flm/pull: DELETE of one that isn't there
+404 {"error":"That download is no longer available."}
+
+## /llama/pull: none yet, or the other's
+200 null
+
+## /llama/pull: started
+202 {"id":ID,"model":"tiny","repo":"unsloth/tiny-GGUF","phase":"downloading","file":null,"bytes_done":0,"bytes_total":196948,"message":null}
+
+## /llama/pull: started again while it goes
+409 {"error":"A model download is already running."}
+
+## /flm/pull: started while /llama/pull goes
+409 {"error":"A model download is already running."}
+
+## /llama/pull: stopped
+202 {"id":ID,"model":"tiny","repo":"unsloth/tiny-GGUF","phase":"cancelling","file":"tiny-Q4_K_M.gguf","bytes_done":BYTES,"bytes_total":BYTES,"message":null}
+
+## /llama/pull: once stopped
+200 data: {"id":ID,"model":"tiny","repo":"unsloth/tiny-GGUF","phase":"cancelled","file":null,"bytes_done":BYTES,"bytes_total":BYTES,"message":null}
+
+## /llama/pull: stopped again once it has ended
+409 {"error":"This download has already finished."}
+
+## /llama/pull: GET of one that isn't there
+404 {"error":"That download is no longer available."}
+
+## /llama/pull: DELETE of one that isn't there
+404 {"error":"That download is no longer available."}
+
+## /flm/remove: while /flm/pull goes
+409 {"error":"Wait for the current model operation to finish."}
+
+## /flm/pull: while a model is removed
+409 {"error":"Wait for the model removal to finish."}
+
+## /flm/remove: while a model is removed
+409 {"error":"Wait for the current model operation to finish."}
+
+## /llama/pull: while one of FLM's models is removed
+202 {"id":ID,"model":"tiny","repo":"unsloth/tiny-GGUF","phase":"downloading","file":null,"bytes_done":0,"bytes_total":196948,"message":null}
+
+## /flm/pull: done
+200 data: {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"done","bytes_done":2,"bytes_total":null,"message":null}
+
+## /flm/pull: a file that doesn't match
+200 data: {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"failed","bytes_done":0,"bytes_total":null,"message":"A downloaded file did not match FastFlowLM’s expected size or hash.\n[FLM]  Downloaded file size or hash did not match.\n[FLM]  Download failed (attempt 1)\n[FLM]  Download failed (attempt 2)\n[FLM]  Download failed (attempt 3)\n[FLM]  Download failed (attempt 4)"}
+
+## /flm/pull: not ready after all
+200 data: {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"failed","bytes_done":131074,"bytes_total":146801,"message":"FastFlowLM did not report this model as ready.\n[FLM]  Model: qwen3.6-oga-hipep:27b\n[FLM]  Name: Qwen3.6-27B_gpuep\n[FLM]  Files to download (0.14 MB):\n  - config.json (0.00 MB)\n  - weights.bin (0.12 MB)\n  - vision.bin (0.02 MB)\n[FLM]  Downloading 1/3: config.json\n[FLM]  Downloading 2/3: weights.bin\nthe file was left incomplete"}
+
+## /flm/pull: for a newer FLM
+200 data: {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"incompatible","bytes_done":25,"bytes_total":null,"message":"The downloaded config targets FastFlowLM 1.0.15. This installation runs 1.0.14."}
+
+## /flm/pull: not to be confirmed
+200 data: {"id":ID,"model":"qwen3.6-oga-hipep:27b","phase":"unconfirmed","bytes_done":2,"bytes_total":null,"message":"Couldn’t confirm the model is ready. Could not read the FastFlowLM catalog with fake-flm-cli: list --json --filter all exited 1: inventory temporarily unavailable"}
+
+## /flm/pull: one that is installed
+409 {"error":"This model is already installed."}
+
+## /flm/pull: one that isn't in the catalog
+404 {"error":"This model is absent from the FastFlowLM catalog."}
+
+## /llama/pull: done
+200 data: {"id":ID,"model":"tiny","repo":"unsloth/tiny-GGUF","phase":"done","file":null,"bytes_done":196948,"bytes_total":196948,"message":null}
+
+## /llama/pull: an id that is taken
+400 {"error":"There is already a model called tiny. Choose another name."}
+
+## /llama/pull: no file
+400 {"error":"Choose the model's file."}
+
+## /llama/pull: a file that isn't there
+400 {"error":"The repository has no file nope.gguf at that commit."}
+
+## /llama/pull: no repository
+400 {"error":"\"tiny\" isn't a Hugging Face repository: give it as owner/name, or its address."}
+
+## /llama/pull: a repository that isn't there
+404 {"error":"Hugging Face has no repository someone/nothing that Nektar can read. A gated or private one needs HF_TOKEN set where Nektar starts."}
+
+## /llama/pull: no commit
+400 {"error":"\"main\" isn't a commit."}
+
+## /llama/pull: a file that doesn't match
+200 data: {"id":ID,"model":"other","repo":"unsloth/tiny-GGUF","phase":"failed","file":null,"bytes_done":131291,"bytes_total":196948,"message":"mmproj-BF16.gguf didn't match its checksum, so it was deleted. Download it again."}
+

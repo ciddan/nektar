@@ -852,6 +852,14 @@ download runs and to become the one that does (`src/pulls.rs`, `src/hf/pull.rs`,
 `tests/server/one_download.rs`). Still standing: the removal slot is FLM's alone, and there is no
 one `Downloads` slot.
 
+**Fixed on `server-components`.** One `Downloads` on `App` (`src/downloads.rs`) holds the last
+download of each kind, `removing` and `closing` behind one lock, and starting, following, stopping,
+closing and waiting are written there once. A kind says what is its own through the trait `Pull`,
+and its snapshot is a type on the watch channel, not a `Value`: a type for each kind and no enum of
+the two, as nothing holds a snapshot of either kind. What is sent is held by
+`tests/server/download_snapshots.txt`. Still so, as it was: a removal of one of FLM's models and a
+download from Hugging Face don't wait for each other.
+
 ### E8. Three per-conversation folder stores hand-roll one lifecycle, and nothing collects orphans
 
 Factoring and brittleness · medium · M, piecemeal · a sub-reviewer's reading; the id check,

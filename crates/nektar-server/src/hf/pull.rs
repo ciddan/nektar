@@ -7,7 +7,7 @@
 //! `model.json` is written and the folder renamed to the model's id, so a download never shows
 //! as a model until it's whole.
 //!
-//! One download runs at a time, FLM's included, as FLM's do.
+//! One download runs at a time, FLM's included, in the slot downloads.rs keeps.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -17,19 +17,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::watch;
 
 use super::files::{TreeEntry, repo_name};
-use super::hub::Hub;
+use crate::App;
+use crate::downloads::{self, Job, ModelError, Pull, Snapshot as _, State};
 use crate::llama_models::{Role, Source};
-use crate::pulls::{ModelError, is_active_snapshot};
 use crate::telemetry::http::SendTraced;
-use crate::{App, random_hex};
 
 /// How many times a file's download continues after a broken connection.
 const RETRIES: u32 = 5;
@@ -81,29 +78,10 @@ pub(crate) enum Phase {
     Failed,
 }
 
-impl Phase {
-    fn is_active(self) -> bool {
-        matches!(self, Self::Downloading | Self::Cancelling | Self::Verifying)
-    }
-}
-
 /// A download of a llama.cpp model from Hugging Face, as the page follows it.
-#[derive(Serialize, ts_rs::TS)]
+#[derive(Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(rename = "LlamaPull")]
-pub(crate) struct Snapshot<'a> {
-    id: &'a str,
-    /// the model's id
-    model: &'a str,
-    repo: &'a str,
-    phase: Phase,
-    /// the file being fetched or checked
-    file: Option<&'a str>,
-    bytes_done: u64,
-    bytes_total: u64,
-    message: Option<&'a str>,
-}
-
-struct Job {
+pub struct Snapshot {
     id: String,
     /// the model's id
     model: String,
@@ -114,44 +92,53 @@ struct Job {
     bytes_done: u64,
     bytes_total: u64,
     message: Option<String>,
+}
+
+impl downloads::Snapshot for Snapshot {
+    fn is_active(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Downloading | Phase::Cancelling | Phase::Verifying
+        )
+    }
+}
+
+/// A download of a llama.cpp model from Hugging Face.
+pub struct HfPull {
+    shown: Snapshot,
+    /// set for it to stop
     stop: Arc<AtomicBool>,
-    snapshots: watch::Sender<Value>,
 }
 
-impl Job {
-    fn snapshot(&self) -> Value {
-        json!(Snapshot {
-            id: &self.id,
-            model: &self.model,
-            repo: &self.repo,
-            phase: self.phase,
-            file: self.file.as_deref(),
-            bytes_done: self.bytes_done,
-            bytes_total: self.bytes_total,
-            message: self.message.as_deref(),
-        })
+impl Pull for HfPull {
+    type Snapshot = Snapshot;
+
+    // a removal is of one of FLM's models: its files aren't these
+    const WAITS_FOR_REMOVAL: bool = false;
+
+    fn last(state: &mut State) -> &mut Option<Job<Self>> {
+        &mut state.hf
     }
 
-    fn publish(&self) {
-        let snapshot = self.snapshot();
-        self.snapshots.send_if_modified(|current| {
-            let changed = *current != snapshot;
-            *current = snapshot;
-            changed
-        });
+    fn snapshot(&self) -> &Snapshot {
+        &self.shown
     }
-}
 
-#[derive(Default)]
-struct State {
-    job: Option<Job>,
-    closing: bool,
-}
+    fn stop(&mut self) -> Result<(), ModelError> {
+        if !self.shown.is_active() {
+            return Err(ModelError::new(
+                StatusCode::CONFLICT,
+                "This download has already finished.",
+            ));
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        self.shown.phase = Phase::Cancelling;
+        Ok(())
+    }
 
-/// Hugging Face downloads, one at a time.
-pub struct HfPulls {
-    pub hub: Hub,
-    state: Mutex<State>,
+    fn close(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// How a download ended early.
@@ -167,169 +154,72 @@ impl From<String> for Stopped {
     }
 }
 
-impl HfPulls {
-    pub fn new(hub: Hub) -> Self {
-        Self {
-            hub,
-            state: Mutex::default(),
-        }
+/// Starts a download, and answers its first snapshot.
+pub async fn start(app: &Arc<App>, request: PullRequest) -> Result<Snapshot, ModelError> {
+    app.downloads.check_free::<HfPull>()?;
+    let bad = |why: String| ModelError::new(StatusCode::BAD_REQUEST, why);
+    let repo = repo_name(&request.repo).map_err(bad)?;
+    let flm_models = app.catalog.entries();
+    app.llama_models
+        .check_new_id(&request.id, |id| flm_models.contains_key(id))
+        .map_err(bad)?;
+    if request.model.is_empty() {
+        return Err(bad("Choose the model's file.".to_owned()));
+    }
+    let entries = app.hf.tree(&repo, &request.revision).await?;
+    let files = plan(&entries, &request).map_err(bad)?;
+
+    let partial = app.llama_models.partial_folder(&request.id);
+    let have: u64 = files
+        .iter()
+        .map(|f| file_size(&partial.join(&f.name)).min(f.size))
+        .sum();
+    let total: u64 = files.iter().map(|f| f.size).sum();
+    if let Some(free) = disk_free(&partial)
+        && total - have > free
+    {
+        return Err(ModelError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            format!(
+                "The download needs {:.1} GB more, and the models folder's disk has {:.1} GB \
+                 free.",
+                (total - have) as f64 / crate::system::GB,
+                free as f64 / crate::system::GB
+            ),
+        ));
     }
 
-    /// Whether a download is going.
-    pub fn is_active(&self) -> bool {
-        let state = self.state.lock();
-        state.job.as_ref().is_some_and(|job| job.phase.is_active())
-    }
-
-    /// The last download, or null.
-    pub fn snapshot(&self) -> Value {
-        let state = self.state.lock();
-        state.job.as_ref().map_or(Value::Null, Job::snapshot)
-    }
-
-    /// The snapshots of download `id`, from the current one on.
-    pub fn subscribe(&self, id: &str) -> Result<watch::Receiver<Value>, ModelError> {
-        let state = self.state.lock();
-        match &state.job {
-            Some(job) if job.id == id => Ok(job.snapshots.subscribe()),
-            _ => Err(gone()),
-        }
-    }
-
-    /// Starts a download, and answers its first snapshot.
-    pub async fn start(&self, app: &Arc<App>, request: PullRequest) -> Result<Value, ModelError> {
-        let conflict = |why: &str| ModelError::new(StatusCode::CONFLICT, why);
-        if self.is_active() || is_active_snapshot(&app.pulls.snapshot()) {
-            return Err(conflict("A model download is already running."));
-        }
-        let bad = |why: String| ModelError::new(StatusCode::BAD_REQUEST, why);
-        let repo = repo_name(&request.repo).map_err(bad)?;
-        let flm_models = app.catalog.entries();
-        app.llama_models
-            .check_new_id(&request.id, |id| flm_models.contains_key(id))
-            .map_err(bad)?;
-        if request.model.is_empty() {
-            return Err(bad("Choose the model's file.".to_owned()));
-        }
-        let entries = self.hub.tree(&repo, &request.revision).await?;
-        let files = plan(&entries, &request).map_err(bad)?;
-
-        let partial = app.llama_models.partial_folder(&request.id);
-        let have: u64 = files
-            .iter()
-            .map(|f| file_size(&partial.join(&f.name)).min(f.size))
-            .sum();
-        let total: u64 = files.iter().map(|f| f.size).sum();
-        if let Some(free) = disk_free(&partial)
-            && total - have > free
-        {
-            return Err(ModelError::new(
-                StatusCode::INSUFFICIENT_STORAGE,
-                format!(
-                    "The download needs {:.1} GB more, and the models folder's disk has {:.1} GB \
-                     free.",
-                    (total - have) as f64 / crate::system::GB,
-                    free as f64 / crate::system::GB
-                ),
-            ));
-        }
-
-        // Checked again: another download may have started while Hugging Face was asked. None
-        // starts between this look and the download's taking the slot.
-        let _turn = app.pulls.turn();
-        let flm_busy = is_active_snapshot(&app.pulls.snapshot());
-        let mut state = self.state.lock();
-        let busy = state.closing || state.job.as_ref().is_some_and(|job| job.phase.is_active());
-        if busy || flm_busy {
-            return Err(conflict("A model download is already running."));
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let job = Job {
-            id: random_hex(32),
-            model: request.id.clone(),
-            repo: repo.clone(),
-            phase: Phase::Downloading,
-            file: None,
-            bytes_done: have,
-            bytes_total: total,
-            message: None,
+    // Another download may have started while Hugging Face was asked: the slot is looked at
+    // again as it is taken.
+    let stop = Arc::new(AtomicBool::new(false));
+    let snapshot = app.downloads.begin(|id| {
+        Ok(HfPull {
+            shown: Snapshot {
+                id,
+                model: request.id.clone(),
+                repo: repo.clone(),
+                phase: Phase::Downloading,
+                file: None,
+                bytes_done: have,
+                bytes_total: total,
+                message: None,
+            },
             stop: stop.clone(),
-            snapshots: watch::Sender::new(Value::Null),
-        };
-        job.publish();
-        let snapshot = job.snapshot();
-        let job_id = job.id.clone();
-        state.job = Some(job);
-        drop(state);
-        let download = Download {
-            app: app.clone(),
-            job: job_id,
-            repo,
-            revision: request.revision,
-            name: request.name,
-            id: request.id,
-            files,
-            partial,
-            stop,
-        };
-        tokio::spawn(download.run());
-        Ok(snapshot)
-    }
-
-    /// Stops download `id`. Its files so far stay, for the next try to continue.
-    pub fn stop(&self, id: &str) -> Result<Value, ModelError> {
-        let mut state = self.state.lock();
-        let Some(job) = state.job.as_mut().filter(|job| job.id == id) else {
-            return Err(gone());
-        };
-        if !job.phase.is_active() {
-            return Err(ModelError::new(
-                StatusCode::CONFLICT,
-                "This download has already finished.",
-            ));
-        }
-        job.stop.store(true, Ordering::Relaxed);
-        job.phase = Phase::Cancelling;
-        job.publish();
-        Ok(job.snapshot())
-    }
-
-    /// Stops a download and takes no more: the server is going away.
-    pub fn close(&self) {
-        let mut state = self.state.lock();
-        state.closing = true;
-        if let Some(job) = state.job.as_mut().filter(|job| job.phase.is_active()) {
-            job.stop.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Waits up to `timeout` for a download to end.
-    pub async fn wait_idle(&self, timeout: Duration) {
-        let receiver = {
-            let state = self.state.lock();
-            state.job.as_ref().map(|job| job.snapshots.subscribe())
-        };
-        if let Some(mut receiver) = receiver {
-            let ended = receiver.wait_for(|snapshot| !is_active_snapshot(snapshot));
-            let _ = tokio::time::timeout(timeout, ended).await;
-        }
-    }
-
-    /// Changes download `id`: what returns None does nothing.
-    fn update<T>(&self, id: &str, change: impl FnOnce(&mut Job) -> T) -> Option<T> {
-        let mut state = self.state.lock();
-        let job = state.job.as_mut().filter(|job| job.id == id)?;
-        let result = change(job);
-        job.publish();
-        Some(result)
-    }
-}
-
-fn gone() -> ModelError {
-    ModelError::new(
-        StatusCode::NOT_FOUND,
-        "That download is no longer available.",
-    )
+        })
+    })?;
+    let download = Download {
+        app: app.clone(),
+        job: snapshot.id.clone(),
+        repo,
+        revision: request.revision,
+        name: request.name,
+        id: request.id,
+        files,
+        partial,
+        stop,
+    };
+    tokio::spawn(download.run());
+    Ok(snapshot)
 }
 
 /// The files a request picks, from the repository's list, each with its role and checksum.
@@ -402,7 +292,6 @@ struct Download {
 
 impl Download {
     async fn run(self) {
-        let pulls = &self.app.hf_pulls;
         let (phase, message) = match self.fetch_all().await {
             Ok(()) => match self.install().await {
                 Ok(()) => (Phase::Done, None),
@@ -411,10 +300,10 @@ impl Download {
             Err(Stopped::Asked) => (Phase::Cancelled, None),
             Err(Stopped::Failed(why)) => (Phase::Failed, Some(why)),
         };
-        pulls.update(&self.job, |job| {
-            job.phase = phase;
-            job.message = message;
-            job.file = None;
+        self.update(|shown| {
+            shown.phase = phase;
+            shown.message = message;
+            shown.file = None;
         });
     }
 
@@ -445,13 +334,20 @@ impl Download {
 
     /// Publishes the bytes there are: those of the files fetched, and of this one so far.
     fn progress(&self, file: &Planned, bytes: u64, phase: Phase) {
-        self.app.hf_pulls.update(&self.job, |job| {
-            if job.phase != Phase::Cancelling {
-                job.phase = phase;
+        self.update(|shown| {
+            if shown.phase != Phase::Cancelling {
+                shown.phase = phase;
             }
-            job.file = Some(file.name.clone());
-            job.bytes_done = bytes;
+            shown.file = Some(file.name.clone());
+            shown.bytes_done = bytes;
         });
+    }
+
+    /// Changes what the page is sent of it.
+    fn update(&self, change: impl FnOnce(&mut Snapshot)) {
+        self.app
+            .downloads
+            .update(&self.job, |pull: &mut HfPull| change(&mut pull.shown));
     }
 
     /// Fetches one file, continuing it after a broken connection, and checks its checksum.
@@ -525,7 +421,7 @@ impl Download {
         mut have: u64,
         finished: u64,
     ) -> Result<(), Retry> {
-        let hub = &self.app.hf_pulls.hub;
+        let hub = &self.app.hf;
         let mut request = hub.get(&hub.file_url(&self.repo, &self.revision, &file.path));
         if have > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
@@ -604,9 +500,9 @@ impl Download {
 
     /// Registers the download as a model, and has the router read the presets.
     async fn install(&self) -> Result<(), String> {
-        self.app.hf_pulls.update(&self.job, |job| {
-            job.phase = Phase::Verifying;
-            job.file = None;
+        self.update(|shown| {
+            shown.phase = Phase::Verifying;
+            shown.file = None;
         });
         let _ = std::fs::remove_file(self.partial.join(PULL_FILE));
         let files: Vec<(Role, String, Option<String>)> = self
@@ -666,6 +562,34 @@ fn sha256_of(path: &Path, stop: &AtomicBool) -> Result<Option<String>, String> {
             .map(|b| format!("{b:02x}"))
             .collect(),
     ))
+}
+
+/// For the tests of the slot the downloads share (downloads.rs).
+#[cfg(test)]
+impl HfPull {
+    pub fn going(model: &str) -> Self {
+        HfPull {
+            shown: Snapshot {
+                id: "a".to_owned(),
+                model: model.to_owned(),
+                repo: "o/r".to_owned(),
+                phase: Phase::Downloading,
+                file: None,
+                bytes_done: 0,
+                bytes_total: 1,
+                message: None,
+            },
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn end(&mut self) {
+        self.shown.phase = Phase::Done;
+    }
+
+    pub fn is_told_to_stop(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]

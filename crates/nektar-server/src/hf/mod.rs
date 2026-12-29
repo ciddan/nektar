@@ -14,7 +14,7 @@ pub use self::files::{Grouped, group, repo_name, suggested_id_base};
 #[cfg(test)]
 pub use self::files::{HfFile, Quantization};
 pub use self::hub::Hub;
-pub use self::pull::{HfPulls, PullRequest, disk_free};
+pub use self::pull::{HfPull, PullRequest, disk_free, start};
 // what a download tells the page, named where the page's types are listed
 #[cfg(test)]
 pub(crate) use self::pull::{Phase, Snapshot};

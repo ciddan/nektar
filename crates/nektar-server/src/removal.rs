@@ -17,9 +17,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::App;
+use crate::downloads::ModelError;
 use crate::library::folder_size;
 use crate::pull_progress::strip_ansi;
-use crate::pulls::{ModelError, catalog_path, real_path, store_error};
+use crate::pulls::{self, catalog_path, real_path, store_error};
 
 /// How long `flm remove` may take.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -155,7 +156,7 @@ impl Removal {
         confirmed_loaded: bool,
         status: impl AsyncFnOnce() -> FlmStatus,
     ) -> Result<Vec<String>, ModelError> {
-        let _slot = app.pulls.removal_slot()?;
+        let _slot = app.downloads.removal_slot()?;
         if let Some(error) = store_error(app) {
             return Err(ModelError::new(StatusCode::SERVICE_UNAVAILABLE, error));
         }
@@ -192,7 +193,7 @@ impl Removal {
             ));
         }
         remove_files(app, tag, &targets.folder).await?;
-        app.pulls.forget(&targets.affected);
+        pulls::forget(&app.downloads, &targets.affected);
         let mut affected: Vec<String> = targets.affected.into_iter().collect();
         affected.sort();
         Ok(affected)

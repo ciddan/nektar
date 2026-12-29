@@ -10,7 +10,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
 use super::files::TreeEntry;
-use crate::pulls::ModelError;
+use crate::downloads::ModelError;
 use crate::telemetry::http::SendTraced;
 
 /// How long reading a repository's file list may take.

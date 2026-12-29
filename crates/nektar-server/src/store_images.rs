@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
 
 use crate::App;
-use crate::pulls::ModelError;
+use crate::downloads::ModelError;
 use crate::store::Error;
 
 const PREFIX: &str = "/store/attachments/";

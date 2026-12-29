@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 
 use crate::App;
 use crate::config_only;
-use crate::hf::{self, PullRequest};
+use crate::hf::{self, HfPull, PullRequest};
 use crate::json::{error, reply};
 use crate::llama_models::{self, Device, KvCache, LocalModel, RunOptions};
 use crate::llama_serve;
@@ -103,7 +103,7 @@ pub async fn models(State(app): State<Arc<App>>) -> Response {
             "gpu_memory": gpu.as_ref().map(|gpu| gpu.mem_total_gb * system::GB),
             "gpu_own_memory": gpu.as_ref().map(|gpu| gpu.own_memory),
             "ram": system::meminfo().map(|(total, _)| total * system::GB),
-            "pull": app.hf_pulls.snapshot(),
+            "pull": app.downloads.snapshot::<HfPull>(),
         }),
     )
 }
@@ -447,7 +447,7 @@ pub async fn hf_lookup(State(app): State<Arc<App>>, Query(asked): Query<Asked>) 
         Ok(repo) => repo,
         Err(why) => return error(StatusCode::BAD_REQUEST, why),
     };
-    let found = match app.hf_pulls.hub.repo(&repo).await {
+    let found = match app.hf.repo(&repo).await {
         Ok(found) => found,
         Err(why) => return why.into_response(),
     };
@@ -512,17 +512,19 @@ pub async fn pull(
                      files.",
                 );
             };
-            app.hf_pulls.start(&app, request).await
+            hf::start(&app, request).await
         }
-        Method::DELETE => app.hf_pulls.stop(&id),
-        _ if id.is_empty() => return reply(StatusCode::OK, app.hf_pulls.snapshot()),
-        _ => match app.hf_pulls.subscribe(&id) {
+        Method::DELETE => app.downloads.stop::<HfPull>(&id),
+        _ if id.is_empty() => {
+            return reply(StatusCode::OK, json!(app.downloads.snapshot::<HfPull>()));
+        }
+        _ => match app.downloads.subscribe::<HfPull>(&id) {
             Ok(snapshots) => return crate::models::follow(snapshots),
             Err(refused) => Err(refused),
         },
     };
     match result {
-        Ok(snapshot) => reply(StatusCode::ACCEPTED, snapshot),
+        Ok(snapshot) => reply(StatusCode::ACCEPTED, json!(snapshot)),
         Err(refused) => refused.into_response(),
     }
 }

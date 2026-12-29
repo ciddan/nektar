@@ -342,7 +342,7 @@ async fn flm_models(app: &App, auth: Option<String>) -> Result<Value, Response> 
         None
     };
     // Without the command's word, a download that may not have worked stays out too.
-    let pending = app.pulls.pending_tags(ready.is_none());
+    let pending = crate::pulls::pending_tags(&app.downloads, ready.is_none());
     Ok(filter_models(
         data,
         ready.as_ref(),

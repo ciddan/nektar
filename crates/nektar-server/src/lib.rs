@@ -20,6 +20,7 @@ mod comfy;
 mod commands;
 mod config_only;
 mod disk_use;
+mod downloads;
 mod fetch;
 pub(crate) mod fetch_proxy;
 mod flm;
@@ -460,9 +461,10 @@ pub struct App {
     /// each model's sampling settings
     sampling: sampling::ModelSampling,
     removal: removal::Removal,
-    pulls: pulls::Pulls,
-    /// downloads of llama.cpp's models from Hugging Face
-    hf_pulls: hf::HfPulls,
+    /// the slot of the model downloads, FLM's and Hugging Face's
+    downloads: downloads::Downloads,
+    /// where llama.cpp's models are downloaded from
+    hf: hf::Hub,
     flm_serve: flm_serve::FlmServe,
     llama_serve: llama_serve::LlamaServe,
     /// Kokoro, which speaks
@@ -632,11 +634,9 @@ impl Running {
     /// Stops a download, and flm serve and llama-server if nektar started them, and waits a
     /// moment for them to end.
     pub async fn shutdown(self) {
-        self.app.pulls.close();
-        self.app.hf_pulls.close();
+        self.app.downloads.close();
         tokio::join!(
-            self.app.pulls.wait_idle(Duration::from_secs(5)),
-            self.app.hf_pulls.wait_idle(Duration::from_secs(5)),
+            self.app.downloads.wait_idle(Duration::from_secs(5)),
             self.app.flm_serve.stop(),
             self.app.llama_serve.stop(),
             self.app.kokoro_serve.stop(),
@@ -648,8 +648,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.app.pulls.close();
-        self.app.hf_pulls.close();
+        self.app.downloads.close();
         self.app.flm_serve.stop_now();
         self.app.llama_serve.stop_now();
         self.app.kokoro_serve.stop_now();
@@ -729,8 +728,8 @@ pub async fn start(config: Config) -> io::Result<Running> {
         gpu: gpu::Gpu::default(),
         comfy: comfy::Comfy::default(),
         removal: removal::Removal::default(),
-        pulls: pulls::Pulls::default(),
-        hf_pulls: hf::HfPulls::new(hf::Hub::new(&config.hf_url, config.hf_token.clone())),
+        downloads: downloads::Downloads::default(),
+        hf: hf::Hub::new(&config.hf_url, config.hf_token.clone()),
         flm_serve: flm_serve::FlmServe::new(
             config.start_flm,
             &config.flm_url,

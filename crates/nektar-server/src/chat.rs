@@ -47,13 +47,13 @@ use futures_util::{Stream, StreamExt};
 use serde_json::{Map, Value, json};
 use tracing::Instrument;
 
+use crate::downloads::ModelError;
 use crate::flm::{Measured, Outcome, TurnFacts, UsageSniffer, translate, turn_record};
 use crate::gpu::GpuShare;
 use crate::guards::{
     CallerApp, has_page_header, is_from_page, not_from_page, own_auth, session_auth,
 };
 use crate::prompt_parts::{self, Prompt, Uncounted};
-use crate::pulls::ModelError;
 use crate::reasoning::{self, Effort};
 use crate::removal::Admission;
 use crate::runner::{Answered, Runner};

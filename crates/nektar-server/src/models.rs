@@ -20,9 +20,10 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use crate::App;
+use crate::downloads::{ModelError, Snapshot};
 use crate::guards::session_auth;
 use crate::json::reply;
-use crate::pulls::{ModelError, is_active_snapshot, store_error};
+use crate::pulls::{self, FlmPull, store_error};
 use crate::removal::FlmStatus;
 
 /// The largest request body these routes read.
@@ -77,7 +78,7 @@ pub async fn library(
     let auth = session_auth(&app, &headers, peer);
     let loaded = loaded_models(&app, auth).await;
     let mut listing = app.library.listing(loaded.as_ref(), &app.catalog).await;
-    listing["pull"] = app.pulls.snapshot();
+    listing["pull"] = json!(app.downloads.snapshot::<FlmPull>());
     listing["pull_error"] = json!(store_error(&app));
     reply(StatusCode::OK, listing)
 }
@@ -91,31 +92,33 @@ pub async fn pull(
 ) -> Response {
     let result = match method {
         Method::POST => match model_payload(&body) {
-            Ok((model, _)) => app.pulls.start(&app, &model).await,
+            Ok((model, _)) => pulls::start(&app, &model).await,
             Err(error) => Err(error),
         },
-        Method::DELETE => app.pulls.stop(&id),
-        _ if id.is_empty() => return reply(StatusCode::OK, app.pulls.snapshot()),
-        _ => match app.pulls.subscribe(&id) {
+        Method::DELETE => app.downloads.stop::<FlmPull>(&id),
+        _ if id.is_empty() => {
+            return reply(StatusCode::OK, json!(app.downloads.snapshot::<FlmPull>()));
+        }
+        _ => match app.downloads.subscribe::<FlmPull>(&id) {
             Ok(snapshots) => return follow(snapshots),
             Err(error) => Err(error),
         },
     };
     match result {
-        Ok(snapshot) => reply(StatusCode::ACCEPTED, snapshot),
+        Ok(snapshot) => reply(StatusCode::ACCEPTED, json!(snapshot)),
         Err(error) => error.into_response(),
     }
 }
 
 /// A download's snapshots as server-sent events, until it ends.
-pub fn follow(snapshots: watch::Receiver<Value>) -> Response {
-    let stream = futures_util::stream::unfold(Some((snapshots, Value::Null)), |state| async move {
+pub fn follow<S: Snapshot>(snapshots: watch::Receiver<S>) -> Response {
+    let stream = futures_util::stream::unfold(Some((snapshots, None)), |state| async move {
         let (mut snapshots, last) = state?;
         loop {
             let current = snapshots.borrow_and_update().clone();
-            if current != last && !current.is_null() {
-                let event = Bytes::from(format!("data: {current}\n\n"));
-                let next = is_active_snapshot(&current).then_some((snapshots, current));
+            if last.as_ref() != Some(&current) {
+                let event = Bytes::from(format!("data: {}\n\n", json!(current)));
+                let next = current.is_active().then_some((snapshots, Some(current)));
                 return Some((Ok::<_, Infallible>(event), next));
             }
             match tokio::time::timeout(KEEPALIVE, snapshots.changed()).await {
