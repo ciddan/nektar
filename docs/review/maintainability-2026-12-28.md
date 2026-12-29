@@ -1827,12 +1827,49 @@ they were outside the change at hand. None is fixed.
   `e2e/runpod.spec.ts:97` fail now and then: 11 of 60 runs when repeated side by side, by the agent
   that built `typed-reads`, which didn't measure how often it failed before. Read, and the
   mechanism confirmed in the code; the count is the agent's.
-- **A stopped search for pictures stays "running".** `web_call` in `src/turns/tools/mod.rs` runs
-  both kinds of search, and marks the step of a call the user stopped with `is_search`, which is
-  true of a search of the web's pages alone. Read in the code, not run.
+- **A stopped search for pictures stays "running".** `search` runs both kinds of search, and
+  `stopping` in `src/turns/tools/searching.rs` marks the step of a call the user stopped only when
+  it is a search of the web's pages (`WebKind::Search`). Read in the code, not run.
 - **Deleting a file leaves a training's sample pictures on its step.** `forget` in
   `src/store/files.rs` takes a deleted picture off the `pictures` of an image step, and a training
   step keeps its own under `samples`. Read in the code, not run.
+
+Found while the tools were given their shape (`tool-shape`). The first six were read in the code
+by the review after the agent reported them, and none was run:
+
+- **A page that goes away while its turn starts may leave Nektar busy.** `start` in
+  `src/turns/mod.rs` takes the runner (`Turns::begin`) and then waits for the save and for what the
+  reply is written from (`start_reply` in `src/turns/begin.rs`: the model's facts, the memories,
+  the sandbox) before the turn's task is started. A handler whose page has gone is dropped where it
+  waits, and nothing frees the runner then, so no turn could begin until the server is restarted.
+  Starting the turn in a task of its own, which the handler waits for, would close it.
+- **A reply stays "being written" when its turn can't be read.** `Begun::save` in
+  `src/turns/mod.rs` saves the question and the empty reply, and then reads the prompt, the
+  settings and the skills. When that read fails the runner is freed and the two messages stay, the
+  reply as running until the server next starts. The same holds for a queued message and for a
+  note; a training's note is tried again, and can then go in twice.
+- **A store failure loses a training's note.** `put_in_chat` in `src/turns/notes.rs` takes any
+  failure to find the note's place for the chat being gone (`let Ok(Some(end)) = end else`), and
+  answers `Posted::Nowhere`, on which the note counts as posted (`notes.rs:208`).
+- **A picture's note isn't tried again.** `src/turns/jobs.rs:310` ends the job on `Posted::Failed`
+  as on `Posted::Nowhere`, where a training's note is kept and tried later (`notes.rs:207`).
+- **`open` tells the model two lengths that are settings.** Its description says a page is cut to
+  "a few thousand characters" and a text file to "about 12,000" (`open_tool` in
+  `src/turns/tools/searching.rs`), whatever "webPageChars" and "webTextChars" are set to. Putting
+  the numbers in changes what the model is sent, so it was left.
+- **A map with no places uses up a map.** `Maps::call` in `src/turns/tools/maps.rs` counts the map
+  before `show_map` finds that the call names no place, and the call leaves no step.
+- **How tools take what they are given differs from tool to tool.** By the agent's reading, and
+  held as it is by `tests/server/odd_arguments.txt`: `run` doesn't trim its language's name or fold
+  its case, and refuses `py`; a search whose `kind` is "Images" or " images" searches pages;
+  `folder: ""` in `save_lora` means the folder from Settings; `train_loras` takes a stray
+  top-level `name` into its step; and a number written as text is taken by `search` (its page and
+  count) and by a map's `lat` and `lon`, and by no other field. Each is now one word on a field in
+  the tool's struct of arguments.
+- **Four tools answer though they aren't offered.** `generate_image`, `view_image`, `save_lora`
+  and `propose_document` each say why they can't do what was asked, where any other tool that isn't
+  offered is answered "There is no tool named" (`answers_unoffered` in each family). Meant, by
+  their comments; whether "no such tool" would serve a model better is open.
 
 ## The 12 December actions
 
