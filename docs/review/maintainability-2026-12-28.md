@@ -529,13 +529,33 @@ in the stand-ins for the checks that nothing happened. The good pattern is there
 their own and the hand-written loops are on it. FLM's stand-in holds a reply, Kokoro's its audio
 and a removal its end until the test lets go, and "a few looks" are requests RunPod's stand-in
 counted. A port given out is held until the tests end (`fake_flm::held_port`), those the server
-picks among them. Under load, 4 copies of the suite at once, 19 runs of 20 failed before; what
-fails still is one test, now and then, by a race in the server: a chat that asks for a training
-while the watcher looks can be told of the pod twice, by the answer and by a note
-(`tell_of_pod`, `src/turns/tools/training.rs`). Still standing: that race, a few waits for which
-there is no sign (flm serve isn't started, nothing is rented), and the `cargo build`s in the
-harness: Cargo gives a test the paths of its own package's programs only, and at a path guessed
-instead there may be one built earlier, which would be tested unnoticed.
+picks among them. The test of speech's pacing holds both sides without a sleep: no piece is asked
+for more than 2 s ahead of the listener, and none after the audio before it has run out.
+
+As the first agent measured it: run by itself, the suite passed 5 times of 5 on `main` and 8 of 10
+on the branch; with 4 copies at once, 1 of 20 and 33 of 40. That was before the last commits of the
+branch, and it wasn't run under load after them. What it named of the failures on the branch:
+
+- A chat that asked for a training while the watcher looked could be told of the pod twice: 2 of
+  the 10 runs, and 2 of the 40. A race in the server, fixed since ("Found while fixing").
+- The one test that starts a whole Nektar (`the_servers_nektar_started_stop_when_it_is_killed`)
+  failed in 3 of the 40. The likely cause, read in the code and not seen, is another race in the
+  server, which stands: a port it picks is free only until something else takes it. It is written
+  down in the same place.
+- The test of a stopped picture failed in 1 of the 40, for a wait it lacked and has now.
+
+Two checks allow more than they did, as a request may be on its way when the test looks: after the
+listener hangs up, Kokoro may be asked for one more piece (`kokoro_keeps_just_ahead_of_the_listener`
+and `hanging_up_a_reply_s_audio_stops_its_making`), and once a pod is over, RunPod may be asked
+more before it is left alone (`a_pod_is_rented_when_approved_and_ends_when_told`).
+
+Still standing: the race for a port; the waits for which there is no sign, each a fixed time in which
+something isn't to happen, so that a slow machine can miss a failure and not cause one (flm serve
+and llama-server aren't started, RunPod is asked nothing where nothing is rented, a turn's parts
+aren't counted, no page more is asked for, no more is made of a stopped reply, and the hang-ups and
+the pod above); and the `cargo build`s in the harness: Cargo gives a test the paths of its own
+package's programs only, and at a path guessed instead there may be one built earlier, which would
+be tested unnoticed.
 
 ### C13. `App` is the only seam, and layers reach across it
 
@@ -763,8 +783,13 @@ crate. Stand-ins that refuse what the real service would. `eventually` and `neve
 helpers. A small control route on the stand-in programs, so that the browser tests use them and
 not their own.
 
-**Partly done on `tests-off-the-clock`.** `serve()` and `Record` (`crates/fake-flm/src/serve.rs`)
-are what the six stand-ins and the tests' own little servers are made of. RunPod's stand-in refuses
+**Partly done on `tests-off-the-clock`.** `serve()` (`crates/fake-flm/src/serve.rs`) binds, serves
+and stops the six stand-ins of the crate and the tests' own little servers: ComfyUI, SearXNG,
+DuckDuckGo, LoraManager, the maps' services and web pages. `Record` keeps what five of the six
+were asked. Hugging Face's stand-in still keeps lists of its own, as do the tests' little servers.
+Two use neither: the service that doesn't do as it should (`broken.rs`), which has to break the
+rules of HTTP, and a search engine in `tests/server.rs` that takes a request and never answers.
+RunPod's stand-in refuses
 a pod asked for without an `Idempotency-Key` of its own, and makes one of a request that comes
 twice. The stand-in podman refuses flags Nektar has never given, sizes and numbers that aren't, a
 mount whose folder isn't there and a name that is taken. The podman wrapper is written once for the
@@ -2091,6 +2116,37 @@ the last phase:
   place (909, 1066).
 - Code: `repos.rs` TIME_LIMIT 120 s, LIST_TIME 30 s; `fetch.rs` TIME_LIMIT 300 s, REMOVE_WAIT
   30 s, OWN_TIMEOUT_MARGIN 60 s; `manifests/mod.rs` MAX_FILE 16 MB, MAX_MEMBERS 200, MAX_DEPTH 6.
+
+Found while the server's tests were taken off the clock (`tests-off-the-clock`). The first two are
+fixed there; the others were read in the code and not run:
+
+- **A chat could be told of its pod twice.** `add` in `src/training/mod.rs` keeps what a chat asks
+  for, and only after that does the tool's answer give the pod's address and password and mark the
+  note that would say so as not to come (`tell_of_pod`, `src/turns/tools/training.rs`). A look of
+  the watcher already under way could store the note in between; the mark then did nothing, and the
+  note was posted when the turn ended, and answered.
+  **Fixed on `tests-off-the-clock`**: the mark withdraws a note that waits (`told_without_note`),
+  and a note is looked at once more before it is posted, with the runner held, as its poster may
+  have read the list before the mark (`put_in_chat`, `src/turns/notes.rs`). That second gap was
+  read, and never seen.
+- **A failed download's message could lose all but eight lines.** `src/pulls.rs` kept the last
+  eight reads of what `flm pull` prints, and a command that prints line by line is read so. The
+  line that says a file didn't match, which the message goes by, could be among those lost.
+  Whether the real `flm` prints that way wasn't looked at.
+  **Fixed on `tests-off-the-clock`**: the last 8 KiB are kept, however they were read.
+- **A server that is to start with Nektar can be left stopped, with no word why.** `free_port` in
+  `src/supervisor.rs` finds a port and lets it go, and the server is started on it only at the end
+  of Nektar's own start. When something else answers there by then, `to_start` in `src/managed.rs`
+  gives `StartError::Running`, and `launch` logs `Failed` only. The card says that one runs that
+  Nektar didn't start for as long as the other is there, and then just that it is stopped. A start
+  asked for on the card does say why. `launch` could log the reason and keep it for the card, or
+  Nektar could pick another port and try again. Holding the port until the server has it, as the
+  tests do, needs a server that binds with `SO_REUSEADDR`: whether the real llama-server does is
+  unchecked.
+- **A reply stopped right after it asked for a training may not say how to connect.** The note that
+  the pod is up is marked as not to come once the tool has answered, before the model has passed
+  the answer on (`tell_of_pod`). When the user stops the reply in between, neither tells the chat.
+  The pod's card has the address and password all the same.
 
 ## The 12 December actions
 
