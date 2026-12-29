@@ -2,7 +2,7 @@
 // JavaScript or TypeScript with the runtime that ran it. Node, bun and Deno each take both, and
 // the step keeps only which ran it, so TypeScript is told from the code itself.
 
-import type { RunStep } from './convs.svelte'
+import type { RunStep } from './server-types'
 
 const RUNTIMES: Partial<Record<RunStep['language'], string>> = {
   node: 'Node',

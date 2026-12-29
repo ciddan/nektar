@@ -15,10 +15,8 @@ import {
   setReplyAside,
   store,
   summaryOf,
-  type Conv,
-  type Msg,
-  type StoredConv,
 } from './convs.svelte'
+import type { Conv, Msg, StoredConv } from './conv-types'
 import { engine } from './engine.svelte'
 import { getConversation, markRead } from './store-api'
 import { loadJobs } from './jobs.svelte'

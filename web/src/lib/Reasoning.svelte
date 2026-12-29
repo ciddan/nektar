@@ -2,7 +2,8 @@
   // The model's reasoning, in a block that opens and closes. Whether it is open is the user's
   // choice: a click is kept on the message, and the choice made while the model was thinking
   // becomes the default for the next replies.
-  import { saveReasoningOpen, type Msg } from './convs.svelte'
+  import { saveReasoningOpen } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import { FollowEnd } from './follow-end.svelte'
   import Icon from './Icon.svelte'
   import { renderMarkdown } from './markdown'

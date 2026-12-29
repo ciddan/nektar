@@ -3,7 +3,8 @@
 // with the same text, or a new one made from it, and its reasoning level comes along when it has
 // one. A reply's steps, sources and skills come back as they were; the files named on a message
 // don't, as the export doesn't hold them.
-import type { Conv, Doc, Msg, Step } from './convs.svelte'
+import type { Conv, Doc, Msg } from './conv-types'
+import type { Step } from './server-types'
 import type { Source } from './markdown'
 import type { UsedSkill } from './skills.svelte'
 import { addPrompt, prompts } from './prompts.svelte'

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { Msg } from './convs.svelte'
+import type { Msg } from './conv-types'
 import { mustHold, occurrences, pattern, shownTexts } from './find-in-chat'
 
 const found = (text: string, query: string) =>

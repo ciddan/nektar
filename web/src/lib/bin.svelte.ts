@@ -2,14 +2,8 @@
 // restores it or deletes it for good, empties the bin, or the days Settings give pass, when the
 // server deletes it by itself (store/bin.rs). What happens here shows at once; the server is told
 // after the chat's own writes still on the way.
-import {
-  binConv,
-  deleteConv,
-  PROJECTS_QUEUE,
-  restoreConv,
-  whenSaved,
-  type ConvSummary,
-} from './convs.svelte'
+import { binConv, deleteConv, PROJECTS_QUEUE, restoreConv, whenSaved } from './convs.svelte'
+import type { ConvSummary } from './conv-types'
 import { chatsUnder, deleteProject, loadProjects, projects } from './projects.svelte'
 import type { BinnedChat } from './server-types'
 import { emptyBin as emptyOnServer, getBin } from './store-api'

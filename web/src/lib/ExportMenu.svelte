@@ -1,7 +1,7 @@
 <script lang="ts">
   // The top bar's export menu: the open conversation as a file, Markdown to read or JSON to keep,
   // with its pictures.
-  import type { Conv } from './convs.svelte'
+  import type { Conv } from './conv-types'
   import { dismissable } from './dismissable'
   import { exportConversation } from './export'
   import Icon from './Icon.svelte'

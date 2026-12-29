@@ -9,7 +9,8 @@
 import { tick } from 'svelte'
 import { chat, joinTurn, takeSaved } from './chat.svelte'
 import { mayCatchUp, readsElsewhere, type Reader } from './chat-catch-up'
-import { store, unsaved, type Conv } from './convs.svelte'
+import { store, unsaved } from './convs.svelte'
+import type { Conv } from './conv-types'
 import { loadQueue, queue, watchQueue } from './queue.svelte'
 import { getConversation } from './store-api'
 

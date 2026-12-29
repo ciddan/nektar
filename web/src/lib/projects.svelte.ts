@@ -10,8 +10,8 @@ import {
   PROJECTS_QUEUE,
   shownConversations,
   store,
-  type ConvSummary,
 } from './convs.svelte'
+import type { ConvSummary } from './conv-types'
 import {
   ancestry,
   canMoveInto,

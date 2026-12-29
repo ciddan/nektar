@@ -2,7 +2,8 @@
 // or process; a stored file (the original of an attached file, or one code wrote); and a skill, or
 // a type's documents, as a zip file with its files. All are the server's own downloads: the
 // browser fetches them from their address, and the server names them (store_routes.rs).
-import { whenSaved, type StoredFile } from './convs.svelte'
+import { whenSaved } from './convs.svelte'
+import type { StoredFile } from './conv-types'
 import {
   conversationExportPath,
   downloadPath,

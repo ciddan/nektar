@@ -3,7 +3,7 @@
 // greys; the accent is left for the pins), where the map first looks, and how a place's card
 // words what it is and where.
 import type { LngLatBoundsLike, StyleSpecification } from 'maplibre-gl'
-import type { MapPlace } from './convs.svelte'
+import type { MapPlace } from './server-types'
 
 /** The style the map starts from, which the page fetches from OpenFreeMap with its tiles. */
 export const STYLE_URL = 'https://tiles.openfreemap.org/styles/positron'

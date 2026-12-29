@@ -3,7 +3,7 @@
   // background are done, or couldn't be made. It names when they were asked for, links up to the
   // reply that asked, and shows them small. Nektar's look at them, when there is one, follows as a
   // reply.
-  import type { Msg } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import DeletedFiles from './DeletedFiles.svelte'
   import { storedPreview } from './stored-image'
   import ThreadNote from './ThreadNote.svelte'

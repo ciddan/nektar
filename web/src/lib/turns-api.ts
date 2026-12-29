@@ -2,8 +2,8 @@
 // events, and stops it. The reply is written and saved whether or not a page follows it. And the
 // pictures ComfyUI makes in the background after a turn (turns/jobs.rs), followed the same way.
 import { getJson, postJson, request, serverEvents } from './http'
-import type { ConvSummary, ImageStep, Msg } from './convs.svelte'
-import type { TurnEvent, TurnKind } from './server-types'
+import type { ConvSummary, Msg } from './conv-types'
+import type { ImageStep, TurnEvent, TurnKind } from './server-types'
 
 export type { TurnEvent } from './server-types'
 

@@ -6,7 +6,8 @@
   // sidebar search's: the last row hands what is typed to it. Not on a phone's width, where the
   // sidebar's search is the way.
   import { tick, untrack } from 'svelte'
-  import { openConv, store, type ConvSummary } from './convs.svelte'
+  import { openConv, store } from './convs.svelte'
+  import type { ConvSummary } from './conv-types'
   import {
     commandKey,
     listedChats,

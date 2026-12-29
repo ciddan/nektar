@@ -4,7 +4,8 @@
 // (QuickOpen.svelte). Which chats were viewed, and in what order, is kept with the settings, so
 // it survives a reload and is the same in the desktop app and in a browser.
 import { untrack } from 'svelte'
-import { store, shownConversations, type ConvSummary } from './convs.svelte'
+import { store, shownConversations } from './convs.svelte'
+import type { ConvSummary } from './conv-types'
 import { recentOf, viewed } from './recent-chats'
 import { settings } from './settings.svelte'
 import { getConversations } from './store-api'

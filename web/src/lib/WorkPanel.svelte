@@ -10,7 +10,7 @@
   // and the reply has one between each two texts: the one being written heads with the whole
   // turn's time and counts, the others with what they hold.
   import { chat } from './chat.svelte'
-  import type { Msg } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import { FollowEnd } from './follow-end.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'

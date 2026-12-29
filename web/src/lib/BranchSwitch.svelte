@@ -1,7 +1,8 @@
 <script lang="ts">
   // Moves between a message and the others beside it, each its own branch: a reply written
   // again, or a question sent again.
-  import { showBranch, store, type Msg } from './convs.svelte'
+  import { showBranch, store } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import { answeringHere } from './chat.svelte'
   import Icon from './Icon.svelte'
 

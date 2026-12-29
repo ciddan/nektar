@@ -1,6 +1,6 @@
 // How many tokens the model had before it as a reply ended, which the top bar shows.
 
-import type { Msg } from './convs.svelte'
+import type { Msg } from './conv-types'
 
 /** The prompt of the reply's last round and what that round wrote. The prompt holds what the
  * rounds before it wrote, so `out`, which counts all of them, isn't added to it. `approx`: a

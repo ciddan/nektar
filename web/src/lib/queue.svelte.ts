@@ -14,15 +14,8 @@ import {
   turnSettings,
   turnStarted,
 } from './chat.svelte'
-import {
-  keepCur,
-  newConv,
-  refreshConversations,
-  store,
-  summaryOf,
-  type Conv,
-  type Msg,
-} from './convs.svelte'
+import { keepCur, newConv, refreshConversations, store, summaryOf } from './convs.svelte'
+import type { Conv, Msg } from './conv-types'
 import { attachmentId, composer } from './drafts.svelte'
 import { settings } from './settings.svelte'
 import {

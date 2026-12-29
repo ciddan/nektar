@@ -4,7 +4,8 @@
   // button, Escape cancels.
   import { answeringHere, chat, sendEdited } from './chat.svelte'
   import { sentFrom } from './context.svelte'
-  import { editMessage, store, type Msg } from './convs.svelte'
+  import { editMessage, store } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import { NO_RUNNER, engine, readsImages } from './engine.svelte'
   import { enqueueEdit, queue } from './queue.svelte'
   import { settings } from './settings.svelte'

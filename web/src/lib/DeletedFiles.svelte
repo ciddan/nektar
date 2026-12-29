@@ -1,7 +1,7 @@
 <script lang="ts">
   // Where files deleted on the Files page were in a message: a quiet tile for a picture, a
   // struck-out chip for another file, its name on hover. `small` in a picture note.
-  import type { DeletedFile } from './convs.svelte'
+  import type { DeletedFile } from './conv-types'
   import Icon from './Icon.svelte'
 
   let { deleted, small = false }: { deleted: DeletedFile[]; small?: boolean } = $props()

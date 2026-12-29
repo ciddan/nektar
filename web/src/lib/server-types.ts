@@ -1,7 +1,7 @@
 // Written by the server's tests from its own types (crates/nektar-server/src/page_types.rs).
 // Don't edit it: change the Rust type, then run
 //   NEKTAR_WRITE_TYPES=1 cargo test -p nektar-server page_types
-import type { Msg, StoredFile } from './convs.svelte'
+import type { Msg, StoredFile } from './conv-types'
 import type { JsonObject } from './json-doc'
 
 /**

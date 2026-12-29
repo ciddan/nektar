@@ -4,7 +4,7 @@
   // over, with what it made;
   // that the pod is about to reach its cap, with a button to raise it; that it is stopped with files
   // on it, with what can be done; or that it is over.
-  import type { Msg } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import RaiseCap from './RaiseCap.svelte'
   import { runpod } from './runpod.svelte'
   import { livePod } from './runpod-rental'

@@ -3,7 +3,7 @@
   // thumbnails, which the server fetched and keeps with the chat, so the page asks no other site
   // for them. A click shows one larger, with links to the page it's on and to the picture itself,
   // which open in the browser.
-  import type { ImageSearchStep } from './convs.svelte'
+  import type { ImageSearchStep } from './server-types'
   import Lightbox, { type PictureDetail } from './Lightbox.svelte'
   import { storedThumbnail } from './stored-image'
   import { host, nf, webUrl } from './util'

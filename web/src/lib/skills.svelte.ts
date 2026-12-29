@@ -1,6 +1,6 @@
 // The skills library: instructions for one kind of task each, which the model loads itself when a
 // request fits one (see chat.svelte.ts), or which the user picks for a message.
-import type { StoredFile } from './convs.svelte'
+import type { StoredFile } from './conv-types'
 import { composer } from './drafts.svelte'
 import { settings } from './settings.svelte'
 import { validType } from './json-doc'

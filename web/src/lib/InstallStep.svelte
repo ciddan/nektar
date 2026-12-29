@@ -4,7 +4,7 @@
   // filter left out and why, and, when the install failed, the end of what the installer
   // printed. Red when nothing was installed.
   import CodeBlock from './CodeBlock.svelte'
-  import type { InstallStep } from './convs.svelte'
+  import type { InstallStep } from './server-types'
   import StepDetails from './StepDetails.svelte'
   import { stepVerb } from './turn-work'
   import { byteSize, nf } from './util'

@@ -1,7 +1,7 @@
 // What the page asks its server about the models and what runs them, with the shapes of the
 // answers. The requests themselves are http.ts's.
 
-import type { Msg } from './convs.svelte'
+import type { Msg } from './conv-types'
 import { followEvents, getJson, postJson, request, type Follower } from './http'
 import type {
   ComfySaved,

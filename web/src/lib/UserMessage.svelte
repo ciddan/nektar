@@ -4,7 +4,7 @@
   // preview; editing and Copy keep the raw text.
   import BranchSwitch from './BranchSwitch.svelte'
   import { answeringHere } from './chat.svelte'
-  import type { Msg, StoredFile } from './convs.svelte'
+  import type { Msg, StoredFile } from './conv-types'
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'

@@ -5,7 +5,8 @@
   // before. Browsers keep Ctrl+Tab for their own tabs, so Ctrl and the key above Tab (` or §)
   // does the same everywhere. Escape closes it and stays; a click opens a chat. Not on a
   // phone's width, where there is no Ctrl to hold.
-  import { openConv, store, type ConvSummary } from './convs.svelte'
+  import { openConv, store } from './convs.svelte'
+  import type { ConvSummary } from './conv-types'
   import { loadListedChats, recentChats } from './chat-switch.svelte'
   import { startAt, step } from './recent-chats'
   import { go } from './router.svelte'

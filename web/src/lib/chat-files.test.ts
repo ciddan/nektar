@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { chatFiles, fileName, fileTag, groupLabel, ordered } from './chat-files'
-import type { Msg, StoredFile } from './convs.svelte'
+import type { Msg, StoredFile } from './conv-types'
 
 let made = 0
 const msg = (fields: Partial<Msg>): Msg => ({

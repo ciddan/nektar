@@ -4,7 +4,7 @@
   // pictures themselves are with the reply's files. Made in the background, the line says so, its
   // job keeps it up to date after the reply is written, and it has its own Stop. One the model
   // waited for, when it could have been made in the background, says that.
-  import type { ImageStep } from './convs.svelte'
+  import type { ImageStep } from './server-types'
   import Icon from './Icon.svelte'
   import { jobFor } from './jobs.svelte'
   import StepDetails from './StepDetails.svelte'

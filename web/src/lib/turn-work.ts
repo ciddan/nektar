@@ -2,9 +2,9 @@
 // and said before it, then the answer. The server keeps where each round ended (`rounds` on the
 // reply, RoundEnd in server-types.ts); a reply saved before it kept them, or edited since, has
 // none, and its work is one round, its text all answer. WorkPanel.svelte draws the rounds.
-import type { Msg, Step } from './convs.svelte'
+import type { Msg } from './conv-types'
 import type { Phase } from './chat.svelte'
-import type { RoundEnd, StepState } from './server-types'
+import type { RoundEnd, StepState, Step } from './server-types'
 import { PHASES } from './turn-phases'
 
 /** A step, with its place among the reply's steps. */

@@ -3,7 +3,7 @@
   // messages, to free the context up. Also the phone's settings button and sheet show it.
   import { compactNow } from './chat.svelte'
   import { contextUse } from './context.svelte'
-  import type { Conv } from './convs.svelte'
+  import type { Conv } from './conv-types'
   import { fmt, nf } from './util'
 
   let { conv }: { conv: Conv } = $props()

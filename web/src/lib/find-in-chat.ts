@@ -6,7 +6,7 @@
 // and counts there. The page's own text is then searched the same way, message by message, to
 // highlight and go to what was counted. Both read the text of the same HTML with `textRuns`, so
 // that the k-th match of a message off the page is its k-th on it.
-import type { Msg } from './convs.svelte'
+import type { Msg } from './conv-types'
 import { segments } from './markdown'
 import { turnParts } from './turn-work'
 import { esc } from './util'

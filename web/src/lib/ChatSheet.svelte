@@ -5,7 +5,7 @@
   import type { Snippet } from 'svelte'
   import { compactNow } from './chat.svelte'
   import { contextUse } from './context.svelte'
-  import type { Conv } from './convs.svelte'
+  import type { Conv } from './conv-types'
   import { modelName } from './engine.svelte'
   import { exportConversation } from './export'
   import Icon from './Icon.svelte'

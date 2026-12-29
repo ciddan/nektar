@@ -4,7 +4,8 @@
   // one already made, or one the model writes while the dialog waits.
   import { stop, summaryBefore } from './chat.svelte'
   import Dialog from './Dialog.svelte'
-  import { forkConversation, store, type Msg } from './convs.svelte'
+  import { forkConversation, store } from './convs.svelte'
+  import type { Msg } from './conv-types'
 
   let dialog = $state<Dialog>()
   let msg = $state<Msg | null>(null)

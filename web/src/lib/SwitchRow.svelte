@@ -4,7 +4,8 @@
   // changed. What is typed in the box is marked in the title or the projects' names.
   import { chat } from './chat.svelte'
   import { when } from './chat-list'
-  import { store, type ConvSummary } from './convs.svelte'
+  import { store } from './convs.svelte'
+  import type { ConvSummary } from './conv-types'
   import { hasDraft } from './drafts.svelte'
   import Icon from './Icon.svelte'
   import { jobsIn } from './jobs.svelte'

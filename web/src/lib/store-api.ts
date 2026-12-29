@@ -1,5 +1,5 @@
 import { RequestError, request } from './http'
-import type { ConvSummary, Msg, Original, StoredConv } from './convs.svelte'
+import type { ConvSummary, Msg, Original, StoredConv } from './conv-types'
 import type { Project } from './projects.svelte'
 import type { Prompt } from './prompts.svelte'
 import type { Skill } from './skills.svelte'

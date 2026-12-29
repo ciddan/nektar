@@ -5,7 +5,7 @@
   import CopyButton from './CopyButton.svelte'
   import DeleteMessage from './DeleteMessage.svelte'
   import EditedMark from './EditedMark.svelte'
-  import type { Msg } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import type { Finish } from './server-types'
   import { saveOriginal } from './export'
   import DeletedFiles from './DeletedFiles.svelte'

@@ -7,7 +7,7 @@
 // saves its draft at once. An empty draft is deleted, which is how sending one deletes it.
 import { untrack } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
-import type { Conv, Original } from './convs.svelte'
+import type { Conv, Original } from './conv-types'
 import { getDraft, putDraft, removeDraft, type StoredDraft } from './store-api'
 import { afterWrites, queueWrite } from './store-writes.svelte'
 

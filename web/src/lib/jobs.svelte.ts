@@ -4,7 +4,8 @@
 // look at them, which chat.svelte.ts follows as a reply.
 import { SvelteMap } from 'svelte/reactivity'
 import { noteArrived } from './chat.svelte'
-import { store, type Conv, type Msg } from './convs.svelte'
+import { store } from './convs.svelte'
+import type { Conv, Msg } from './conv-types'
 import { RequestError } from './http'
 import { jobEvents, listJobs, type JobEvent, type JobInfo } from './turns-api'
 

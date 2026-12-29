@@ -1,7 +1,7 @@
 // Every file in a chat, as the files rail shows them: what the user attached, what a reply's code
 // wrote or downloaded, and the pictures ComfyUI made, in the reply or in the background. Each message with
 // files is a group; a file shows once, in the first message that has it.
-import type { Msg, StoredFile } from './convs.svelte'
+import type { Msg, StoredFile } from './conv-types'
 
 /** Who made a file: the user, the reply's code, or ComfyUI in the reply or in the background; or
  * where it came from: the web, downloaded for the reply's code. */

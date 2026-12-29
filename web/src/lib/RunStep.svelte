@@ -3,7 +3,7 @@
   // TypeScript with Deno"), opening to the code and what it printed. Red when the code failed or
   // couldn't run.
   import CodeBlock from './CodeBlock.svelte'
-  import type { RunStep } from './convs.svelte'
+  import type { RunStep } from './server-types'
   import { runLanguage } from './run-language'
   import StepDetails from './StepDetails.svelte'
 

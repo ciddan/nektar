@@ -4,7 +4,7 @@
 // draft it was attached to. While "Running code" is on, each file's original is kept
 // too, its bytes unchanged, for the sandbox and to save again; the model is never sent it. A file
 // the page can't read (an archive, a spreadsheet...) is then attached for code alone.
-import type { Doc, Msg, StoredFile } from './convs.svelte'
+import type { Doc, Msg, StoredFile } from './conv-types'
 import { readDocument } from './documents'
 import { attachmentId, composer, type Draft, type PendingDoc } from './drafts.svelte'
 import { engine, readsImages, refresh } from './engine.svelte'

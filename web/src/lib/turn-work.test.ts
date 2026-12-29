@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import type { Msg, Step } from './convs.svelte'
+import type { Msg } from './conv-types'
+import type { Step } from './server-types'
 import {
   phaseSaid,
   stepDetail,

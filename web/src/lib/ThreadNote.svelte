@@ -3,7 +3,7 @@
   // reply that asked for it is done, stopped, or didn't work. It says so in a line, links up to the
   // step that asked, and has what there is to see of it (PictureNote, TrainingNote).
   import type { Snippet } from 'svelte'
-  import type { Msg } from './convs.svelte'
+  import type { Msg } from './conv-types'
   import Icon from './Icon.svelte'
   import { goToStep } from './reveal'
 

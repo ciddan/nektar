@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { MapPlace } from './convs.svelte'
+import type { MapPlace } from './server-types'
 import type { StyleSpecification } from 'maplibre-gl'
 import {
   coordinatesText,

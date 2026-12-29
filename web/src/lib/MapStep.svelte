@@ -8,7 +8,7 @@
   // them.
   import type { Map as MapLibre, Marker, StyleSpecification } from 'maplibre-gl'
   import { untrack } from 'svelte'
-  import type { MapStep } from './convs.svelte'
+  import type { MapStep } from './server-types'
   import Icon from './Icon.svelte'
   import {
     baseStyle,
