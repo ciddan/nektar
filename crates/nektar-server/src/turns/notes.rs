@@ -24,6 +24,8 @@ pub(super) struct Note {
     pub(super) conversation: String,
     /// the reply it is about
     pub(super) about: String,
+    /// what the store keeps it under, of a training's: it may be withdrawn there meanwhile
+    pub(super) key: Option<String>,
     /// what the model reads
     pub(super) text: String,
     /// what the page shows it by
@@ -36,7 +38,7 @@ pub(super) struct Note {
 pub(super) enum Posted {
     /// a reply is being written: later
     Busy,
-    /// the reply it is about is gone, or its chat is in the bin
+    /// the reply it is about is gone, its chat is in the bin, or the chat was told another way
     Nowhere,
     /// the store failed, which is logged
     Failed,
@@ -54,6 +56,7 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
     let Note {
         conversation,
         about,
+        key,
         text,
         body,
         answered,
@@ -73,6 +76,12 @@ pub(super) async fn put_in_chat(app: &Arc<App>, note: Note) -> Posted {
         .run(move |store| {
             // with the runner held: a chat binned since doesn't hear of it
             store.refuse_binned(&id)?;
+            // and a reply that told the chat what the note says is over by now
+            if let Some(key) = &key
+                && !store.training_note_waits(key)?
+            {
+                return Ok(None);
+            }
             store.branch_end_from(&id, &about)
         })
         .await;
@@ -227,7 +236,7 @@ pub(super) async fn post_training_notes(app: &Arc<App>) {
 }
 
 fn training_note(waits: &TrainingNote, answered: bool) -> Note {
-    let TrainingNote { ask, note, .. } = waits;
+    let TrainingNote { key, ask, note } = waits;
     let mut body = note["shown"].as_object().cloned().unwrap_or_default();
     body.insert("event".into(), json!("training"));
     body.insert("about".into(), json!(ask.message));
@@ -236,6 +245,7 @@ fn training_note(waits: &TrainingNote, answered: bool) -> Note {
     Note {
         conversation: ask.conversation.clone(),
         about: ask.message.clone(),
+        key: Some(key.clone()),
         text: note["text"].as_str().unwrap_or_default().to_owned(),
         body,
         answered: answered.then(settings).flatten(),

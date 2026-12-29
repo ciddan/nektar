@@ -252,14 +252,24 @@ impl Store {
         Ok(added == 1)
     }
 
-    /// The chat was told another way: no note of this `key` is to come.
+    /// The chat was told another way: no note of this `key` is to come, and one that waits, as
+    /// the watcher looked meanwhile, is withdrawn.
     pub fn told_without_note(&self, key: &str, ask: &str, now: i64) -> Result<()> {
         self.connect()?.execute(
-            "INSERT OR IGNORE INTO training_notes (key, ask, created, posted)
-             VALUES (?1, ?2, ?3, ?3)",
+            "INSERT INTO training_notes (key, ask, created, posted) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT (key) DO UPDATE SET posted = excluded.posted WHERE posted IS NULL",
             params![key, ask, now],
         )?;
         Ok(())
+    }
+
+    /// Whether a note is still to be put in its chat: not once the chat was told another way.
+    pub fn training_note_waits(&self, key: &str) -> Result<bool> {
+        Ok(self.connect()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM training_notes WHERE key = ?1 AND posted IS NULL)",
+            [key],
+            |row| row.get(0),
+        )?)
     }
 
     /// The notes not in their chats yet, the oldest first.
@@ -329,4 +339,55 @@ fn json_column(row: &Row<'_>, at: usize) -> rusqlite::Result<Value> {
     serde_json::from_str(&text).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, Box::new(error))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A store with an ask, `ask`, that notes can be about.
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let ask = Ask {
+            id: "ask".to_owned(),
+            conversation: "chat".to_owned(),
+            message: "reply".to_owned(),
+            step: 0,
+            settings: json!({}),
+        };
+        insert_ask(&store.connect().unwrap(), &ask, 0).unwrap();
+        (dir, store)
+    }
+
+    fn waiting(store: &Store) -> Vec<String> {
+        let notes = store.training_notes_waiting().unwrap();
+        notes.into_iter().map(|note| note.key).collect()
+    }
+
+    #[test]
+    fn a_note_that_waits_is_withdrawn_when_the_chat_is_told_another_way() {
+        let (_dir, store) = store();
+        let note = json!({"text": "The pod is up"});
+        for key in ["up", "over"] {
+            assert!(store.add_training_note(key, "ask", &note, 1).unwrap());
+        }
+        assert!(store.training_note_waits("up").unwrap());
+        store.told_without_note("up", "ask", 2).unwrap();
+        assert_eq!(waiting(&store), ["over"]);
+        assert!(!store.training_note_waits("up").unwrap());
+        assert!(store.training_note_waits("over").unwrap());
+    }
+
+    #[test]
+    fn no_note_comes_of_what_the_chat_was_told_another_way() {
+        let (_dir, store) = store();
+        store.told_without_note("up", "ask", 1).unwrap();
+        let note = json!({"text": "The pod is up"});
+        assert!(!store.add_training_note("up", "ask", &note, 2).unwrap());
+        assert!(waiting(&store).is_empty());
+        assert!(!store.training_note_waits("up").unwrap());
+    }
 }

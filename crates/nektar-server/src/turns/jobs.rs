@@ -299,6 +299,7 @@ async fn post_note(app: &Arc<App>, job: &Arc<Job>) -> bool {
     let note = Note {
         conversation: job.feed.conversation.clone(),
         about: job.feed.first.clone(),
+        key: None,
         text: note_text,
         body,
         // as the reply that asked for the pictures was
