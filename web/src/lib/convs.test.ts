@@ -11,8 +11,9 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('./store-api', async (actual) => ({ ...(await actual<object>()), ...api }))
 
-const { openConv, newConv, refreshConversations, shownConversations, store } =
+const { openConv, newConv, refreshConversations, renameListed, shownConversations, store } =
   await import('./convs.svelte')
+const { afterAllWrites } = await import('./store-writes.svelte')
 
 const summary = (id: string, updated: number, title = id): ConvSummary => ({
   id,
@@ -97,4 +98,20 @@ test('a new chat isn’t taken over by one still being opened', async () => {
   slow.resolve(stored('slow'))
   await opening
   expect(store.cur?.id).toBe(id)
+})
+
+test('a rename sends none of the options another page may have changed since', async () => {
+  const listed = {
+    ...summary('herbs', 1),
+    reasoning: 'low',
+    speak: false,
+    memories: false,
+  } as const
+  api.getConversations.mockResolvedValue([listed])
+  await refreshConversations()
+  renameListed('herbs', ' Thyme ')
+  await afterAllWrites()
+  expect(api.putConversation.mock.lastCall).toEqual([
+    { ...summary('herbs', 1, 'Thyme'), projectId: null },
+  ])
 })

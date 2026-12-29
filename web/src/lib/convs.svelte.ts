@@ -251,7 +251,10 @@ export function renameListed(id: string, title: string) {
   const listed = store.convs.find((c) => c.id === id)
   if (!listed || copies.every((c) => c.title === name)) return
   for (const copy of copies) copy.title = name
-  const summary = { ...summaryOf(listed), title: name }
+  // the server keeps the options a rename doesn't send, which another page may have changed since
+  // the list was read
+  const { created, updated, promptId, projectId } = listed
+  const summary = { id, title: name, created, updated, promptId, projectId: projectId ?? null }
   queueWrite(queueKey(id), {
     label: 'the conversation’s name',
     run: () => putConversation(summary),
