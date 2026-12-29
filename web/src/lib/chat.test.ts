@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Msg, StoredConv } from './conv-types'
 import { eventServer, refusal } from './event-streams.test-server'
+import type { QueuedMsg } from './turns-api'
 
 let server = eventServer()
 
@@ -9,7 +10,7 @@ const { fromStored } = await import('./conv-tree')
 const { store } = await import('./convs.svelte')
 const { queue } = await import('./queue.svelte')
 const { settings } = await import('./settings.svelte')
-const { chat } = await import('./turn-state.svelte')
+const { chat, turnSettings } = await import('./turn-state.svelte')
 
 const message = (id: string, parent: string | null, more: Partial<Msg> = {}): Msg => ({
   id,
@@ -24,6 +25,20 @@ const written = (id: string, parent: string) => message(id, parent, { finish: 's
 /** a reply the server has just begun */
 const begun = (id: string, parent: string) =>
   message(id, parent, { content: '', finish: 'running' })
+
+/** a message waiting in the queue after `after` */
+const queued = (id: string, after: string): QueuedMsg => ({
+  id,
+  after,
+  conversation: 'c',
+  created: 1,
+  held: false,
+  ahead: false,
+  steer: true,
+  content: id,
+  skill: null,
+  settings: turnSettings(),
+})
 
 const conversation = (messages: Msg[]): StoredConv => ({
   id: 'c',
@@ -174,4 +189,73 @@ test('a turn the page learns of twice is followed once', async () => {
   await pass(5000)
   expect(followed()).toEqual(['twice'])
   expect(contents()).toEqual(['q1', 'a2', 'q3', 'look'])
+})
+
+test('the pieces of a reply are joined as they come, each space and line kept', async () => {
+  open([])
+  await sends('write', 'pieces')
+  const reply = store.cur?.messages.at(-1) as Msg
+  const pieces = ['Two', ' ', 'words', ',\n', '\n', '  indented', ' ']
+  server.last.send({ type: 'start', reply: begun(reply.id, 'q'), model: 'm', web: false }, 1)
+  for (const [n, text] of pieces.entries()) server.last.send({ type: 'content', text }, n + 2)
+  for (const text of [' so', ' then ']) server.last.send({ type: 'reasoning', text }, 20)
+  await pass()
+  // before the end of the turn puts the server's copy in its place, which would hide a lost piece
+  expect(chat.busy).toBe(true)
+  expect(reply.content).toBe(pieces.join(''))
+  expect(reply.reasoning).toBe(' so then ')
+  await writes(reply, 'as saved')
+})
+
+test('a reply that starts over drops what the page had of it', async () => {
+  open([])
+  await sends('write', 'over')
+  const reply = store.cur?.messages.at(-1) as Msg
+  const start = { ...begun(reply.id, 'q'), parent: reply.parent }
+  const { last } = server
+  last.send({ type: 'start', reply: start, model: 'm', web: false }, 1)
+  last.send({ type: 'content', text: 'half' }, 2)
+  last.send({ type: 'reply', fields: { sources: [], error: 'the connection broke' } }, 3)
+  last.send({ type: 'start', reply: start, model: 'm', web: false }, 4)
+  last.send({ type: 'content', text: 'whole' }, 5)
+  await pass()
+  expect(reply.content).toBe('whole')
+  expect(reply).not.toHaveProperty('sources')
+  expect(reply).not.toHaveProperty('error')
+  await writes(reply, 'whole')
+})
+
+test('a steered reply ends as saved, and goes on after what the user wrote', async () => {
+  open([])
+  await sends('a long task', 'steered')
+  const reply = store.cur?.messages.at(-1) as Msg
+  const { last } = server
+  last.send({ type: 'start', reply: { ...reply }, model: 'm', web: false }, 1)
+  last.send({ type: 'content', text: 'so far' }, 2)
+  const ended = { ...reply, content: 'so far', finish: 'steered' }
+  const steers = message('q8', reply.id, { content: 'shorter' })
+  queue.conv = 'c'
+  queue.items = [queued('q8', reply.id), queued('later', reply.id)]
+  last.send({ type: 'steer', ended, messages: [steers], reply: begun('a9', 'q8') }, 3)
+  last.send({ type: 'content', text: 'short' }, 4)
+  await pass()
+  expect(contents()).toEqual(['a long task', 'so far', 'shorter', 'short'])
+  // what else waited follows the reply it goes on as
+  expect(queue.items.map((q) => [q.id, q.after])).toEqual([['later', 'a9']])
+  await writes(begun('a9', 'q8'), 'short')
+})
+
+test('a turn the server lost leaves its reply as it was saved, cut off', async () => {
+  const stored = open([])
+  await sends('write', 'lost')
+  const reply = store.cur?.messages.at(-1) as Msg
+  server.last.send({ type: 'start', reply: { ...reply }, model: 'm', web: false }, 1)
+  server.last.send({ type: 'content', text: 'seen' }, 2)
+  await pass()
+  stored.messages = [{ ...reply, content: 'seen and saved', finish: 'running' }]
+  server.gone = true
+  server.last.drop()
+  await pass(1000)
+  expect(reply).toMatchObject({ content: 'seen and saved', finish: 'incomplete' })
+  expect(chat.busy).toBe(false)
 })

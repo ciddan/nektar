@@ -68,6 +68,7 @@ export function eventServer() {
       const bytes = new TextEncoder()
       let to: ReadableStreamDefaultController<Uint8Array>
       const body = new ReadableStream<Uint8Array>({ start: (controller) => void (to = controller) })
+      let over = false
       const write = (text: string) => to.enqueue(bytes.encode(text))
       const stream: OpenStream = {
         path,
@@ -76,13 +77,17 @@ export function eventServer() {
         send: (event, id) => write(`${id ? `id: ${id}\n` : ''}data: ${JSON.stringify(event)}\n\n`),
         comment: () => write(': still here\n\n'),
         close: () => {
-          if (!stream.aborted) to.close()
-          stream.aborted = true
+          if (!over) to.close()
+          over = true
         },
-        drop: () => to.error(new TypeError('network error')),
+        drop: () => {
+          over = true
+          to.error(new TypeError('network error'))
+        },
       }
       init?.signal?.addEventListener('abort', () => {
         stream.aborted = true
+        over = true
         to.error(new DOMException('aborted', 'AbortError'))
       })
       server.streams.push(stream)
