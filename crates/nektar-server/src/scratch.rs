@@ -1,7 +1,7 @@
 //! Each conversation's scratch folder: the sandbox's `/work/scratch`, where the model keeps its
 //! own working files (a crop to give a workflow, the steps of a batch) apart from the files for
 //! the user, which it writes to `/work/out`. A turn's runs start from what the folder holds, and
-//! what they change goes back to it (sandbox.rs), so later answers find it again. It isn't one of
+//! what they change goes back to it (sandbox/), so later answers find it again. It isn't one of
 //! the reply's files, nor in the chat's files: it goes when the conversation goes, and a fork is
 //! given a copy. It is the conversation's, not a branch's: an answer regenerated finds what the
 //! one before it left.

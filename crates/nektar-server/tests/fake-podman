@@ -1,6 +1,6 @@
 #!/bin/sh
 # A stand-in for podman, for the tests (Rust and the page's). It answers what nektar's sandbox
-# asks (sandbox.rs), and runs the code with the real nektar-run and nektar-kernel.py from
+# asks (sandbox/), and runs the code with the real nektar-run and nektar-kernel.py from
 # deploy/sandbox, on this machine, outside a container: the tests choose the code. A container
 # started with `run --detach` is a folder, with what its /work and /tmp would have; `exec` runs
 # nektar-run with them, and `rm` removes it, and stops every process it started: those whose

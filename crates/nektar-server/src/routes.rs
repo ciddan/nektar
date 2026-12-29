@@ -602,7 +602,7 @@ async fn restart_flm_serve(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, json!(app.flm_serve.status().await))
 }
 
-/// `GET /sandbox`: whether code can run, for Settings (sandbox.rs): Podman, the image, its
+/// `GET /sandbox`: whether code can run, for Settings (sandbox/): Podman, the image, its
 /// build and what it has.
 async fn sandbox_status(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, json!(app.sandbox.status().await))
