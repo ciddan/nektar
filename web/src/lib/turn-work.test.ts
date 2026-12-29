@@ -203,6 +203,12 @@ describe('what the panel says', () => {
     expect(said).toEqual(['Clones', 'Clones', 'Clones', 'Cloned', "Couldn't clone", 'Stopped'])
   })
 
+  test('a step saved with no state, or one the page does not know, says what it did', () => {
+    const verbs = { going: 'Clones', ok: 'Cloned', err: "Couldn't clone", stopped: 'Stopped' }
+    for (const state of [undefined, 'unknown', 'toString'])
+      expect(stepVerb({ state: state as never }, verbs)).toBe('Cloned')
+  })
+
   test('what the work comes to: only rounds that took steps count, and only steps that failed', () => {
     const stopped = { ...run('c'), state: 'stopped' } as Step
     const steps = [run('a'), run('b', 'err'), stopped, run('d', 'run')]

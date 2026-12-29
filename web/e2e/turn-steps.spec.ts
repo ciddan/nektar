@@ -66,6 +66,21 @@ test('a LoRA saved says what the user has to know of it, though nothing failed',
   ])
 })
 
+test('a step saved without its state says what was done, as one that is over', async ({
+  page,
+  app,
+}) => {
+  // the server reads such a step as of a state it doesn't know, and sends it so
+  await replyWith(page, app, [
+    { kind: 'clone', url: 'https://github.com/me/tools', repo: 'me/tools' },
+    { kind: 'download', url: 'https://example.com/a.csv', name: 'a.csv', mime: 'text/csv' },
+  ])
+  const lines = lastReply(page).locator('.wstep')
+  await expect(lines.nth(0)).toContainText('Cloned me/tools')
+  await expect(lines.nth(1)).toContainText('Downloaded a.csv')
+  await expect(lines.locator('.dots')).toHaveCount(0)
+})
+
 /** Whether a summary's chevron is turned to the right, as it is while closed. */
 const turned = (summary: Locator) =>
   summary

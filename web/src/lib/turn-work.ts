@@ -123,9 +123,12 @@ export function stepGoes({ state }: { state: StepState }): StepGoes {
   return state
 }
 
-/** What a step says it does, or did, as it goes: a verb for each of the ways. */
-export const stepVerb = (step: { state: StepState }, verbs: Record<StepGoes, string>) =>
-  verbs[stepGoes(step)]
+/** What a step says it does, or did, as it goes: a verb for each of the ways. A step saved with no
+ * state, or with one this page doesn't know, isn't going on, so it says what it did. */
+export function stepVerb(step: { state: StepState }, verbs: Record<StepGoes, string>): string {
+  const goes: string | undefined = stepGoes(step)
+  return goes !== undefined && Object.hasOwn(verbs, goes) ? verbs[goes as StepGoes] : verbs.ok
+}
 
 /** The steps in all the rounds. */
 export const allSteps = (work: WorkRound[]) => work.flatMap((r) => r.steps)
