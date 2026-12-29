@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { serveStore } from './serve-store'
-import type { ServeState } from './server-types'
+import { saveLlamaServeSettings } from './servers-api'
+import type { LlamaServeSettings, ServeState } from './server-types'
+import { sendWritesLeaving } from './store-writes.svelte'
 
 interface Status {
   state: ServeState
@@ -55,6 +57,46 @@ test.each([true, false])(
     expect(server.status?.settings).toEqual({ threads: 8, voice: 'emma' })
   },
 )
+
+test('what waits for a save is sent as the page is left, with what is on its way', async () => {
+  const { server, send, save } = store()
+  const first = asked<Status>()
+  send.mockReturnValueOnce(first.promise)
+  const saves = [save({ threads: 8 }), save({ voice: 'emma' }), save({ voice: 'bella' })]
+  await settle()
+  expect(send.mock.calls).toEqual([[{ threads: 8, voice: 'nicole' }]])
+  // at once: nothing runs in the page after it
+  sendWritesLeaving()
+  expect(send.mock.lastCall).toEqual([{ threads: 8, voice: 'bella' }])
+  // the page is shown again after all: each was sent once
+  first.answer(status(8, 'bella'))
+  await Promise.all(saves)
+  sendWritesLeaving()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(server.status?.settings).toEqual({ threads: 8, voice: 'bella' })
+})
+
+test('the browser finishes sending the settings though the page is closed', async () => {
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => new Response('{}'))
+  vi.stubGlobal('fetch', fetch)
+  await saveLlamaServeSettings({} as LlamaServeSettings)
+  vi.unstubAllGlobals()
+  expect(fetch.mock.lastCall?.[1].keepalive).toBe(true)
+})
+
+test('a change that waits isn’t sent once another overwrites it', async () => {
+  const { send, save } = store()
+  await Promise.all([
+    save({ threads: 8 }),
+    save({ voice: 'emma' }),
+    save({ threads: 6 }),
+    save({ voice: 'bella' }),
+  ])
+  expect(send.mock.calls).toEqual([
+    [{ threads: 6, voice: 'nicole' }],
+    [{ threads: 6, voice: 'bella' }],
+  ])
+})
 
 test('a save after one that was refused doesn’t hide why, until the user makes another', async () => {
   const { server, send, save } = store()

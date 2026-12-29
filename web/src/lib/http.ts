@@ -37,17 +37,20 @@ export async function request(path: string, init?: RequestInit): Promise<Respons
 export const getJson = async <T>(path: string, signal?: AbortSignal): Promise<T> =>
   (await request(path, { signal })).json()
 
-/** What the server answers to JSON sent to a path. */
+/** What the server answers to JSON sent to a path. With `keepalive`, for a small body, the browser
+ * finishes sending it though the page is closed. */
 export const sendJson = async <T>(
   path: string,
   method: 'POST' | 'PUT',
   body: unknown,
+  { keepalive = false } = {},
 ): Promise<T> =>
   (
     await request(path, {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      keepalive,
     })
   ).json()
 

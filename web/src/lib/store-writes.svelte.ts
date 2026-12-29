@@ -117,9 +117,15 @@ export function flushWrites() {
   }
 }
 
+const leaving: (() => void)[] = []
+
+/** Has `send` called too as the page is left: for what waits to be sent and isn't queued here. */
+export const onLeaving = (send: () => void) => void leaving.push(send)
+
 /** Sends every write queued, as the page is left: closed or reloaded, it isn't there to send one
  * after another, so they go at once, beside any being saved. The browser finishes those sent. */
 export function sendWritesLeaving() {
+  for (const send of leaving) send()
   for (const [key, queue] of queues) {
     clearTimeout(queue.timer)
     queue.timer = undefined

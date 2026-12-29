@@ -2,6 +2,7 @@
 // kokoro-serve.svelte.ts): where the server stands, followed while it starts, and its settings,
 // saved whole.
 import type { ServeState } from './server-types'
+import { onLeaving } from './store-writes.svelte'
 import { errorMessage, latest } from './util'
 
 /** How often a server that starts is asked after, in milliseconds. */
@@ -27,6 +28,13 @@ interface How<S extends { settings: object }> {
   changed?: () => void
 }
 
+/** A change to the settings the user made, and the error there was then, which it clears once it is
+ * saved, and no newer one. */
+interface Change<S> {
+  change: Partial<S>
+  seen: string
+}
+
 /** Loads, saves and restarts `server`, the state of a store. */
 export function serveStore<S extends { state?: ServeState; settings: object }>(
   server: Server<S>,
@@ -34,6 +42,10 @@ export function serveStore<S extends { state?: ServeState; settings: object }>(
 ) {
   let checking = false
   let saving: Promise<void> = Promise.resolve()
+  /** what waits for the save before it, in the order it was made */
+  let waiting: Change<S['settings']>[] = []
+  /** what was sent, and isn't in the status yet */
+  let onItsWay: Partial<S['settings']> = {}
   const answers = latest()
 
   /** Reads where the server stands. */
@@ -82,19 +94,39 @@ export function serveStore<S extends { state?: ServeState; settings: object }>(
     followStart()
   }
 
-  /** Saves a change to the settings, which are sent whole: after the save before it, so that it
-   * is made to what that one left. */
+  /** Sends a change to the settings, which are sent whole, and shows what comes of it. */
+  async function sendChange({ change, seen }: Change<S['settings']>) {
+    const status = server.status
+    if (!status) return
+    onItsWay = { ...onItsWay, ...change }
+    const settings = { ...status.settings, ...onItsWay }
+    if (savesApply) await apply(() => send(settings), seen)
+    else await take(() => send(settings), seen)
+    onItsWay = {}
+  }
+
+  /** Saves a change to the settings: after the save before it, so that it is made to what that one
+   * left. One that still waits, and that this one overwrites, isn't sent. */
   function save(change: Partial<S['settings']>): Promise<void> {
-    const seen = server.error
+    waiting = waiting.filter((old) => Object.keys(old.change).some((key) => !(key in change)))
+    waiting.push({ change, seen: server.error })
     saving = saving.then(async () => {
-      const status = server.status
-      if (!status) return
-      const sent = () => send({ ...status.settings, ...change })
-      if (savesApply) await apply(sent, seen)
-      else await take(sent, seen)
+      const next = waiting.shift()
+      if (next) await sendChange(next)
     })
     return saving
   }
+
+  // A save may wait for minutes, as llama-server is started again only once no reply is in flight.
+  // The page is left: what waits goes at once, as one, with what is on its way, which the server
+  // has already.
+  onLeaving(() => {
+    const last = waiting.at(-1)
+    if (!last) return
+    const all = waiting.reduce((sum, { change }) => ({ ...sum, ...change }), {})
+    waiting = []
+    void sendChange({ change: all, seen: last.seen })
+  })
 
   return { load, save, apply }
 }
