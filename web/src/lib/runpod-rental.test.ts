@@ -118,25 +118,28 @@ test('samples say which steps they are of', () => {
 
 test('a training that waits says how many go before it on the pod there is', () => {
   const of = (id: string, state: Training['state']) => training({ id, state })
+  const last = of('last', 'waiting')
+  const second = of('second', 'waiting')
+  const next = of('next', 'queued')
   const all = [
-    of('last', 'waiting'),
+    last,
     of('unasked', 'asked'),
-    of('second', 'waiting'),
-    of('next', 'queued'),
+    second,
+    next,
     of('runs', 'training'),
     of('over', 'done'),
   ]
   const ready = rental([pod({ state: 'ready' })])
-  expect(aheadOf(all[0], all, ready)).toBe(3)
-  expect(aheadOf(all[2], all, ready)).toBe(2)
-  expect(aheadOf(all[0], all, null)).toBeUndefined()
-  expect(aheadOf(all[0], all, rental([]))).toBeUndefined()
-  expect(aheadOf(all[0], all, rental([pod({ state: 'ending' })]))).toBeUndefined()
-  expect(trainingText(all[0], 3)).toBe('In line for the pod, after 3 others · 1,000 steps')
-  expect(trainingText(all[0], 1)).toBe('In line for the pod, after 1 other · 1,000 steps')
-  expect(trainingText(all[3], 1)).toBe('Next on the pod · 1,000 steps')
-  expect(trainingText(all[3], 2)).toBe('In line on the pod, after 2 others · 1,000 steps')
-  expect(trainingText(all[0], 0)).toBe('In line for the pod · 1,000 steps')
+  expect(aheadOf(last, all, ready)).toBe(3)
+  expect(aheadOf(second, all, ready)).toBe(2)
+  expect(aheadOf(last, all, null)).toBeUndefined()
+  expect(aheadOf(last, all, rental([]))).toBeUndefined()
+  expect(aheadOf(last, all, rental([pod({ state: 'ending' })]))).toBeUndefined()
+  expect(trainingText(last, 3)).toBe('In line for the pod, after 3 others · 1,000 steps')
+  expect(trainingText(last, 1)).toBe('In line for the pod, after 1 other · 1,000 steps')
+  expect(trainingText(next, 1)).toBe('Next on the pod · 1,000 steps')
+  expect(trainingText(next, 2)).toBe('In line on the pod, after 2 others · 1,000 steps')
+  expect(trainingText(last, 0)).toBe('In line for the pod · 1,000 steps')
 })
 
 test('a training says how far it is', () => {

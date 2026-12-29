@@ -30,7 +30,7 @@ export const slotText = (name: string) => `{{${name}}}`
 /** The names in braces in `text` that aren't slots, each once: they are sent as written. */
 export function unknownSlots(text: string): string[] {
   const known = new Set(PROMPT_SLOTS.map((slot) => slot.name))
-  const names = [...text.matchAll(/\{\{([^{}]*)\}\}/g)].map((m) => m[1].trim())
+  const names = [...text.matchAll(/\{\{([^{}]*)\}\}/g)].map(([, name = '']) => name.trim())
   return [...new Set(names.filter((name) => name && !known.has(name)))]
 }
 

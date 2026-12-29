@@ -71,8 +71,8 @@ describe('a reply cut into its work and its answer', () => {
     const writing = reply({
       reasoning: 'Read the metadata.\n\nCompare the graphs.',
       content: 'Let me dig into the metadata.\n\nNow the graphs:',
-      steps: [steps[0], steps[1], run('diff()', 'run')],
-      rounds: [rounds[0]],
+      steps: [...steps.slice(0, 2), run('diff()', 'run')],
+      rounds: rounds.slice(0, 1),
     })
     expect(shape(writing, true)).toEqual({
       work: [
@@ -101,7 +101,7 @@ describe('a reply cut into its work and its answer', () => {
       work: [{ thought: reasoning, said: '', steps: [0, 1, 2] }],
       answer: 'Short now.',
     })
-    const backwards = reply({ reasoning, content, steps, rounds: [rounds[1], rounds[0]] })
+    const backwards = reply({ reasoning, content, steps, rounds: rounds.toReversed() })
     expect(shape(backwards).answer).toBe(content)
   })
 

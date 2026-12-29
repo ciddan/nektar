@@ -253,11 +253,12 @@ test('the model makes a picture with a skill’s workflow, and the reply shows i
 
   // ComfyUI ran the workflow with the slot set; the model was told of the picture
   expect(comfy.prompts).toHaveLength(1)
-  const sent = comfy.prompts[0].prompt as Record<string, { inputs: Record<string, unknown> }>
   type Lora = { name: string; active: boolean; strength: number }
   // LoraManager's own key for the list
-  const loras = (sent['64'].inputs.loras as Record<string, Lora[]>)['__value__']
-  expect(loras.map((l) => [l.name, l.active, l.strength])).toEqual([
+  type Loras = { inputs: { loras: { __value__: Lora[] } } }
+  const sent = comfy.prompts[0]?.prompt as Record<string, Loras> | undefined
+  const loras = sent?.['64']?.inputs.loras['__value__']
+  expect(loras?.map((l) => [l.name, l.active, l.strength])).toEqual([
     ['film_grain_v2', true, 0.6],
     ['detail_slider', false, 1],
   ])

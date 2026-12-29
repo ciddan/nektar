@@ -22,7 +22,7 @@ describe('disk use', () => {
       'other',
     ])
     expect(parts.map((p) => p.share)).toEqual([0.6, 0.2, 0.1, 0.05, 0, 0.05, 0])
-    expect(parts[1].bytes).toBe(200)
+    expect(parts.find((p) => p.key === 'files')?.bytes).toBe(200)
   })
 
   it('has no shares of nothing', () => {

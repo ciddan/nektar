@@ -52,7 +52,7 @@ test('each checkpoint has the pictures of its step, in the order of their prompt
     [1, 1000, true, 2],
     [2, 250, true, 0],
   ])
-  expect(all[2].samples.map((s) => promptOf(s.name))).toEqual([2, 10])
+  expect(all[2]?.samples.map((s) => promptOf(s.name))).toEqual([2, 10])
 })
 
 test('what is not kept goes with its pictures, and the rest with the last LoRA', () => {
@@ -64,13 +64,15 @@ test('what is not kept goes with its pictures, and the rest with the last LoRA',
 
 test("a checkpoint's preview is one of its own pictures first, and its name says which it is", () => {
   const all = checkpoints(files)
-  const previews = previewsFor(all[2], all).map((s) => [s.step, promptOf(s.name)])
+  const last = all.find((c) => c.step === 1000)
+  if (!last) throw new Error('No checkpoint of step 1000')
+  const previews = previewsFor(last, all).map((s) => [s.step, promptOf(s.name)])
   expect(previews).toEqual([
     [1000, 2],
     [1000, 10],
     [0, 2],
     [250, 2],
   ])
-  expect(comfyName('mira', all[2], 1)).toBe('mira')
-  expect(comfyName('mira', all[2], 2)).toBe('mira-1000')
+  expect(comfyName('mira', last, 1)).toBe('mira')
+  expect(comfyName('mira', last, 2)).toBe('mira-1000')
 })

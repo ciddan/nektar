@@ -50,7 +50,7 @@ test('the originals are kept through a reload, never sent, and saved from the me
   // named after the document
   await expect.poll(async () => (await savedMessages(app, 'notes.md')).length).toBe(2)
   const [question] = (await savedMessages(app, 'notes.md')) as { files?: object[] }[]
-  expect(question.files).toEqual([
+  expect(question?.files).toEqual([
     { name: 'photo.png', hash: expect.any(String), mime: 'image/png', size: photo.length },
     { name: 'notes.md', hash: expect.any(String), mime: 'text/markdown', size: notes.length },
   ])
@@ -103,7 +103,7 @@ test('with Running code off, no original is kept', async ({ page, app }) => {
 
   await expect.poll(async () => (await savedMessages(app, 'Look.')).length).toBe(2)
   const [question] = (await savedMessages(app, 'Look.')) as { files?: object[] }[]
-  expect(question.files).toBeUndefined()
+  expect(question).not.toHaveProperty('files')
   await expect(questionsIn(page).locator('.msgdoc--save')).toHaveCount(0)
   expect(uploads).not.toContain('/store/files')
 })

@@ -251,7 +251,7 @@ test('a file the page cannot read is attached for code: the model is sent its na
   await expect(stepOutput(step)).toContainText('30')
 
   // the model is told where it is, and given no document for it
-  const question = flm.requests[0].messages.at(-1)?.content
+  const question = flm.requests[0]?.messages.at(-1)?.content
   expect(question).toBe('Unpack it.\n\n(In /work/in: data.zip.)')
   // the message offers it to save again
   await expect(questionsIn(page).locator('.msgdoc--save')).toHaveText(['data.zip'])

@@ -200,8 +200,8 @@ test('a prompt that asks for them has suggested replies shown under the latest r
   await chat(page, 'Hi')
   const suggested = page.getByRole('group', { name: 'Suggested replies' })
   await expect(suggested.getByRole('button')).toHaveText(['Tell me more', 'Show an example'])
-  const ask = flm.suggestRequests[0].messages.at(-1)!.content as string
-  expect(ask.startsWith('Offer two.\n\n')).toBe(true)
+  const ask = flm.suggestRequests[0]?.messages.at(-1)?.content
+  expect(ask).toMatch(/^Offer two\.\n\n/)
 
   // kept with the reply
   await expect
@@ -260,7 +260,7 @@ test('slots go in where the caret is, and are filled in when the prompt is sent'
   await rail(page).getByRole('button', { name: 'Chat' }).click()
   await pick(page, 'Dated')
   await chat(page, 'What day is it?')
-  const system = flm.last.messages[0].content as string
+  const system = flm.last.messages[0]?.content
   expect(system).toMatch(
     new RegExp(`^Today is \\w+day, \\w+ \\d{1,2}, \\d{4}\\. Model: ${TEXT_MODEL} \\{\\{user\\}\\}`),
   )
