@@ -1311,6 +1311,19 @@ Tests · medium · S each · the pattern confirmed; as the cause of X2, suspecte
 the store before loading the page again, or show "saving" on the page. Make the pod's interval a
 setting, or read it from the environment.
 
+**Fixed on `tests-off-the-clock`.** The stand-in FLM holds a reply after some pieces until the test
+lets it go on (`hold`, `more` and `release` in `e2e/fake-flm.ts`), and sends one at once otherwise.
+Two specs still pace it, as they are about a reply that grows: `scroll.spec.ts` and
+`chat-paging.spec.ts`. Before a test loads the page again, or opens another, it asks the server
+whether what it changed is saved (`e2e/saved.ts`), X2's skills test among them. The server reads how
+often it looks at a pod from `NEKTAR_RUNPOD_EVERY_MS`, ten seconds without it, and the tests move
+the page's clock past its own five seconds (`e2e/page-clock.ts`): the training tests take about
+three seconds each. Of the 39 expects that waited ten seconds or more, 5 are left, each for something that
+takes that long: `uv` run for real (`sandbox.spec.ts`, two), the stand-in build of the sandbox (two)
+and a model that asks for two seconds' patience (`chat.spec.ts`). Of the 7 fixed waits one is left,
+in `files.spec.ts`: a finger that moves selects nothing, and there is no sign of nothing. Not done:
+"saving" shown on the page.
+
 ### P7. `convs.svelte.ts` does four jobs and keeps four copies of a conversation in step
 
 Factoring · medium · S–M, piecemeal · confirmed
@@ -1409,6 +1422,14 @@ stand-in · confirmed; leaked processes are suspected
 **Change.** `startStandIn(command, args, pattern)` and one shared safe environment; one queue of
 scripted tool calls in place of the knobs; driving the Rust stand-in is not urgent.
 
+**Partly done on `tests-off-the-clock`.** `startStandIn` (`e2e/stand-in.ts`) starts every stand-in
+that is a program, and nektar-server. One that can't be started, exits, or doesn't say in ten seconds
+where it answers is stopped, and the error has what it printed. The fixtures stop what they started
+whatever happens after (`whileRunning`). The environment is written once (`e2e/environment.ts`), and
+the desktop app's tests have it too, with the overrides they lacked; those tests weren't run, only
+type-checked. A failed test keeps the server's log. Still standing: the stand-in FLM's one-off
+knobs and its ladder of branches, and the second stand-in for FLM, in Rust.
+
 Sound as it is: each test is isolated, with its own server, its own data folder, port 0 and a
 scrubbed environment.
 
@@ -1428,6 +1449,14 @@ Tests · medium-low · S–M, a spec at a time · confirmed
 
 **Change.** A small `chat` page object in the helpers (replies, questions, a step's title, the
 stats), and accessible names on the thread's parts.
+
+**Partly done on `tests-off-the-clock`.** The five most used selectors, and those by tag and order
+named above, are behind `e2e/chat.ts`. A question, a reply, its answer and its statistics have a role
+and a name on the page. A step's title and results, a question with its buttons, and a chat's row in
+the sidebar are still found by class or tag, in that one file. A few uses are left in the specs,
+where a selector is read inside the page or names a state (`.msg-asst.live`). By one count of the
+selectors given to Playwright, 857 uses are left of 1,144, and 296 different ones of 308: the long
+tail, each used once or a few times, stands.
 
 ### P13. `api.ts` is still the catch-all, and the API layer takes its types from the stores
 
@@ -2147,6 +2176,28 @@ fixed there; the others were read in the code and not run:
   the pod is up is marked as not to come once the tool has answered, before the model has passed
   the answer on (`tell_of_pod`). When the user stops the reply in between, neither tells the chat.
   The pod's card has the address and password all the same.
+
+Found while the browser tests were taken off the clock (`tests-off-the-clock`). The first two were
+seen; the third was read in the code and not run:
+
+- **A write to the store can fail when several are made at once.** Each connection waits five
+  seconds for its turn (`busy_timeout` in `src/store/mod.rs`), and SQLite keeps no order among those
+  that wait. With six writers at once, on a disk busy with other tests, some waited longer: the
+  server logged "store: database is locked", and answered 500, "The data store could not complete the
+  request." Seen while `files-paging.spec.ts` seeds its chats, when it is run over and over: in 21 of
+  80 runs, in 24 of 80 with the spec as it was before the branch, and in 15 of 80 with two of
+  Playwright's workers in place of eight. Not seen in a run of the whole suite.
+- **The end of a reply hides what went wrong while it was written.** The server's last event has the
+  whole reply, and the page takes it over what it has (`applyEvent` in `web/src/lib/chat.svelte.ts`).
+  With each piece of a reply made to lose the space before it, all of `chat.spec.ts`,
+  `turns.spec.ts` and `queue.spec.ts` passed, as they compare the text once the reply is written.
+  Pieces shown twice were caught, by two tests of `turns.spec.ts` that count them while the reply is
+  held.
+- **A page that comes to the front while its own change is on its way keeps old settings.**
+  `reloadSettings` in `web/src/lib/settings-sync.svelte.ts` doesn't read while a write is under way,
+  and nothing reads again after it: what another page changed shows only the next time the page
+  comes to the front. `settings-sync.spec.ts` failed now and then for it, most likely; it comes back
+  until the page reads.
 
 ## The 12 December actions
 
