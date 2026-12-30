@@ -13,7 +13,6 @@ workspace = true
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-nektar-server = { version = "0.1.0", path = "../crates/nektar-server" }
 parking_lot = "0.12.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 tauri = { version = "2.13.0", features = [] }
@@ -26,6 +25,8 @@ serde_json = "1"
 tokio = { version = "1.54.1", features = ["sync", "signal"] }
 tracing = "0.1.44"
 
+# The server runs on Linux only: elsewhere the app opens on another machine's (src/no_server.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
+nektar-server = { version = "0.1.0", path = "../crates/nektar-server" }
 gtk = "0.19.0"
 webkit2gtk = "3.1.0"

@@ -6,15 +6,20 @@
 //! paste the page asks the app for the clipboard's. Either way the app offers the page the
 //! files by number, and the page takes each one's contents through Tauri's IPC. The page can
 //! read no other file.
-use nektar_server::telemetry::LOCAL;
+//!
+//! WebView2, on Windows, gives the page the files themselves, as a browser does, so none of this
+//! is used there.
+use crate::server::telemetry::LOCAL;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 use serde::Serialize;
+#[cfg(target_os = "linux")]
+use tauri::State;
 use tauri::ipc::Response;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 /// The largest file the page can take. A chat request can't be larger anyway.
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -104,6 +109,7 @@ pub async fn take_file(id: u64, app: AppHandle) -> Result<Response, String> {
 }
 
 /// The page found files' addresses on the clipboard as the user pasted: the files are offered.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn pasted_files(
     app: AppHandle,
@@ -124,6 +130,13 @@ pub async fn pasted_files(
         .filter_map(|uri| gtk::glib::filename_from_uri(uri).ok())
         .map(|(path, _host)| path);
     Ok(offered.offer(paths))
+}
+
+/// Elsewhere the page has the pasted files already, and there are none to offer.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn pasted_files() -> Vec<OfferedFile> {
+    Vec::new()
 }
 
 /// The MIME type of a picture the page can read, by its name.

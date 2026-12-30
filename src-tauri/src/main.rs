@@ -7,19 +7,27 @@
 //!
 //! Or the window opens on a `nektar-server` on another machine (remote.rs), when the user names
 //! one: then this computer starts no server and no runners, and the chats, models and skills
-//! are that machine's.
+//! are that machine's. That is the only way it runs on Windows: the server needs Linux.
+
+// no console window beside the app's own
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod exports;
 mod files;
+#[cfg(not(target_os = "linux"))]
+#[path = "no_server.rs"]
+mod server;
+#[cfg(target_os = "linux")]
+use nektar_server as server;
 mod remote;
 #[cfg(target_os = "linux")]
 mod spelling;
 
 use std::io;
 
-use nektar_server::telemetry::{self, LOCAL, Telemetry};
-use nektar_server::{Config, Running};
 use parking_lot::Mutex;
+use server::telemetry::{self, LOCAL, Telemetry};
+use server::{Config, Running};
 use tauri::ipc::CapabilityBuilder;
 use tauri::webview::NewWindowResponse;
 use tauri::{
@@ -35,6 +43,13 @@ const MAIN: &str = "main";
 
 /// As in tauri.conf.json.
 const IDENTIFIER: &str = "io.github.ciddan.nektar";
+
+/// Whether this computer can run a server of its own.
+const HAS_SERVER: bool = cfg!(target_os = "linux");
+
+/// Why it can't, when it can't.
+const NO_SERVER: &str = "Nektar's own server runs on Linux only. On this computer, Nektar opens \
+                         on a nektar-server on another machine.";
 
 /// The server, kept until the app quits.
 struct Server(Mutex<Option<Running>>);
@@ -83,11 +98,21 @@ fn main() {
         ])
         .setup(|app| {
             let app = app.handle().clone();
+            #[cfg(unix)]
             quit_when_asked(&app);
             match remote::chosen(&app) {
+                Ok(None) if !HAS_SERVER => {
+                    cannot_start(
+                        &app,
+                        format!("{NO_SERVER}\n\n{}", remote::how_to_name(&app)),
+                    );
+                }
                 Ok(None) => tauri::async_runtime::block_on(open_local(app, config)),
                 Ok(Some(server)) => {
                     tauri::async_runtime::spawn(open_remote(app, server, config));
+                }
+                Err(message) if !HAS_SERVER => {
+                    cannot_start(&app, format!("{message}\n\n{}", remote::how_to_name(&app)));
                 }
                 Err(message) => offer_local(app, message, config),
             }
@@ -117,6 +142,7 @@ fn main() {
 
 /// Quits as the window's close button does, on SIGTERM (as when the user logs out) or SIGINT, so
 /// the server stops what it started.
+#[cfg(unix)]
 fn quit_when_asked(app: &AppHandle) {
     use tokio::signal::unix::{SignalKind, signal};
     let app = app.clone();
@@ -181,6 +207,28 @@ const QUIT: &str = "Quit";
 fn cannot_reach(app: AppHandle, server: Url, why: String, local: Result<Config, String>) {
     tracing::warn!(target: LOCAL, "{why}");
     let host = server.host_str().unwrap_or_default().to_owned();
+    if !HAS_SERVER {
+        let how = remote::how_to_name(&app);
+        let dialog = app.dialog().clone();
+        dialog
+            .message(format!(
+                "{why}\n\nNektar can try again. To use another server: {how}"
+            ))
+            .title(format!("Nektar can't reach {host}"))
+            .kind(MessageDialogKind::Error)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                RETRY.to_owned(),
+                QUIT.to_owned(),
+            ))
+            .show_with_result(move |choice| {
+                if pressed(&choice, &MessageDialogResult::Ok, RETRY) {
+                    tauri::async_runtime::spawn(open_remote(app, server, local));
+                } else {
+                    app.exit(0);
+                }
+            });
+        return;
+    }
     let message = format!(
         "{why}\n\nNektar can try again, or use this computer's own server and models for now."
     );
@@ -236,7 +284,7 @@ fn pressed(choice: &MessageDialogResult, standard: &MessageDialogResult, label: 
 async fn start_server(config: Result<Config, String>) -> Result<Running, String> {
     let config = config?;
     let port = config.port;
-    nektar_server::start(config).await.map_err(|e| match e.kind() {
+    server::start(config).await.map_err(|e| match e.kind() {
         io::ErrorKind::AddrInUse => format!(
             "Port {port} is taken by another program, so Nektar's server can't answer there.\n\n\
              To use another port, start Nektar with NEKTAR_PORT set to it."
@@ -291,7 +339,11 @@ fn open_window(app: &AppHandle, window: Window) -> tauri::Result<()> {
 
     let opener = app.clone();
     let exports = exports::Exports::new(app.clone());
-    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(page))
+    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::External(page));
+    // WebView2 gives the page the files dropped on it, unless Tauri takes them first.
+    #[cfg(windows)]
+    let builder = builder.disable_drag_drop_handler();
+    let window = builder
         .title(title)
         // The page's title says which machine it's from ("Nektar — tower"), when not this one.
         .on_document_title_changed(|window, title| {

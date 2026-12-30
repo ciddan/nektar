@@ -29,6 +29,13 @@ The server has to answer to the name the app uses: run it behind a reverse proxy
 `--allow-host` naming it. [From a phone, over Tailscale](phone.md) sets that up, with Caddy, on
 the machine with the GPU.
 
+## On Windows
+
+The server needs Linux, so on Windows the app always opens on another machine's, and refuses
+**Use this computer** in Settings. Name the server before the first start, in
+`%APPDATA%\io.github.ciddan.nektar\app.json`, as above, or with `NEKTAR_SERVER`; without one the
+app says so and quits. After that, Settings can change the address.
+
 ## The blue hummingbird
 
 A page the server sends under an `--allow-host` name, so through the proxy to another machine,

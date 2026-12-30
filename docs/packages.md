@@ -47,5 +47,19 @@ chmod +x target/release/bundle/appimage/Nektar_0.1.0_amd64.AppImage
 ./target/release/bundle/appimage/Nektar_0.1.0_amd64.AppImage
 ```
 
+## Windows
+
+On Windows the app only opens on [another machine's server](remote-server.md#on-windows): it has
+none of its own. Building it needs Rust, Node.js, pnpm and the Visual Studio C++ build tools. The
+same `pnpm --dir web tauri build` writes an installer,
+`target/release/bundle/nsis/Nektar_0.1.0_x64-setup.exe`; the first build downloads NSIS for it.
+The installer isn't signed, so Windows may warn about it.
+
+`src-tauri/tauri.windows.conf.json` has what differs from `tauri.conf.json` there. When the icon
+changes, make `icons/icon.ico` again too: `pnpm --dir web tauri icon
+src-tauri/icons/app-icon.png -o DIR` writes it to `DIR` among the others.
+
+## FastFlowLM
+
 FastFlowLM isn't bundled. Neither package includes it; install it separately, and the app finds
 the `flm` command on `PATH`, in `~/.local/bin` or `~/bin` (or wherever `NEKTAR_FLM_BIN` names).

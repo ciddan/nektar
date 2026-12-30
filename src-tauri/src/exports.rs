@@ -4,7 +4,7 @@
 //! by a link to it on the server (`<a download>`). The webview needs to know where the file goes
 //! at once, before anyone could answer a dialog. So it goes to a folder of its own first. Then a
 //! save dialog asks where it belongs, and the file moves there.
-use nektar_server::telemetry::LOCAL;
+use crate::server::telemetry::LOCAL;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};

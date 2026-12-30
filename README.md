@@ -144,14 +144,15 @@ cargo run --release -p nektar-server
 ```
 
 To install the desktop app, build its RPM or AppImage with `pnpm --dir web tauri build` (see
-[Packages](docs/packages.md)).
+[Packages](docs/packages.md)). On Windows the same command builds an installer for an app that
+opens on [another machine's server](docs/remote-server.md) only: the server itself needs Linux.
 
 ## Documentation
 
 | | |
 |---|---|
 | [Running and configuring](docs/running.md) | what the app and the server start, the data folder, flags and environment variables |
-| [Packages](docs/packages.md) | building and installing the RPM and the AppImage |
+| [Packages](docs/packages.md) | building and installing the RPM and the AppImage, and the Windows installer |
 | [llama.cpp](docs/llama-cpp.md) | adding models, run options, sharing memory with FastFlowLM, letting an AMD GPU map more memory |
 | [A remote API](docs/remote-api.md) | OpenAI, OpenRouter, or a server on another machine |
 | [Skills](docs/skills.md) | how the model chooses and loads them, their files, and pictures with ComfyUI |

@@ -9,12 +9,17 @@
 //! or with `NEKTAR_SERVER`, which wins over the file; set but empty, it means this computer's.
 //! The server there answers to that name when it's started with `--allow-host` naming it
 //! (docs/remote-server.md).
+//!
+//! On Windows this is the only way the app runs, as the server itself needs Linux; the file is in
+//! `%APPDATA%\io.github.ciddan.nektar`.
 
 use std::error::Error;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Url};
+
+use crate::HAS_SERVER;
 
 /// How long a server elsewhere has to answer before the app says it can't reach it.
 const ANSWER_WITHIN: Duration = Duration::from_secs(8);
@@ -62,6 +67,19 @@ pub fn chosen(app: &AppHandle) -> Result<Option<Url>, String> {
     server_url(&named).map_err(|why| format!("{}: {why}", file.display()))
 }
 
+/// How to name a server elsewhere without the page's Settings, for when no page is open.
+pub fn how_to_name(app: &AppHandle) -> String {
+    let file = app.path().app_config_dir().map_or_else(
+        |_| "app.json in Nektar's config folder".to_owned(),
+        |dir| dir.join("app.json").display().to_string(),
+    );
+    format!(
+        "Name the server in {file}:\n\n\
+         {{ \"remote\": true, \"server\": \"https://nektar.example.dev\" }}\n\n\
+         or in the environment variable NEKTAR_SERVER, then start Nektar again."
+    )
+}
+
 /// `app.json`, and what it says; the defaults when there's none.
 fn read_settings(app: &AppHandle) -> Result<(std::path::PathBuf, Settings), String> {
     let dir = app
@@ -107,6 +125,9 @@ pub fn server_setting(app: AppHandle) -> Result<ServerSetting, String> {
 /// and starts again with it, which stops this computer's server if it was running.
 #[tauri::command]
 pub async fn switch_server(app: AppHandle, remote: bool, address: String) -> Result<(), String> {
+    if !remote && !HAS_SERVER {
+        return Err(crate::NO_SERVER.to_owned());
+    }
     let address = address.trim().to_owned();
     if remote {
         let server = server_url(&address)?.ok_or(
