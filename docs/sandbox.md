@@ -7,8 +7,9 @@ of their own, from the image `deploy/sandbox/` describes: no network, a read-onl
 capabilities, at most 2 CPUs and 256 processes, by default 2 GB of memory for all it holds, with
 1 GB of swap besides, and 5 minutes a run (Settings → Running code sets each, and how many runs one
 answer may have, 20 by default). It sees the chat's files read-only, and writes to two folders in its own memory, which
-come back to Nektar after each run: `/work/out`, 50 MB, for the user (at most 100 files an answer
-by default; Settings → Running code's "Files kept" sets it, up to 1,000), and `/work/scratch`, for
+come back to Nektar after each run: `/work/out`, for the user (at most 100 files an answer and 50 MB
+in all by default; Settings → Running code's "Files kept" and "Room for files" set these, up to 1,000
+files and from 10 MB up to 1,024), and `/work/scratch`, for
 the model's own working files, which the user isn't given (see [The scratch
 folder](#the-scratch-folder)). Nothing in it reaches the network or this machine's disk. What lasts from run to run is in [Within an answer](#within-an-answer). With the switch on, each picture and document is also
 kept as it was attached, for the code to read. The model is told each file's name in `/work/in` with

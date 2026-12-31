@@ -30,7 +30,7 @@ use crate::turns::steps::{FoundPicture, State, Step, ViewStep};
 /// The tool the model looks at a picture in the sandbox with.
 pub const VIEW_TOOL: &str = "view_image";
 
-/// The largest file the model may look at, in bytes: `/work/out` holds 50 MB in all.
+/// The largest file the model may look at, in bytes.
 const MOST_BYTES: u64 = 20 << 20;
 
 /// The longest side a picture may have to be read at all: a larger one is likely made to be

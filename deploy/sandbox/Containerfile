@@ -5,7 +5,7 @@
 # Each run is a `podman exec` of nektar-run in it; Python's runs share a kernel
 # (nektar-kernel.py), which keeps their variables. It sees the files of the turn read-only in
 # /work/in, and what earlier runs of the turn wrote in /work/out; what it writes to /work/out
-# (an in-memory folder of 50 MB) and to /work/scratch (the model's own files, in memory too, made
+# (an in-memory folder) and to /work/scratch (the model's own files, in memory too, made
 # from the conversation's at /work/.scratch) comes back to the server as a tar on standard output
 # (nektar-run). Nothing in it can reach the network or the host's disk.
 #

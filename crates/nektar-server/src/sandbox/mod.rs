@@ -59,8 +59,8 @@ pub use self::image::{IMAGE, Status};
 pub use self::result::{OutFile, Run};
 
 /// How long a run may take before it is stopped, how much memory the answer's sandbox may use,
-/// and how many files of the out folder are kept: Settings' "Time a run may take", "Memory a run
-/// may use" and "Files kept", under Running code.
+/// how many files of the out folder are kept, and how large its folders are: Settings' limits of
+/// these, under Running code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub time: Duration,
@@ -70,6 +70,8 @@ pub struct Limits {
     pub swap: u64,
     /// the files kept of the turn's out folder
     pub files: usize,
+    /// the out folder's size, in MB: it is in the container's memory
+    pub out_mb: usize,
     /// the scratch folder's size, in MB: it is in the container's memory
     pub scratch_mb: usize,
 }
@@ -81,6 +83,7 @@ impl Default for Limits {
             memory: 2,
             swap: 1,
             files: 100,
+            out_mb: 50,
             scratch_mb: 200,
         }
     }
@@ -267,7 +270,6 @@ impl Sandbox {
             time,
             memory,
             files,
-            scratch_mb,
             ..
         } = folder.limits;
         let code_time = time.saturating_sub(CODE_MARGIN).max(Duration::from_secs(1));
@@ -365,7 +367,7 @@ impl Sandbox {
         let stderr = text("stderr").unwrap_or_default();
         let state = text("state").unwrap_or_default();
         notes.extend(state_notes(&state, memory));
-        if tar.len() >= max_tar(scratch_mb) {
+        if tar.len() >= max_tar(&folder.limits) {
             notes.push("What came back was too large: some files are lost.".to_owned());
         }
         let scratch_all = entries

@@ -20,16 +20,13 @@ use crate::podman;
 /// says which server's they are (`Sandbox::label`)
 const LABEL: &str = "nektar-sandbox";
 
-/// the in-memory out folder's size, in MB
-const OUT_MB: usize = 50;
-
 /// the in-memory folder Node, bun and Deno run the code from, in MB
 const RUN_MB: usize = 16;
 
-/// The most read of a run's tar: the out folder, what changed in the scratch folder (of
-/// `scratch_mb`), and at most 64 KB of each output, with the scratch folder's list of names.
-pub(super) fn max_tar(scratch_mb: usize) -> usize {
-    (OUT_MB + scratch_mb + 3) << 20
+/// The most read of a run's tar: the out folder, what changed in the scratch folder, and at most
+/// 64 KB of each output, with the scratch folder's list of names.
+pub(super) fn max_tar(limits: &Limits) -> usize {
+    (limits.out_mb + limits.scratch_mb + 3) << 20
 }
 
 /// the most kept of podman's own errors
@@ -122,6 +119,7 @@ impl Sandbox {
         let Limits {
             memory,
             swap,
+            out_mb,
             scratch_mb,
             ..
         } = folder.limits;
@@ -140,7 +138,7 @@ impl Sandbox {
             .arg(format!("--label={}", self.label))
             .args(["--network=none", "--read-only"])
             .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
-            .args(["--tmpfs", &format!("/work/out:rw,size={OUT_MB}m,mode=1777")])
+            .args(["--tmpfs", &format!("/work/out:rw,size={out_mb}m,mode=1777")])
             .args([
                 "--tmpfs",
                 &format!("/work/scratch:rw,size={scratch_mb}m,mode=1777"),
@@ -262,7 +260,7 @@ impl Sandbox {
             };
             let ((), tar, errors, status) = tokio::join!(
                 write,
-                read_at_most(stdout, max_tar(folder.limits.scratch_mb)),
+                read_at_most(stdout, max_tar(&folder.limits)),
                 read_at_most(stderr, MAX_PODMAN_ERROR),
                 child.wait()
             );

@@ -134,6 +134,35 @@ async fn the_scratch_folder_is_kept_apart_from_the_files_for_the_user() {
 }
 
 #[tokio::test]
+async fn the_out_folder_is_as_large_as_the_limit_and_comes_back_whole() {
+    let fake = Fake::new().built();
+    let mut folder = fake.folder(&[]);
+    folder.set_limits(Limits {
+        out_mb: 70,
+        scratch_mb: 10,
+        ..Limits::default()
+    });
+    // more than would be read back were the folder still taken to be the default's 50 MB
+    let run = fake
+        .sandbox
+        .run(
+            &folder,
+            Language::Bash,
+            "head -c 67108864 /dev/zero > out/big.bin",
+        )
+        .await
+        .unwrap();
+    assert_eq!((run.exit, run.notes.as_slice()), (Some(0), &[][..]));
+    let kept = fs::metadata(folder.out().join("big.bin")).unwrap();
+    assert_eq!(kept.len(), 64 << 20);
+    let log = fake.log();
+    assert!(
+        log.contains("--tmpfs /work/out:rw,size=70m,mode=1777"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
 async fn a_run_is_shut_off_from_the_network_and_the_machine() {
     let fake = Fake::new().built();
     let folder = fake.folder(&[]);

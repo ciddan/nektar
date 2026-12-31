@@ -39,6 +39,7 @@ impl CodeLimits {
             memory: self.memory,
             swap: self.swap,
             files: self.files,
+            out_mb: self.out_mb,
             scratch_mb: self.scratch_mb,
         }
     }
@@ -683,14 +684,15 @@ mod tests {
     }
 
     #[test]
-    fn settings_set_the_limits_within_bounds_and_the_tool_says_them() {
+    fn settings_set_the_limits_within_bounds() {
         let limits =
             |settings: serde_json::Value| CodeLimits::from_settings(settings.as_object().unwrap());
         assert_eq!(limits(serde_json::json!({})), CodeLimits::default());
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
-                 "codeFiles": 250, "codeViews": 80, "codeScratchMb": 500, "codeSwap": 3,
+                 "codeFiles": 250, "codeOutMb": 300, "codeViews": 80, "codeScratchMb": 500,
+                 "codeSwap": 3,
                  "cloneMb": 1000, "packagesMb": 512, "packageCacheMb": 4096,
                  "clones": 8, "installs": 9}
             )),
@@ -701,6 +703,7 @@ mod tests {
                 memory: 4,
                 swap: 3,
                 files: 250,
+                out_mb: 300,
                 views: 80,
                 scratch_mb: 500,
                 clone_mb: 1000,
@@ -713,7 +716,7 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0,
-                 "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0, "cloneMb": 0,
+                 "codeOutMb": 0, "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0, "cloneMb": 0,
                  "packagesMb": 0, "packageCacheMb": 0,
                  "clones": 0, "installs": 0}
             )),
@@ -724,6 +727,7 @@ mod tests {
                 memory: 1,
                 swap: 0,
                 files: 1,
+                out_mb: 10,
                 views: 1,
                 scratch_mb: 10,
                 clone_mb: 1,
@@ -737,6 +741,7 @@ mod tests {
             limits(serde_json::json!({
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
                 "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000,
+                "codeOutMb": 1_000_000,
                 "codeViews": 1_000_000, "codeScratchMb": 1_000_000, "codeSwap": 1_000_000,
                 "cloneMb": 1_000_000, "packagesMb": 1_000_000, "packageCacheMb": 1_000_000,
                 "clones": 1_000_000, "installs": 1_000_000
@@ -748,6 +753,7 @@ mod tests {
                 memory: 32,
                 swap: 32,
                 files: 1000,
+                out_mb: 1024,
                 views: 500,
                 scratch_mb: 4096,
                 clone_mb: 4096,
@@ -761,11 +767,14 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g",
-                 "codeFiles": "all", "codeViews": -1, "codeSwap": "none"}
+                 "codeFiles": "all", "codeOutMb": "big", "codeViews": -1, "codeSwap": "none"}
             )),
             CodeLimits::default()
         );
+    }
 
+    #[test]
+    fn the_run_tool_says_the_limits() {
         let tool = run_tool(
             "Python 3.13.",
             CodeLimits {
@@ -774,6 +783,7 @@ mod tests {
                 time: 90,
                 memory: 4,
                 files: 250,
+                out_mb: 300,
                 ..CodeLimits::default()
             },
         );
@@ -782,7 +792,7 @@ mod tests {
         assert!(description.contains("up to 12 times in one answer"));
         assert!(description.contains("A run may take at most 90 seconds"));
         assert!(description.contains("the sandbox may use 4 GB of memory"));
-        assert!(description.contains("At most 250 files, 50 MB in all."));
+        assert!(description.contains("At most 250 files, 300 MB in all."));
         // what lasts through the answer, and how to start over
         assert!(description.contains("Python keeps its variables and imports"));
         let fresh = &tool["function"]["parameters"]["properties"]["fresh"];

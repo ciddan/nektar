@@ -118,6 +118,7 @@ pub(super) fn run_tool(inventory: &str, limits: CodeLimits) -> Value {
         memory,
         swap,
         files: max_files,
+        out_mb,
         scratch_mb,
         ..
     } = limits;
@@ -164,8 +165,8 @@ pub(super) fn run_tool(inventory: &str, limits: CodeLimits) -> Value {
          Two folders keep what you write, and they are for different things:\n\
          - /work/out is for the user: every file there is attached to your reply for them to \
          download, so write only the results they asked for there. This answer's later runs \
-         find them there, and later answers in /work/in. At most {max_files} files, 50 MB in \
-         all.\n\
+         find them there, and later answers in /work/in. At most {max_files} files, {out_mb} MB \
+         in all.\n\
          - /work/scratch is yours: intermediate files, crops and inputs for a workflow, the \
          steps of a batch, notes. The user isn't given them. They stay in /work/scratch for \
          this conversation's later answers too, until you remove them. {scratch_mb} MB, in the \

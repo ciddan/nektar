@@ -113,6 +113,12 @@
       hint={({ most }) => `an answer, up to ${most}`}
     />
     <LimitField
+      id="code-out"
+      limit="codeOutMb"
+      label="Room for files"
+      hint={({ most }) => `MB in all, up to ${most}`}
+    />
+    <LimitField
       id="code-views"
       limit="codeViews"
       label="Pictures the model looks at"
@@ -128,8 +134,9 @@
   <small class="sub">
     How often the model may run code before it has to answer, and how much of what each run prints it reads:
     more lets it explore a repository further, and fills its context faster. A run that takes longer is stopped,
-    and one that needs more memory fails. Of the files the code writes for you, at most this many are kept, 50 MB in
-    all.
+    and one that needs more memory fails. Of the files the code writes for you, at most this many are kept, and
+    a file that no longer fits the room for them can't be written. That room and the scratch folder are in the
+    sandbox's memory: with more of either, let a run use more memory too.
   </small>
 
   <div class="grid2">

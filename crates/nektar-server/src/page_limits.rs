@@ -41,6 +41,10 @@ page_limits! {
         swap: u64 = "codeSwap", 1, 0..=32;
         /// how many of the files the answer's runs write to /work/out are kept
         files: usize = "codeFiles", 100, 1..=1000;
+        /// how large the folder of the files for the user (/work/out) may be, in MB: it is in the
+        /// sandbox's memory, and comes back whole after each run, so it goes less far than the
+        /// scratch folder
+        out_mb: usize = "codeOutMb", 50, 10..=1024;
         /// how many pictures the model may look at (view_image) in one answer, in the sandbox and
         /// those its image searches found: each is about as much of the context as an attached one
         views: usize = "codeViews", 50, 1..=500;

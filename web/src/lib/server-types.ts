@@ -2280,6 +2280,10 @@ export const LIMITS = {
   codeSwap: { default: 1, least: 0, most: 32 },
   /** how many of the files the answer's runs write to /work/out are kept */
   codeFiles: { default: 100, least: 1, most: 1000 },
+  /** how large the folder of the files for the user (/work/out) may be, in MB: it is in the
+   * sandbox's memory, and comes back whole after each run, so it goes less far than the
+   * scratch folder */
+  codeOutMb: { default: 50, least: 10, most: 1024 },
   /** how many pictures the model may look at (view_image) in one answer, in the sandbox and
    * those its image searches found: each is about as much of the context as an attached one */
   codeViews: { default: 50, least: 1, most: 500 },
