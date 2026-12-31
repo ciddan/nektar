@@ -1,4 +1,5 @@
-//! Why llama.cpp couldn't load a model, as the log of the router nektar runs says.
+//! Why llama.cpp couldn't load a model, or stopped while it answered, as the log of the router
+//! nektar runs says.
 //!
 //! The router starts a server for each model it loads. It writes what that server prints into
 //! its own log, each line tagged with the server's port (`[ 41234] ...`), after naming the port
@@ -7,14 +8,17 @@
 //!
 //! The cause goes to the page, so only a few lines that look like errors are kept, each cut
 //! short. The home folder is shown as `~`, and words that look like secrets are hidden. A model
-//! that failed to load has answered no request, so its lines hold no prompt.
+//! that failed to load has answered no request, so its lines hold no prompt. Those of one that
+//! had answered may, so of how it ended ([`ended`]) none is shown.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// How much of the log's end is read.
+/// How much of the log's end is read for why a load failed.
 const READ_LIMIT: u64 = 1 << 20;
+/// The same for how a server ended, which may have loaded its model hours before.
+const ENDED_READ_LIMIT: u64 = 16 << 20;
 /// How many error lines the cause has: the first ones, as the rest follow from them.
 const ERROR_LINES: usize = 3;
 /// How many of the server's last lines stand in when none looks like an error.
@@ -31,6 +35,9 @@ const ERROR_WORDS: [&str; 7] = [
     "exception",
     "abort",
 ];
+/// What a server that runs out of the GPU's memory writes, in lower case: CUDA and ROCm, then
+/// Vulkan, then Metal.
+const OUT_OF_MEMORY: [&str; 3] = ["out of memory", "outofdevicememory", "erroroutofmemory"];
 /// What a hidden word is shown as.
 const HIDDEN: &str = "[hidden]";
 
@@ -38,7 +45,22 @@ const HIDDEN: &str = "[hidden]";
 /// Empty when the log doesn't have that load, or can't be read.
 pub fn cause(log_file: &Path, model: &str) -> Vec<String> {
     let home = std::env::var("HOME").ok();
-    read_end(log_file).map_or_else(Vec::new, |log| cause_in(&log, model, home.as_deref()))
+    read_end(log_file, READ_LIMIT)
+        .map_or_else(Vec::new, |log| cause_in(&log, model, home.as_deref()))
+}
+
+/// How a model's server ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    OutOfMemory,
+    /// stopped by the router, or by something else that went wrong
+    Otherwise,
+}
+
+/// How the server of `model`'s last load ended, by the router's log; none when the log doesn't
+/// say that it did.
+pub fn ended(log_file: &Path, model: &str) -> Option<Ended> {
+    ended_in(&read_end(log_file, ENDED_READ_LIMIT)?, model)
 }
 
 /// A path as the page shows it: under the home folder, from `~`.
@@ -47,11 +69,11 @@ pub fn shown_path(path: &Path) -> String {
     with_home_as_tilde(&path.display().to_string(), home.as_deref())
 }
 
-/// The end of the log, from its first whole line.
-fn read_end(log_file: &Path) -> Option<String> {
+/// The end of the log, at most `limit` bytes, from its first whole line.
+fn read_end(log_file: &Path, limit: u64) -> Option<String> {
     let mut file = File::open(log_file).ok()?;
     let length = file.metadata().ok()?.len();
-    let start = length.saturating_sub(READ_LIMIT);
+    let start = length.saturating_sub(limit);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
@@ -90,21 +112,47 @@ fn cause_in(log: &str, model: &str, home: Option<&str>) -> Vec<String> {
     written[written.len().saturating_sub(LAST_LINES)..].to_vec()
 }
 
-/// What the server of `model`'s last load wrote, untagged.
-fn server_lines<'a>(log: &'a str, model: &str) -> Vec<&'a str> {
-    const SPAWNING: &str = "spawning server instance with name=";
+fn ended_in(log: &str, model: &str) -> Option<Ended> {
+    let (_, since) = last_load(log, model)?;
+    // the router says so once it has read all the server wrote
+    let exited = format!("instance name={model} exited with status ");
+    if !since.iter().any(|line| line.contains(&exited)) {
+        return None;
+    }
+    let out_of_memory = server_lines(log, model).iter().any(|line| {
+        let line = line.to_lowercase();
+        OUT_OF_MEMORY.iter().any(|words| line.contains(words))
+    });
+    Some(if out_of_memory {
+        Ended::OutOfMemory
+    } else {
+        Ended::Otherwise
+    })
+}
+
+/// What the router says as it starts a model's server.
+const SPAWNING: &str = "spawning server instance with name=";
+
+/// The port of the server of `model`'s last load, and the log's lines since it started.
+fn last_load<'a>(log: &'a str, model: &str) -> Option<(u16, Vec<&'a str>)> {
     let named = format!("{SPAWNING}{model} on port ");
-    let lines: Vec<&str> = log.lines().collect();
-    let Some((start, port)) = lines.iter().enumerate().rev().find_map(|(at, line)| {
+    let mut lines: Vec<&str> = log.lines().collect();
+    let (start, port) = lines.iter().enumerate().rev().find_map(|(at, line)| {
         let (_, port) = line.split_once(&named)?;
         Some((at, port.trim().parse::<u16>().ok()?))
-    }) else {
+    })?;
+    Some((port, lines.split_off(start + 1)))
+}
+
+/// What the server of `model`'s last load wrote, untagged.
+fn server_lines<'a>(log: &'a str, model: &str) -> Vec<&'a str> {
+    let Some((port, lines)) = last_load(log, model) else {
         return Vec::new();
     };
     let tag = format!("[{port:>5}] ");
     let another = format!(" on port {port}");
-    lines[start + 1..]
-        .iter()
+    lines
+        .into_iter()
         // a later server on the same port is another model's
         .take_while(|line| !(line.contains(SPAWNING) && line.trim_end().ends_with(&another)))
         .filter_map(|line| line.find(&tag).map(|at| &line[at + tag.len()..]))
@@ -303,6 +351,45 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_ran_out_of_memory_while_it_answered_is_told_from_others() {
+        let answered = [
+            "srv  update_slots: all slots are idle",
+            "/llama.cpp/ggml/src/ggml-cuda/ggml-cuda.cu:115: CUDA error",
+            "0.32.500.227 E ggml_cuda_compute_forward: MUL_MAT failed",
+            "0.32.500.236 E CUDA error: out of memory",
+            "#3  0x00007f in ggml_abort () from /llama.cpp/libggml-base.so",
+        ];
+        let exited = "srv           run: instance name=gemma exited with status 1\n";
+        let mut log = load("gemma", 41234, &answered);
+        assert_eq!(
+            ended_in(&log, "gemma"),
+            None,
+            "the router says when it ends"
+        );
+        log.push_str(exited);
+        assert_eq!(ended_in(&log, "gemma"), Some(Ended::OutOfMemory));
+        assert_eq!(ended_in(&log, "gem"), None, "another model's");
+
+        // loaded again, it runs, until it ends for another reason
+        log.push_str(&load("gemma", 41240, &["loading..."]));
+        assert_eq!(ended_in(&log, "gemma"), None);
+        // meanwhile another model's server runs out of memory
+        log.push_str("[41250] CUDA error: out of memory\n");
+        log.push_str("srv           run: instance name=qwen exited with status 1\n");
+        assert_eq!(ended_in(&log, "gemma"), None);
+        log.push_str(exited);
+        assert_eq!(ended_in(&log, "gemma"), Some(Ended::Otherwise));
+
+        for said in [
+            "vk::Queue::submit: ErrorOutOfDeviceMemory",
+            "error: Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)",
+        ] {
+            let log = load("gemma", 41234, &[said]) + exited;
+            assert_eq!(ended_in(&log, "gemma"), Some(Ended::OutOfMemory), "{said}");
+        }
+    }
+
+    #[test]
     fn with_no_error_line_the_server_s_last_lines_stand_in() {
         let log = load(
             "gemma",
@@ -360,7 +447,7 @@ mod tests {
         log.push('\n');
         log.push_str(&load("gemma", 41234, &["error: too old a llama.cpp"]));
         std::fs::write(&file, &log).unwrap();
-        let end = read_end(&file).unwrap();
+        let end = read_end(&file, READ_LIMIT).unwrap();
         assert!(end.starts_with("srv "), "{}", &end[..20]);
         assert_eq!(cause(&file, "gemma"), ["error: too old a llama.cpp"]);
         assert!(cause(&dir.path().join("none.log"), "gemma").is_empty());

@@ -109,7 +109,9 @@ Each model has **Run options** under its row:
   a model's files are more than the GPU can map. On a card with memory of its own, it says to
   keep part of the model in system memory instead, with `--cpu-moe` (a mixture-of-experts
   model's experts) or `--n-cpu-moe N` (those of N layers) in its extra arguments, until it has
-  one of them;
+  one of them. A model that loads can still run out of the GPU's memory while it answers, as with
+  many pictures at once: the reply then says so, and isn't asked for again, when Nektar runs
+  llama-server and so has its log;
 - speculative decoding with its draft model, off by default. With Gemma 4's MTP draft, a short
   code reply came at 35 tokens a second here, against 15–18 without; prose gains little. A model
   whose own file holds a multi-token-prediction head, as Qwen 4's does (its header's

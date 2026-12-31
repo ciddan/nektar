@@ -1,7 +1,8 @@
 //! Trying again: a model call that failed for now, as its runner couldn't be reached, was busy
 //! or broke off, is made again after a short wait, up to three times more. What it had written
 //! is taken back first (reply.rs), so the reply holds only the try that worked. A turn that has
-//! worked for minutes isn't lost to a moment's trouble.
+//! worked for minutes isn't lost to a moment's trouble. One that broke off as llama.cpp ran out of
+//! memory isn't made again: it would end the same way, after another load (answer.rs).
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;

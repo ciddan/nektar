@@ -60,6 +60,53 @@ async fn a_model_that_fails_to_load_says_why_as_the_router_s_log_does() {
     );
 }
 
+/// A turn that asks "Hello" of the stand-in's `model`, added first, followed to its end: its
+/// events, its reply, and how many times the model was loaded.
+async fn asked_of_llama(nektar: &Nektar, model: &str) -> (Vec<Value>, Value, usize) {
+    nektar.llama_serve_state("running").await;
+    let file = nektar.gguf_folder().join("gemma-4-26B-A4B-it-Q4_K_M.gguf");
+    let reply = nektar
+        .add_llama_model(json!({"id": model, "model": file}))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let start = turn_request(
+        "chat",
+        question("q1", None, "Hello"),
+        "r1",
+        json!({"model": model}),
+    );
+    let events = whole_turn(nektar, start).await;
+    let reply = saved_message(nektar, "chat", "r1").await;
+    let spawned = format!("spawning server instance with name={model} ");
+    let loads = nektar.llama_log().matches(&spawned).count();
+    (events, reply, loads)
+}
+
+#[tokio::test]
+async fn a_reply_that_runs_the_gpu_out_of_memory_says_so_and_isn_t_asked_for_again() {
+    let nektar = nektar_starting_llama("").await;
+    let (events, reply, loads) = asked_of_llama(&nektar, OVERFULL).await;
+    assert_eq!(reply["finish"], "error", "{reply}");
+    assert_eq!(
+        reply["error"],
+        "Error: llama.cpp ran out of GPU memory while overfull was answering. To leave more \
+         free, change the model's run options: keep more of it in system memory (--n-cpu-moe or \
+         --n-gpu-layers in its extra arguments), or give it a smaller context."
+    );
+    assert_eq!(retried(&events), 0);
+    assert_eq!(loads, 1);
+}
+
+#[tokio::test]
+async fn a_reply_whose_server_stops_for_another_reason_is_asked_for_again() {
+    let nektar = nektar_starting_llama("").await;
+    let (events, reply, loads) = asked_of_llama(&nektar, UNSTEADY).await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    assert_eq!(reply["content"], "Hello from llama");
+    assert_eq!(retried(&events), 1);
+    assert_eq!(loads, 2);
+}
+
 #[tokio::test]
 async fn starts_llama_server_with_the_presets_and_stops_it_on_exit() {
     let nektar = nektar_starting_llama("idle_minutes = 5\nextra_args = \"-ngl 99\"\n").await;

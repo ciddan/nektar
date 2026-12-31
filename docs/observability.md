@@ -72,7 +72,7 @@ What Nektar does in a request, or starts from one, has spans under it:
 | `summarize`, `make room`: the context made to fit | `nektar.messages`, `nektar.cleared` |
 | `round`: one of the turn's model rounds | `nektar.round` |
 | `execute_tool <tool>`: a tool call | `gen_ai.tool.name`, `nektar.outcome` (`unreadable`: its arguments were cut off or weren't JSON, so it wasn't run), and for one that opens a link, `server.address` (the host only) |
-| `chat <model>`: a model call, a turn's or an app's, from the model's load to the reply's end | `gen_ai.request.model`, `nektar.runner`, `nektar.load_s`, `nektar.first_token_s`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `nektar.outcome` |
+| `chat <model>`: a model call, a turn's or an app's, from the model's load to the reply's end | `gen_ai.request.model`, `nektar.runner`, `nektar.load_s`, `nektar.first_token_s`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `nektar.outcome` (`done`; `stopped`; `failed`, also for a reply that broke off before the model was done) |
 | `model load`, `model unload` | `gen_ai.request.model`, `nektar.runner`, `nektar.reason`: `asked`, `woken`, `switch`, `gpu handover`, `removed` |
 | `take back the GPU`: a llama.cpp reply waiting for ComfyUI's work and its models freed | |
 | `picture run`: an app's run of a workflow, which runs on after its request; with `prepare`, `queued`, `running` and `collect pictures` | `nektar.run.id`, `nektar.app`, `nektar.workflow`, `comfy.prompt_id`, `nektar.outcome` |

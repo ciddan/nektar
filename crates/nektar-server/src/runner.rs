@@ -40,7 +40,7 @@ use tracing::Instrument;
 use self::router::{Listed, LoadState, Slot, busiest_slot, error_message, slot_holding};
 use crate::App;
 use crate::answers::{note, quoted};
-use crate::load_log;
+use crate::load_log::{self, Ended};
 use crate::page_cache;
 use crate::remote::Remote;
 use crate::telemetry::metrics;
@@ -61,6 +61,9 @@ const FLM_START_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(250);
 /// How long a failure the router reports may be a past one, before nektar's load has begun.
 const STALE_FAILURE: Duration = Duration::from_secs(3);
+/// How many times the router's log is read for how a model's server ended, a little apart: the
+/// router says so a moment after the reply broke off.
+const ENDED_READS: usize = 4;
 /// The file a model's prompt cache is kept in across a hand-over, in the slot folder.
 const KEPT_SLOT: &str = "nektar-hand-over.bin";
 /// How long writing or reading a slot may take: a long chat's cache is a gigabyte or more.
@@ -130,7 +133,7 @@ pub struct Runners {
     active: tokio::sync::Mutex<Option<Runner>>,
     /// the router's slot folder, when nektar runs it
     slot_dir: Option<PathBuf>,
-    /// the router's log, when nektar runs it: why a model couldn't load
+    /// the router's log, when nektar runs it: why a model couldn't load, or stopped
     log_file: Option<PathBuf>,
     /// the slot kept there at the last hand-over, until the model loads again
     kept: Mutex<Option<KeptSlot>>,
@@ -709,6 +712,38 @@ impl Runners {
                 cause.join("\n")
             )
         }
+    }
+
+    /// Why asking `model` again won't help, its reply having broken off: its llama.cpp server ran
+    /// out of the GPU's memory reading or answering the request, which the same request would do
+    /// again. None when it ended otherwise, or when the log of the router can't tell: nektar
+    /// didn't start it, or another runner has the model.
+    pub async fn ran_out_of_memory(&self, model: &str) -> Option<String> {
+        let log_file = self.log_file.as_ref()?;
+        if self.runner_for(Some(model)).await != Runner::Llama {
+            return None;
+        }
+        for read in 0..ENDED_READS {
+            if read > 0 {
+                sleep(POLL).await;
+            }
+            let (log_file, name) = (log_file.clone(), model.to_owned());
+            let ended = tokio::task::spawn_blocking(move || load_log::ended(&log_file, &name));
+            match ended.await.ok()? {
+                Some(Ended::OutOfMemory) => {
+                    tracing::warn!("llama.cpp ran out of GPU memory while {model} answered");
+                    return Some(format!(
+                        "llama.cpp ran out of GPU memory while {model} was answering. To leave \
+                         more free, change the model's run options: keep more of it in system \
+                         memory (--n-cpu-moe or --n-gpu-layers in its extra arguments), or give \
+                         it a smaller context."
+                    ));
+                }
+                Some(Ended::Otherwise) => return None,
+                None => {}
+            }
+        }
+        None
     }
 
     /// Unloads every model the router has in memory but `keep`, and waits until they're gone.

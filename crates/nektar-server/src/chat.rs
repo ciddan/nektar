@@ -483,8 +483,12 @@ impl Call {
                 && status == StatusCode::BAD_REQUEST
                 && refused < MAX_REFUSED;
             if !may_retry {
-                let stream =
-                    record_turn(reply.bytes_stream().boxed(), turn, status == StatusCode::OK);
+                let end = match status {
+                    StatusCode::OK if is_event_stream(&headers) => End::OnceSaidDone,
+                    StatusCode::OK => End::Completed,
+                    _ => End::Failed,
+                };
+                let stream = record_turn(reply.bytes_stream().boxed(), turn, end);
                 return Ok(Forwarded {
                     status,
                     headers,
@@ -502,7 +506,7 @@ impl Call {
             return Ok(Forwarded {
                 status,
                 headers,
-                stream: record_turn(stream, turn, false),
+                stream: record_turn(stream, turn, End::Failed),
             });
         }
     }
@@ -982,12 +986,30 @@ impl Drop for Turn {
     }
 }
 
-/// The runner's reply, passed on piece by piece and read for usage on the way. `completed`: it
-/// answered 200, so the turn completes when its reply ends.
+/// What the end of a runner's reply makes of its turn.
+#[derive(Clone, Copy)]
+enum End {
+    Completed,
+    /// completed when the stream said that the reply is done; otherwise it broke off, as when
+    /// llama.cpp's server stops while it answers, and the turn failed
+    OnceSaidDone,
+    /// the reply is an error
+    Failed,
+}
+
+fn is_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"))
+}
+
+/// The runner's reply, passed on piece by piece and read for usage on the way. `end`: what its
+/// turn is recorded as when it ends.
 fn record_turn(
     reply: impl Stream<Item = reqwest::Result<Bytes>> + Send + 'static,
     turn: Turn,
-    completed: bool,
+    end: End,
 ) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let reply = Box::pin(reply);
     futures_util::stream::unfold(Some((reply, turn)), move |state| async move {
@@ -1002,6 +1024,11 @@ fn record_turn(
                 Some((Err(io::Error::other(error)), None))
             }
             None => {
+                let completed = match end {
+                    End::Completed => true,
+                    End::OnceSaidDone => turn.usage.said_done(),
+                    End::Failed => false,
+                };
                 turn.end(if completed {
                     Outcome::Completed
                 } else {

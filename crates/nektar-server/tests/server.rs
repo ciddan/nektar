@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use fake_flm::{
     Create, FakeFlm, FakeHf, FakeLlama, FakeOpenAi, FakeRunPod, FakeToolkit, Fault, HF_COMMIT,
-    OPENAI_KEY, RUNPOD_KEY, RUNPOD_TEMPLATE, Served, prompt_count, serve,
+    OPENAI_KEY, OVERFULL, RUNPOD_KEY, RUNPOD_TEMPLATE, Served, UNSTEADY, prompt_count, serve,
 };
 use nektar_server::{Config, FlmPaths, Running};
 use serde_json::{Value, json};

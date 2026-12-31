@@ -48,7 +48,8 @@ pub use hf::{FakeHf, HF_COMMIT};
 pub use hold::Hold;
 pub use kokoro::{AUDIO_PER_CHAR, FakeKokoro, KOKORO_VOICES};
 pub use llama::{
-    CALL_TOKEN, FakeLlama, LLAMA_HELP, LLAMA_MODELS, llama_usage, presets_from, timings,
+    CALL_TOKEN, FakeLlama, LLAMA_HELP, LLAMA_MODELS, OVERFULL, UNSTEADY, llama_usage, presets_from,
+    timings,
 };
 pub use openai::{FakeOpenAi, OPENAI_KEY, OPENAI_MODELS, OPENAI_REPLY};
 pub use ports::held_port;

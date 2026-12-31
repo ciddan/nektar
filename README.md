@@ -72,7 +72,8 @@ API client, or a phone on your tailnet.
 - **Replies that outlast the page**: the server writes each reply, so it carries on when the
   window closes or the phone sleeps. When the model can't be reached, is busy or breaks off,
   Nektar asks it again, up to three times and a little later each time, and what the broken try
-  had written is taken back. A reply whose model goes round in circles, thinking or
+  had written is taken back. When it broke off because llama.cpp ran out of GPU memory, the reply
+  says so instead, as asking again would end the same way. A reply whose model goes round in circles, thinking or
   writing the same lines six times in a row, is told so once and goes on without them; the second
   time it is stopped and says so.
 - **Going on with a reply**: a reply that was stopped, cut off or failed, or that ran out of tool

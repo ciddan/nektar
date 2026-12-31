@@ -13,6 +13,8 @@
 //! - `POST /v1/chat/completions`: refused unless the model is loaded; streamed reasoning (unless
 //!   `chat_template_kwargs.enable_thinking` is false), content, a finish chunk, and a last chunk
 //!   with usage and timings; or one JSON reply when `stream` is false. Each request body is kept.
+//!   [`OVERFULL`] runs out of memory at each streamed request, and [`UNSTEADY`] stops at the first
+//!   one after its first load: the reply ends with nothing in it, and the model is `failed`.
 //!   A streamed reply can be slowed, a pause before each piece ([`FakeLlama::set_reply_pause`]).
 //! - `GET /slots?model=`: a loaded model's two slots, the second with the prompt
 //!   [`FakeLlama::set_cached`] gave it; `POST /slots/{id}?action=save|restore` `{"model",
@@ -42,6 +44,11 @@ use crate::serve::{Record, Served, serve};
 /// qwen3-4b reads text, and broken can't load.
 pub const LLAMA_MODELS: [&str; 3] = ["gemma-4-26b-a4b", "qwen3-4b", "broken"];
 
+/// A model that loads, then runs out of the GPU's memory whenever it's to stream a reply.
+pub const OVERFULL: &str = "overfull";
+/// A model whose server stops as it's to stream its first reply, and works once loaded again.
+pub const UNSTEADY: &str = "unsteady";
+
 fn preset(model: &str) -> String {
     match model {
         "gemma-4-26b-a4b" => "[gemma-4-26b-a4b]\nmodel = /models/gemma.gguf\nmmproj = /models/mmproj.gguf\nctx-size = 8192\n".into(),
@@ -57,6 +64,16 @@ const OUT_OF_MEMORY: [&str; 5] = [
     "llama_model_load_from_file_impl: failed to load model",
     "main: exiting due to model loading error",
 ];
+
+/// What a server that runs out of memory answering a request writes, as llama.cpp does.
+const OUT_OF_MEMORY_ANSWERING: [&str; 4] = [
+    "/llama.cpp/ggml/src/ggml-cuda/ggml-cuda.cu:115: CUDA error",
+    "0.32.500.227 E ggml_cuda_compute_forward: MUL_MAT failed",
+    "0.32.500.236 E CUDA error: out of memory",
+    "#3  0x00007f2c5e in ggml_abort () from /llama.cpp/libggml-base.so.0",
+];
+/// How long after a reply broke off the router says that the model's server exited.
+const EXIT_TIME: Duration = Duration::from_millis(100);
 
 /// What `fake-llama-server --help` prints: some of llama-server's options, as it lists them.
 pub const LLAMA_HELP: &str = "\
@@ -743,6 +760,33 @@ async fn tokenize(State(state): State<Shared>, body: Bytes) -> Response {
     axum::Json(json!({"tokens": tokens})).into_response()
 }
 
+/// Whether `model`'s server stops at this request, as [`OVERFULL`] and [`UNSTEADY`] do: it's
+/// marked failed, and the log says what llama.cpp's would.
+fn stops_answering(state: &Shared, model: &str) -> bool {
+    let mut state = state.lock().unwrap();
+    let loads = state.loads.iter().filter(|m| *m == model).count();
+    let lines: &[&str] = match model {
+        OVERFULL => &OUT_OF_MEMORY_ANSWERING,
+        UNSTEADY if loads == 1 => &["Segmentation fault (core dumped)"],
+        _ => return false,
+    };
+    state.status.insert(model.to_owned(), Status::Failed);
+    if state.log_loads {
+        let last = state.loads.iter().rposition(|m| m == model);
+        let port = 41001 + last.unwrap_or_default();
+        for line in lines {
+            eprintln!("[{port:>5}] {line}");
+        }
+        eprintln!("srv    operator(): http client error: Failed to read connection");
+        let model = model.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep(EXIT_TIME).await;
+            eprintln!("srv           run: instance name={model} exited with status 1");
+        });
+    }
+    true
+}
+
 async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return refuse("bad json");
@@ -763,6 +807,9 @@ async fn chat(State(state): State<Shared>, body: Bytes) -> Response {
             let tokens = request["messages"].to_string().len() as u64;
             state.cached.insert(model.clone(), tokens);
         }
+    }
+    if request["stream"] == true && stops_answering(&state, &model) {
+        return ([(header::CONTENT_TYPE, "text/event-stream")], Body::empty()).into_response();
     }
     // a budget of nothing ends the thinking as it begins
     let thinks = request.pointer("/chat_template_kwargs/enable_thinking") != Some(&json!(false))

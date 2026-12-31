@@ -25,7 +25,8 @@ pub(super) enum Stopped {
     ToSteer,
     Failed(String),
     /// it failed for now: the runner couldn't be reached, was busy or broke off. The same request
-    /// may work in a moment, or after the wait the runner asked for (again.rs)
+    /// may work in a moment, or after the wait the runner asked for (again.rs). Not one that broke
+    /// off as llama.cpp ran out of memory: it would again, so that's a [`Stopped::Failed`]
     Unavailable {
         why: String,
         after: Option<Duration>,
@@ -89,6 +90,9 @@ pub(super) enum Said {
 
 /// The reply to a request of the turn's, read event by event.
 pub(super) struct Answer {
+    app: Arc<App>,
+    /// the model asked
+    model: String,
     events: ChatStream,
     lines: SseLines,
     /// the runner's events read and not yet given
@@ -108,6 +112,8 @@ impl Answer {
         let events = until_stopped(stop, chat::ask(app, body, own)).await?;
         let events = events.map_err(Stopped::Failed)?;
         Ok(Answer {
+            app: app.clone(),
+            model: body["model"].as_str().unwrap_or_default().to_owned(),
             events,
             lines: SseLines::default(),
             ready: VecDeque::new(),
@@ -150,16 +156,28 @@ impl Answer {
             match until_stopped(stop, self.events.next()).await? {
                 None | Some(Err(Broken::Cut(_))) if self.finished => return Ok(None),
                 None => {
-                    return Err(Stopped::Unavailable {
-                        why: "the reply broke off before it was done".to_owned(),
-                        after: None,
-                    });
+                    let why = "the reply broke off before it was done".to_owned();
+                    return Err(broke_off(&self.app, &self.model, why, stop).await);
                 }
                 Some(Ok(ChatEvent::Load(load))) => return Ok(Some(Said::Load(load))),
                 Some(Ok(ChatEvent::Piece(piece))) => self.ready.extend(self.lines.feed(&piece)),
+                Some(Err(Broken::Cut(error))) => {
+                    return Err(broke_off(&self.app, &self.model, error.to_string(), stop).await);
+                }
                 Some(Err(broken)) => return Err(broken.into()),
             }
         }
+    }
+}
+
+/// How a reply of `model`'s that broke off ends the round: for good when llama.cpp ran out of
+/// memory, else for now, with `why`.
+async fn broke_off(app: &App, model: &str, why: String, stop: &mut Stop) -> Stopped {
+    let looked = app.runners.ran_out_of_memory(model);
+    match until_stopped(stop, looked).await {
+        Ok(Some(out_of_memory)) => Stopped::Failed(out_of_memory),
+        Ok(None) => Stopped::Unavailable { why, after: None },
+        Err(stopped) => stopped,
     }
 }
 

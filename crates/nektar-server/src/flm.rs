@@ -139,6 +139,8 @@ pub struct UsageSniffer {
     /// the reply from its start, in case it is plain JSON
     plain: Vec<u8>,
     is_stream: bool,
+    /// the stream said that the reply is done: with a finish reason, or `[DONE]`
+    said_done: bool,
     /// when the first of the reply's text came, reasoning or content
     first_token: Option<Instant>,
 }
@@ -168,6 +170,7 @@ impl UsageSniffer {
             if self.first_token.is_none() && writes(data) {
                 self.first_token = Some(Instant::now());
             }
+            self.said_done |= ends(data);
             if !data
                 .windows(7)
                 .any(|w| w == b"\"usage\"" || w == b"timings")
@@ -191,12 +194,23 @@ impl UsageSniffer {
         }
     }
 
-    /// The usage and timings found, once the reply has ended.
-    pub fn finish(&mut self) -> Measured {
+    /// Whether the stream, which has ended, said that the reply is done; one that didn't broke off.
+    pub fn said_done(&mut self) -> bool {
+        self.read_rest();
+        self.said_done
+    }
+
+    /// Reads a last event that no blank line follows.
+    fn read_rest(&mut self) {
         if !self.pending.iter().all(u8::is_ascii_whitespace) {
             let rest = std::mem::take(&mut self.pending);
             self.read_event(&rest);
         }
+    }
+
+    /// The usage and timings found, once the reply has ended.
+    pub fn finish(&mut self) -> Measured {
+        self.read_rest();
         if !self.is_stream && self.usage.is_none() && !self.plain.is_empty() {
             let plain = std::mem::take(&mut self.plain);
             self.take_from(&plain);
@@ -224,6 +238,21 @@ fn writes(data: &[u8]) -> bool {
             .position(|w| w == *field)
             .is_some_and(|at| data.get(at + field.len()).is_some_and(|&b| b != b'"'))
     })
+}
+
+/// Whether a streamed event says that the reply is done: it has a finish reason, or is `[DONE]`.
+/// In a reply's text the quotes are escaped, so what it says there doesn't count.
+fn ends(data: &[u8]) -> bool {
+    const REASON: &[u8] = b"\"finish_reason\":";
+    data.trim_ascii() == b"[DONE]"
+        || data
+            .windows(REASON.len())
+            .position(|w| w == REASON)
+            .is_some_and(|at| {
+                data[at + REASON.len()..]
+                    .trim_ascii_start()
+                    .starts_with(b"\"")
+            })
 }
 
 /// What a reply said about itself: the usage object, and llama.cpp's timings.
@@ -496,6 +525,33 @@ mod tests {
             sniffer.finish().usage,
             Some(object(json!({"prompt_tokens": 5})))
         );
+    }
+
+    #[test]
+    fn a_stream_says_that_its_reply_is_done_or_broke_off() {
+        let said_done = |stream: &str| {
+            let mut sniffer = UsageSniffer::default();
+            for piece in stream.as_bytes().chunks(7) {
+                sniffer.feed(piece);
+            }
+            sniffer.said_done()
+        };
+        let writing = r#"data: {"choices":[{"delta":{"content":"a"},"finish_reason":null}]}"#
+            .to_owned()
+            + "\n\n";
+        let done = r#"data: {"choices":[{"delta":{},"finish_reason": "stop"}]}"#;
+        assert!(said_done(&format!("{writing}{done}\n\n")));
+        assert!(
+            said_done(&format!("{writing}{done}")),
+            "no blank line after it"
+        );
+        assert!(said_done(&format!("{writing}data: [DONE]\n\n")));
+        assert!(!said_done(&writing));
+        assert!(!said_done(""));
+        // a reply about finish reasons
+        assert!(!said_done(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\\\"finish_reason\\\":\\\"stop\\\"\"}}]}\n\n"
+        ));
     }
 
     #[test]

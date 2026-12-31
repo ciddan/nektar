@@ -294,6 +294,33 @@ async fn a_turn_s_spans_hang_from_the_request_that_started_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_call_that_broke_off_is_a_failed_one() {
+    let Some(exported) = telemetry_for("telemetry::a_model_call_that_broke_off_is_a_failed_one")
+    else {
+        return;
+    };
+    let nektar = nektar().await;
+    // ended before it was done, as if that were all; the call made again answers
+    nektar.flm.go_wrong(&[Fault::Short(0), Fault::Short(3)]);
+    let (_, reply) = asked_hello(&nektar).await;
+    assert_eq!(reply["finish"], "stop", "{reply}");
+    all_quiet(&nektar).await;
+
+    let spans = exported.spans();
+    let round = named(&spans, "round");
+    let mut calls: Vec<_> = spans
+        .iter()
+        .filter(|span| span.name == "chat qwen3:0.6b" && is_child(span, round))
+        .collect();
+    calls.sort_by_key(|span| span.start_time);
+    let outcomes: Vec<_> = calls
+        .iter()
+        .map(|span| attribute(span, "nektar.outcome").unwrap())
+        .collect();
+    assert_eq!(outcomes, ["failed", "failed", "done"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_app_s_picture_run_is_traced_under_the_request_that_started_it() {
     let Some(exported) = telemetry_for(
         "telemetry::an_app_s_picture_run_is_traced_under_the_request_that_started_it",
