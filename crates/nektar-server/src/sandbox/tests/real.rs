@@ -99,6 +99,35 @@ async fn real_sandbox_runs_code_shut_off_from_the_network_and_the_machine() {
     assert_ne!(run.stdout.trim(), "0", "{run:?}");
 }
 
+/// The sandbox's folders in the real image, as large as Settings say: only when asked for,
+/// `cargo test -p nektar-server -- --ignored real_sandbox`.
+#[tokio::test]
+#[ignore = "needs Podman and the sandbox's image"]
+async fn real_sandbox_folders_are_as_large_as_their_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let sandbox = Sandbox::new(Some("podman".into()), dir.path().join("sandbox"));
+    assert!(
+        sandbox.ready().await,
+        "podman build -t {IMAGE} deploy/sandbox"
+    );
+    let mut folder = sandbox.turn_folder("real-sizes", &[]).unwrap();
+    folder.set_limits(Limits {
+        out_mb: 120,
+        scratch_mb: 40,
+        tmp_mb: 400,
+        ..Limits::default()
+    });
+    let code = "df --output=size -BM /tmp out scratch | tail -n 3 | tr -d ' \\n'\n\
+                head -c 100000000 /dev/zero > out/big";
+    let run = sandbox.run(&folder, Language::Bash, code).await.unwrap();
+    assert_eq!(run.exit, Some(0), "{run:?}");
+    assert_eq!(run.stdout, "400M120M40M", "{run:?}");
+    // more than the default's 50 MB, back whole
+    assert_eq!(run.notes, Vec::<String>::new());
+    let kept = fs::metadata(folder.out().join("big")).unwrap();
+    assert_eq!(kept.len(), 100_000_000);
+}
+
 /// The conversation's scratch folder in the real image, under the machine's own Podman: only
 /// when asked for, `cargo test -p nektar-server -- --ignored real_sandbox`.
 #[tokio::test]

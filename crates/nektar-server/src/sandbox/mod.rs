@@ -74,6 +74,8 @@ pub struct Limits {
     pub out_mb: usize,
     /// the scratch folder's size, in MB: it is in the container's memory
     pub scratch_mb: usize,
+    /// the size of its /tmp, in MB: it is in the container's memory
+    pub tmp_mb: usize,
 }
 
 impl Default for Limits {
@@ -85,6 +87,7 @@ impl Default for Limits {
             files: 100,
             out_mb: 50,
             scratch_mb: 200,
+            tmp_mb: 256,
         }
     }
 }

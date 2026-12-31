@@ -140,6 +140,7 @@ async fn the_out_folder_is_as_large_as_the_limit_and_comes_back_whole() {
     folder.set_limits(Limits {
         out_mb: 70,
         scratch_mb: 10,
+        tmp_mb: 512,
         ..Limits::default()
     });
     // more than would be read back were the folder still taken to be the default's 50 MB
@@ -160,6 +161,7 @@ async fn the_out_folder_is_as_large_as_the_limit_and_comes_back_whole() {
         log.contains("--tmpfs /work/out:rw,size=70m,mode=1777"),
         "{log}"
     );
+    assert!(log.contains("--tmpfs /tmp:rw,size=512m,mode=1777"), "{log}");
 }
 
 #[tokio::test]
@@ -186,6 +188,7 @@ async fn a_run_is_shut_off_from_the_network_and_the_machine() {
         "--cpus=2",
         "--pids-limit=256",
         &format!("--label={}", fake.sandbox.label),
+        "--tmpfs /tmp:rw,size=256m,mode=1777",
         "--tmpfs /work/out:rw,size=50m,mode=1777",
         "--tmpfs /work/run:rw,size=16m,mode=1777",
         "--tmpfs /work/scratch:rw,size=200m,mode=1777",

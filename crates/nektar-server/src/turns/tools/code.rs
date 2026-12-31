@@ -41,6 +41,7 @@ impl CodeLimits {
             files: self.files,
             out_mb: self.out_mb,
             scratch_mb: self.scratch_mb,
+            tmp_mb: self.tmp_mb,
         }
     }
 }
@@ -692,7 +693,7 @@ mod tests {
             limits(serde_json::json!(
                 {"codeRuns": 12, "codeOutput": 20_000, "codeTime": 90, "codeMemory": 4,
                  "codeFiles": 250, "codeOutMb": 300, "codeViews": 80, "codeScratchMb": 500,
-                 "codeSwap": 3,
+                 "codeSwap": 3, "codeTmpMb": 1000,
                  "cloneMb": 1000, "packagesMb": 512, "packageCacheMb": 4096,
                  "clones": 8, "installs": 9}
             )),
@@ -706,6 +707,7 @@ mod tests {
                 out_mb: 300,
                 views: 80,
                 scratch_mb: 500,
+                tmp_mb: 1000,
                 clone_mb: 1000,
                 packages_mb: 512,
                 package_cache_mb: 4096,
@@ -717,7 +719,7 @@ mod tests {
             limits(serde_json::json!(
                 {"codeRuns": 0, "codeOutput": 5, "codeTime": 0, "codeMemory": 0, "codeFiles": 0,
                  "codeOutMb": 0, "codeViews": 0, "codeScratchMb": 0, "codeSwap": 0, "cloneMb": 0,
-                 "packagesMb": 0, "packageCacheMb": 0,
+                 "codeTmpMb": 0, "packagesMb": 0, "packageCacheMb": 0,
                  "clones": 0, "installs": 0}
             )),
             CodeLimits {
@@ -730,6 +732,7 @@ mod tests {
                 out_mb: 10,
                 views: 1,
                 scratch_mb: 10,
+                tmp_mb: 64,
                 clone_mb: 1,
                 packages_mb: 1,
                 package_cache_mb: 512,
@@ -741,7 +744,7 @@ mod tests {
             limits(serde_json::json!({
                 "codeRuns": 1_000_000, "codeOutput": 1_000_000,
                 "codeTime": 1_000_000, "codeMemory": 1_000_000, "codeFiles": 1_000_000,
-                "codeOutMb": 1_000_000,
+                "codeOutMb": 1_000_000, "codeTmpMb": 1_000_000,
                 "codeViews": 1_000_000, "codeScratchMb": 1_000_000, "codeSwap": 1_000_000,
                 "cloneMb": 1_000_000, "packagesMb": 1_000_000, "packageCacheMb": 1_000_000,
                 "clones": 1_000_000, "installs": 1_000_000
@@ -756,6 +759,7 @@ mod tests {
                 out_mb: 1024,
                 views: 500,
                 scratch_mb: 4096,
+                tmp_mb: 4096,
                 clone_mb: 4096,
                 packages_mb: 16_384,
                 package_cache_mb: 204_800,
@@ -767,7 +771,8 @@ mod tests {
         assert_eq!(
             limits(serde_json::json!(
                 {"codeRuns": "lots", "codeOutput": -3, "codeTime": 1.5, "codeMemory": "2g",
-                 "codeFiles": "all", "codeOutMb": "big", "codeViews": -1, "codeSwap": "none"}
+                 "codeFiles": "all", "codeOutMb": "big", "codeViews": -1, "codeSwap": "none",
+                 "codeTmpMb": 99.5}
             )),
             CodeLimits::default()
         );
@@ -784,6 +789,7 @@ mod tests {
                 memory: 4,
                 files: 250,
                 out_mb: 300,
+                tmp_mb: 512,
                 ..CodeLimits::default()
             },
         );
@@ -793,6 +799,7 @@ mod tests {
         assert!(description.contains("A run may take at most 90 seconds"));
         assert!(description.contains("the sandbox may use 4 GB of memory"));
         assert!(description.contains("At most 250 files, 300 MB in all."));
+        assert!(description.contains("Only /tmp (512 MB), /work/scratch and /work/out"));
         // what lasts through the answer, and how to start over
         assert!(description.contains("Python keeps its variables and imports"));
         let fresh = &tool["function"]["parameters"]["properties"]["fresh"];

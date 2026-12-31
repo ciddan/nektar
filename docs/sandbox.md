@@ -84,11 +84,12 @@ and what is written to `/tmp` and `/work/out`, which are in memory. A kernel the
 (during a run or between runs) is said to have stopped, with the limit, and the next Python run
 starts afresh. The 2 GB default was kept: raise it in Settings for data-heavy answers.
 
-**A full `/tmp`.** A run's output goes to `/tmp` before it is cut to 64 KB, and its code to
-`/work/run`. With no room in `/tmp`, the code still runs (it may be what makes room), its output
-is lost, and the result says so: free space, or run with `fresh: true`. With no room in
-`/work/run` for the code, it isn't run, and the run tool answers so. Neither restarts the
-container.
+**A full `/tmp`.** It holds 256 MB by default; Settings → Running code's "Temporary folder" sets it,
+from 64 MB up to 4,096, in the sandbox's memory as the other folders are. A run's output goes to
+`/tmp` before it is cut to 64 KB, and its code to `/work/run`. With no room in `/tmp`, the code
+still runs (it may be what makes room), its output is lost, and the result says so: free space, or
+run with `fresh: true`. With no room in `/work/run` for the code, it isn't run, and the run tool
+answers so. Neither restarts the container.
 
 **A fresh start.** The run tool takes `fresh: true`, which removes the answer's container and runs
 the code in a new one with the files in `/work/out` and `/work/scratch`: after a package upgrade, or when the state is a

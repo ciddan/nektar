@@ -120,6 +120,7 @@ pub(super) fn run_tool(inventory: &str, limits: CodeLimits) -> Value {
         files: max_files,
         out_mb,
         scratch_mb,
+        tmp_mb,
         ..
     } = limits;
     let limit = spoken(limits.sandbox().time);
@@ -147,7 +148,7 @@ pub(super) fn run_tool(inventory: &str, limits: CodeLimits) -> Value {
          them, and the result says so. Pass fresh: true to start a run in a new sandbox, with \
          only the files in /work/scratch and /work/out. The next answer starts a new sandbox: \
          nothing but those files carries over to it.\n\n\
-         Only /tmp (256 MB), /work/scratch and /work/out can be written; the rest, /work \
+         Only /tmp ({tmp_mb} MB), /work/scratch and /work/out can be written; the rest, /work \
          included, is read-only.\n\n\
          node, bun and deno run the code as an ES module, with top-level await, from /work/run. \
          All three take TypeScript: Node only of erasable syntax (no enums or namespaces), bun \

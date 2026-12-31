@@ -29,6 +29,14 @@ pub(super) fn max_tar(limits: &Limits) -> usize {
     (limits.out_mb + limits.scratch_mb + 3) << 20
 }
 
+/// Podman's option for a folder in the container's memory, of at most `mb` MB.
+fn in_memory(folder: &str, mb: usize) -> [String; 2] {
+    [
+        "--tmpfs".to_owned(),
+        format!("{folder}:rw,size={mb}m,mode=1777"),
+    ]
+}
+
 /// the most kept of podman's own errors
 const MAX_PODMAN_ERROR: usize = 4000;
 
@@ -121,6 +129,7 @@ impl Sandbox {
             swap,
             out_mb,
             scratch_mb,
+            tmp_mb,
             ..
         } = folder.limits;
         let mount = |from: &Path, to: &str| format!("{}:{to}:ro,z", from.display());
@@ -137,13 +146,10 @@ impl Sandbox {
             .args(["run", "--detach", "--init", "--rm", "--name", &name])
             .arg(format!("--label={}", self.label))
             .args(["--network=none", "--read-only"])
-            .args(["--tmpfs", "/tmp:rw,size=256m,mode=1777"])
-            .args(["--tmpfs", &format!("/work/out:rw,size={out_mb}m,mode=1777")])
-            .args([
-                "--tmpfs",
-                &format!("/work/scratch:rw,size={scratch_mb}m,mode=1777"),
-            ])
-            .args(["--tmpfs", &format!("/work/run:rw,size={RUN_MB}m,mode=1777")])
+            .args(in_memory("/tmp", tmp_mb))
+            .args(in_memory("/work/out", out_mb))
+            .args(in_memory("/work/scratch", scratch_mb))
+            .args(in_memory("/work/run", RUN_MB))
             .args(["--cap-drop=all", "--security-opt", "no-new-privileges"])
             .args([
                 "--userns=keep-id",

@@ -454,6 +454,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
   const room = card.getByLabel('Room for files')
   const views = card.getByLabel('Pictures the model looks at')
   const scratch = card.getByLabel('Scratch folder')
+  const tmp = card.getByLabel('Temporary folder')
   await expect(runs).toHaveValue('20')
   await expect(output).toHaveValue('40000')
   await expect(time).toHaveValue('300')
@@ -463,6 +464,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect(room).toHaveValue('50')
   await expect(views).toHaveValue('50')
   await expect(scratch).toHaveValue('200')
+  await expect(tmp).toHaveValue('256')
 
   await runs.fill('25')
   await runs.blur()
@@ -482,6 +484,9 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await expect(room).toHaveValue('1024')
   await views.fill('80')
   await views.blur()
+  await tmp.fill('1')
+  await tmp.blur()
+  await expect(tmp).toHaveValue('64')
   await scratch.fill('1')
   await scratch.blur()
   await expect(scratch).toHaveValue('10')
@@ -498,6 +503,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
       codeOutMb,
       codeViews,
       codeScratchMb,
+      codeTmpMb,
     } = await (await storeRequest(app, '/settings')).json()
     return {
       codeRuns,
@@ -509,6 +515,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
       codeOutMb,
       codeViews,
       codeScratchMb,
+      codeTmpMb,
     }
   }
   await expect.poll(stored).toEqual({
@@ -521,6 +528,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
     codeOutMb: 1024,
     codeViews: 80,
     codeScratchMb: 10,
+    codeTmpMb: 64,
   })
   await page.reload()
   await expect(runs).toHaveValue('25')
@@ -548,6 +556,9 @@ test('how often code runs in an answer, how much of its output the model reads, 
   await views.fill('9999')
   await views.blur()
   await expect(views).toHaveValue('500')
+  await tmp.fill('9999')
+  await tmp.blur()
+  await expect(tmp).toHaveValue('4096')
   await swap.fill('99')
   await swap.blur()
   await expect(swap).toHaveValue('32')
@@ -561,6 +572,7 @@ test('how often code runs in an answer, how much of its output the model reads, 
     codeOutMb: 10,
     codeViews: 500,
     codeScratchMb: 10,
+    codeTmpMb: 4096,
   })
 })
 

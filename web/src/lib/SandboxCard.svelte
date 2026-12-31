@@ -130,13 +130,19 @@
       label="Scratch folder"
       hint={({ most }) => `MB, the model's own files, kept with the chat, up to ${most}`}
     />
+    <LimitField
+      id="code-tmp"
+      limit="codeTmpMb"
+      label="Temporary folder"
+      hint={({ least, most }) => `MB, /tmp, gone after the answer, ${least} to ${most}`}
+    />
   </div>
   <small class="sub">
     How often the model may run code before it has to answer, and how much of what each run prints it reads:
     more lets it explore a repository further, and fills its context faster. A run that takes longer is stopped,
     and one that needs more memory fails. Of the files the code writes for you, at most this many are kept, and
-    a file that no longer fits the room for them can't be written. That room and the scratch folder are in the
-    sandbox's memory: with more of either, let a run use more memory too.
+    a file that no longer fits the room for them can't be written. That room, the scratch folder and the
+    temporary one are in the sandbox's memory: with more of any, let a run use more memory too.
   </small>
 
   <div class="grid2">

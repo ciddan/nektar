@@ -51,6 +51,9 @@ page_limits! {
         /// how large the code's scratch folder (/work/scratch) may be, in MB: it is in the
         /// sandbox's memory, as /work/out is
         scratch_mb: usize = "codeScratchMb", 200, 10..=4096;
+        /// how large the sandbox's /tmp may be, in MB: it is in its memory too, and gone with the
+        /// answer; what a run prints goes there before it is cut
+        tmp_mb: usize = "codeTmpMb", 256, 64..=4096;
         /// how large a git repository cloned for the code (clone_repo) may be on disk, its history
         /// included, in MB
         clone_mb: u64 = "cloneMb", 200, 1..=4096;

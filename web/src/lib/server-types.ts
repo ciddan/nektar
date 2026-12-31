@@ -2290,6 +2290,9 @@ export const LIMITS = {
   /** how large the code's scratch folder (/work/scratch) may be, in MB: it is in the
    * sandbox's memory, as /work/out is */
   codeScratchMb: { default: 200, least: 10, most: 4096 },
+  /** how large the sandbox's /tmp may be, in MB: it is in its memory too, and gone with the
+   * answer; what a run prints goes there before it is cut */
+  codeTmpMb: { default: 256, least: 64, most: 4096 },
   /** how large a git repository cloned for the code (clone_repo) may be on disk, its history
    * included, in MB */
   cloneMb: { default: 200, least: 1, most: 4096 },
