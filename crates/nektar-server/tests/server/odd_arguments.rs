@@ -340,6 +340,13 @@ pub(super) fn tried(tool: &str, served: &Served) -> Tried {
                 whole(json!({"files": [{"name": "a.png", "remove": "true"}]})),
                 whole(json!({"files": [{"path": 2}]})),
                 whole(json!({"files": {"path": "/work/in/photo.png"}})),
+                // what a model fills in of a file it has none of, and a picture it only plans
+                whole(json!({"document": {"serves": 6}, "files": [
+                    {"path": "", "name": "", "description": "", "remove": false}]})),
+                whole(json!({"document": {"serves": 6}, "files": [
+                    {"name": "crust.png", "description": "The crust"}]})),
+                whole(json!({"document": {"serves": 6}, "files": [{"description": "The crust"}]})),
+                whole(json!({"files": [{"remove": true}]})),
             ]);
             whole(json!({"changes": [{"path": "$.serves", "value": 6}], "files": []}))
         }

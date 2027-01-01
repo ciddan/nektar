@@ -58,10 +58,26 @@ The user may add keys of their own; keep them as they are.
 
 ## Pictures
 
-A bible can carry pictures of the character: a turnaround, the face, an outfit. Each has a
-description that says what it shows ("front, side and back"). Give them with `files` in
-`propose_document`: a picture in the chat by its label, or one in `/work/scratch` that your
-code wrote. Name each plainly: `turnaround.png`, `face.png`, `flight-suit.png`.
+A bible needs no pictures, and most are proposed without any: leave `files` out of
+`propose_document` unless there is a picture to add now. Never list a picture that isn't there
+yet, or one you only mean to make: `files` is not a list of what the bible should have.
+
+A bible can carry pictures of the character: a turnaround, the face, an outfit. A picture to
+add is one there is, and its `path` says where it is now:
+
+- a picture in the chat, by its label, as `picture 3f9a2c`. The labels are in the chat: the
+  user's message says which it has attached, and a tool that makes pictures lists those it made;
+- a file your code wrote, as `/work/scratch/turnaround.png`.
+
+```json
+"files": [
+  { "path": "picture 3f9a2c", "name": "face.png", "description": "her face, from the front" }
+]
+```
+
+`name` is what the picture is called in the bible: name each plainly, as `turnaround.png`,
+`face.png`, `flight-suit.png`. `description` says what it shows ("front, side and back"). To
+take a picture out of a bible: `{ "name": "face.png", "remove": true }`.
 
 ## Writing a new bible
 
@@ -74,8 +90,9 @@ code wrote. Name each plainly: `turnaround.png`, `face.png`, `flight-suit.png`.
      description;
    - what the user said, and pictures they attached;
    - pages they linked, if you can open them.
-3. Propose it whole, with `document`. Say in `why` where each part came from, and what you
-   left out for want of knowing.
+3. Propose it whole, with `document`, and without `files` unless a picture of the character
+   is in the chat. Say in `why` where each part came from, and what you left out for want of
+   knowing.
 
 When the user asks for several, propose one bible per character, each a call of its own: the
 user approves each on its own card.
@@ -85,7 +102,8 @@ user approves each on its own card.
 Read it first with `read_document`. Then propose only what changes, with `changes`: each sets
 the value at a path, as `$.prompting.tags`, or removes it, so the rest stays as the user has
 it. To add an outfit or a rule, set the next place in the list: `$.outfits[2]` for a bible with
-two. To add or replace a picture, give `files`; the others stay.
+two. To add or replace a picture, give `files` with that picture alone; the others stay, so
+don't list them again.
 
 Good reasons to propose an update:
 - the user corrects something about the character;

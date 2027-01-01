@@ -111,6 +111,8 @@ mod programs;
 mod projects;
 #[path = "server/prompts_and_titles.rs"]
 mod prompts_and_titles;
+#[path = "server/proposal_files.rs"]
+mod proposal_files;
 #[path = "server/queue.rs"]
 mod queue;
 #[path = "server/queue_kept.rs"]

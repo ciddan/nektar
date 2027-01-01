@@ -11,20 +11,18 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::SKILL_TOOL;
-use super::args::{anything, list, list_if_given, text, text_as_written, trimmed_text, yes};
-use super::documents::{Segment, document_file, path_segments};
-use super::image::{find_picture, scratch_file};
+use super::args::{anything, list, text, text_as_written, yes};
+use super::documents::{Segment, path_segments};
 use super::outcome::{Failure, Outcome, failed};
+use super::proposal_files::{FileArgs, From, changed_files, files_given, proposed_files};
 use super::shared::Calling;
 use crate::App;
-use crate::fs_util::mime_for;
 use crate::page_limits::DocumentLimits;
 use crate::store::{
-    Document, DocumentFile, Message, NewProposal, Proposal, ProposalState, Role, Skill,
-    changed_paths,
+    Document, Message, NewProposal, Proposal, ProposalState, Role, Skill, changed_paths,
 };
 use crate::turns::reply::Reply;
-use crate::turns::request::{Picture, UsedSkill, picture_label};
+use crate::turns::request::{Picture, UsedSkill};
 use crate::turns::steps::{ProposalStep, State, Step};
 
 pub const PROPOSE_TOOL: &str = "propose_document";
@@ -137,8 +135,11 @@ pub(super) fn propose_tool(types: &[String]) -> Value {
                  it. Load the skill that describes the type with {SKILL_TOOL} first, and write \
                  the document as it says. Give the whole document as document, or, to change \
                  one there is, changes to it: each sets the value at a path, as \
-                 $.prompting.tags, or removes it. Files are taken from /work/scratch, from a \
-                 document's files, or by a picture's label in the chat."
+                 $.prompting.tags, or removes it. A document needs no files: give files only \
+                 to add, replace or remove one, and leave it out otherwise. A file to add is \
+                 one there is, given by its path: /work/scratch/<file> for one your code wrote, \
+                 /work/in/documents/<type>/<topic>/<file> for a document's, or the label of a \
+                 picture in the chat, as picture 3f9a2c."
             ),
             "parameters": {
                 "type": "object",
@@ -161,12 +162,12 @@ pub(super) fn propose_tool(types: &[String]) -> Value {
                     },
                     "files": {
                         "type": "array",
-                        "description": "files to add, replace or remove; the others stay",
+                        "description": "only the files to add, replace or remove: those the document has stay. Leave it out when there are none, and never list a file there isn't yet",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "path": {"type": "string", "description": "the file, as /work/scratch/face.png, /work/in/documents/<type>/<topic>/<file>, or a picture's label"},
-                                "name": {"type": "string", "description": "its name in the document; the file's own when left out"},
+                                "path": {"type": "string", "description": "where the file to add is now: /work/scratch/face.png, /work/in/documents/<type>/<topic>/<file>, or a picture's label, as picture 3f9a2c. Every file but one removed has it"},
+                                "name": {"type": "string", "description": "its name in the document, as face.png; the file's own when left out"},
                                 "description": {"type": "string", "description": "what it is, in a line"},
                                 "remove": {"type": "boolean", "description": "true to remove the file named name"},
                             },
@@ -200,7 +201,7 @@ struct ProposeArgs {
     document: Option<Value>,
     #[serde(deserialize_with = "list")]
     changes: Vec<ChangeArgs>,
-    #[serde(deserialize_with = "list_if_given")]
+    #[serde(deserialize_with = "files_given")]
     files: Option<Vec<FileArgs>>,
 }
 
@@ -212,21 +213,6 @@ struct ChangeArgs {
     path: Option<String>,
     #[serde(deserialize_with = "anything")]
     value: Option<Value>,
-    #[serde(deserialize_with = "yes")]
-    remove: bool,
-}
-
-/// One of the files a proposal adds, replaces or removes.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct FileArgs {
-    #[serde(deserialize_with = "text")]
-    name: String,
-    #[serde(deserialize_with = "anything")]
-    path: Option<Value>,
-    /// none leaves that of the file it replaces
-    #[serde(deserialize_with = "trimmed_text")]
-    description: Option<String>,
     #[serde(deserialize_with = "yes")]
     remove: bool,
 }
@@ -312,15 +298,14 @@ async fn propose(
     }
     step.new = current.is_none();
     let document = proposed_document(asked, current.as_ref())?;
-    let files = proposed_files(
+    let from = From {
         app,
-        asked,
         reply,
-        current.as_ref(),
-        proposing.limits,
-        sources,
-    )
-    .await?;
+        limits: proposing.limits,
+        pictures: sources.pictures,
+    };
+    let given = asked.files.as_deref().unwrap_or_default();
+    let files = proposed_files(from, given, current.as_ref()).await?;
 
     let before = current
         .as_ref()
@@ -575,127 +560,6 @@ fn apply_change(document: &mut Value, change: &ChangeArgs) -> Result<(), String>
     Ok(())
 }
 
-/// The files the document would carry: those it has, with the proposal's added, replaced or
-/// removed.
-async fn proposed_files(
-    app: &Arc<App>,
-    asked: &ProposeArgs,
-    reply: &Reply,
-    current: Option<&Document>,
-    limits: DocumentLimits,
-    sources: &Sources<'_>,
-) -> Result<Vec<DocumentFile>, String> {
-    let mut files: Vec<DocumentFile> = current.map(|c| c.files.clone()).unwrap_or_default();
-    for entry in asked.files.iter().flatten() {
-        let name = entry.name.as_str();
-        if entry.remove {
-            let at = files.iter().position(|f| f.name.eq_ignore_ascii_case(name));
-            let Some(at) = at else {
-                return Err(format!("the document has no file \"{name}\" to remove."));
-            };
-            files.remove(at);
-            continue;
-        }
-        let path = entry.path.as_ref().unwrap_or(&Value::Null);
-        let mut file = file_at(app, path, reply, limits, sources).await?;
-        if !name.is_empty() {
-            name.clone_into(&mut file.name);
-        }
-        let at = files
-            .iter()
-            .position(|f| f.name.eq_ignore_ascii_case(&file.name));
-        if let Some(description) = &entry.description {
-            file.description.clone_from(description);
-        } else if let Some(at) = at {
-            // a file replaced keeps what it was said to be
-            file.description.clone_from(&files[at].description);
-        }
-        match at {
-            Some(at) => files[at] = file,
-            None => files.push(file),
-        }
-    }
-    Ok(files)
-}
-
-/// The file a proposal's `path` names: in the chat's scratch folder, a document's, or a
-/// picture in the chat by its label. One from the scratch folder is put in the store.
-async fn file_at(
-    app: &Arc<App>,
-    path: &Value,
-    reply: &Reply,
-    limits: DocumentLimits,
-    sources: &Sources<'_>,
-) -> Result<DocumentFile, String> {
-    let most = (limits.file_mb as u64) << 20;
-    if let Some((shown, bytes)) = scratch_file(app, &reply.conversation, path, Some(most)).await? {
-        let name = shown.rsplit('/').next().unwrap_or_default().to_owned();
-        let mime = mime_for(&name);
-        let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-        let hash = app
-            .store
-            .run(move |store| store.upload(mime, &bytes))
-            .await
-            .map_err(|error| format!("{shown} couldn't be kept: {error}"))?;
-        return Ok(DocumentFile {
-            name,
-            hash,
-            mime: mime.to_owned(),
-            size,
-            description: String::new(),
-        });
-    }
-    if let Some((_, file)) = document_file(app, path).await? {
-        return Ok(file);
-    }
-    if path.as_str().is_none_or(|p| p.trim().is_empty()) {
-        return Err("each file is given by its path, or a remove with its name.".to_owned());
-    }
-    let picture = find_picture(sources.pictures, path)?;
-    let hash = picture.hash.clone();
-    let (mime, bytes) = app
-        .store
-        .run(move |store| store.attachment(&hash))
-        .await
-        .map_err(|error| format!("the picture couldn't be read: {error}"))?;
-    let extension = match mime.as_str() {
-        "image/jpeg" => "jpg",
-        "image/webp" => "webp",
-        _ => "png",
-    };
-    let name = picture.name.clone().unwrap_or_else(|| {
-        format!(
-            "{}.{extension}",
-            picture_label(&picture.hash).replace(' ', "-")
-        )
-    });
-    Ok(DocumentFile {
-        name,
-        hash: picture.hash.clone(),
-        mime,
-        size: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
-        description: String::new(),
-    })
-}
-
-/// The files `after` adds, replaces or removes against `before`, by name.
-fn changed_files(before: &[DocumentFile], after: &[DocumentFile]) -> Vec<String> {
-    let named = |files: &[DocumentFile], name: &str| {
-        files
-            .iter()
-            .find(|f| f.name.eq_ignore_ascii_case(name))
-            .map(|f| (f.hash.clone(), f.description.clone()))
-    };
-    let mut changed: Vec<String> = Vec::new();
-    for file in after.iter().chain(before) {
-        let seen = changed.iter().any(|c| c.eq_ignore_ascii_case(&file.name));
-        if !seen && named(before, &file.name) != named(after, &file.name) {
-            changed.push(file.name.clone());
-        }
-    }
-    changed
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::args::Args;
@@ -839,30 +703,5 @@ mod tests {
         let chosen = writers_system(&described, Some("character bibles"));
         assert!(chosen.contains("which the user chose for this message"));
         assert!(writers_system(&[], None).starts_with("Nothing you propose"));
-    }
-
-    #[test]
-    fn the_files_a_proposal_changes_are_named() {
-        let file = |name: &str, hash: &str| DocumentFile {
-            name: name.into(),
-            hash: hash.into(),
-            mime: "image/png".into(),
-            size: 1,
-            description: String::new(),
-        };
-        let before = [
-            file("face.png", "a"),
-            file("old.png", "b"),
-            file("same.png", "c"),
-        ];
-        let after = [
-            file("Face.png", "d"),
-            file("same.png", "c"),
-            file("new.png", "e"),
-        ];
-        assert_eq!(
-            changed_files(&before, &after),
-            ["Face.png", "new.png", "old.png"]
-        );
     }
 }

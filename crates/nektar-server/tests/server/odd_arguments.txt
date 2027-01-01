@@ -1674,8 +1674,8 @@ null
 {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":true}
   as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":["nowhere"]}
-  told: "Error: each file is given by its path, or a remove with its name."
-  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"each file is given by its path, or a remove with its name."}
+  told: "Error: files can't take \"nowhere\". Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"files can't take \"nowhere\". Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":{"nowhere":1}}
   as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
 {"document_type":"recipe","topic":"Quiche","why":"you said so"}
@@ -1714,8 +1714,8 @@ null
   told: "Error: give the document whole, or changes to it, not both."
   step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"give the document whole, or changes to it, not both."}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png"}]}
-  told: "Error: this chat has no pictures to give it: the user can attach one."
-  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"this chat has no pictures to give it: the user can attach one."}
+  told: "Error: files can't take \"/work/in/photo.png\". Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"files can't take \"/work/in/photo.png\". Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png","name":"a.png","description":"A photo"}]}
   as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png"}]}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png","name":2,"description":2}]}
@@ -1724,11 +1724,23 @@ null
   told: "Error: the document has no file \"a.png\" to remove."
   step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"the document has no file \"a.png\" to remove."}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"name":"a.png","remove":"true"}]}
-  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":["nowhere"]}
+  told: "Error: the file \"a.png\" is given without its path. Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"the file \"a.png\" is given without its path. Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":2}]}
-  as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":["nowhere"]}
-{"document_type":"recipe","topic":"Quiche","why":"you said so","files":{"path":"/work/in/photo.png"}}
   as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":{"path":"/work/in/photo.png"}}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"path":"/work/in/photo.png"}]}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","document":{"serves":6},"files":[{"path":"","name":"","description":"","remove":false}]}
+  as {"document_type":"recipe","topic":"Quiche","why":"you said so","document":{"serves":6}}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","document":{"serves":6},"files":[{"name":"crust.png","description":"The crust"}]}
+  told: "Error: the file \"crust.png\" is given without its path. Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"the file \"crust.png\" is given without its path. Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","document":{"serves":6},"files":[{"description":"The crust"}]}
+  told: "Error: a file is given without its path. Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"a file is given without its path. Each of files is a file there is, given by path: /work/scratch/<file> for one your code wrote, /work/in/documents/<type>/<topic>/<file> for a document's, or a picture's label (this chat has no pictures). With none to add, leave files out: the document is proposed without them."}
+{"document_type":"recipe","topic":"Quiche","why":"you said so","files":[{"remove":true}]}
+  told: "Error: a remove takes name: the name of the file to remove."
+  step: {"kind":"proposal","document_type":"recipe","topic":"Quiche","new":false,"why":"you said so","changes":[],"files":[],"state":"err","err":"a remove takes name: the name of the file to remove."}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[],"nowhere":["what"]}
   as {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}]}
 {"document_type":"recipe","topic":"Quiche","why":"you said so","changes":[{"path":"$.serves","value":6}],"files":[]}

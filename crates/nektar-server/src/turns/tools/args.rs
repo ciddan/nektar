@@ -120,15 +120,6 @@ where
     })
 }
 
-/// As [`list`], and none when the field isn't there at all.
-pub(super) fn list_if_given<'de, D, T>(from: D) -> Result<Option<Vec<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned + Default,
-{
-    list(from).map(Some)
-}
-
 /// Whatever is given, `null` too; none when the field isn't there at all.
 pub(super) fn anything<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(from).map(Some)
@@ -169,8 +160,6 @@ mod tests {
         object: Map<String, Value>,
         #[serde(deserialize_with = "list")]
         list: Vec<Every>,
-        #[serde(deserialize_with = "list_if_given")]
-        list_if_given: Option<Vec<Every>>,
         #[serde(deserialize_with = "anything")]
         anything: Option<Value>,
     }
@@ -187,7 +176,6 @@ mod tests {
             "number",
             "object",
             "list",
-            "list_if_given",
             "anything",
         ];
         let fields = fields.into_iter();
@@ -198,7 +186,6 @@ mod tests {
     fn what_a_field_can_t_take_is_as_if_it_were_left_out() {
         assert_eq!(Args::default().read::<Every>(), Every::default());
         let none = |value: &Value| Every {
-            list_if_given: Some(Vec::new()),
             anything: Some(value.clone()),
             ..Every::default()
         };
@@ -259,7 +246,6 @@ mod tests {
         assert_eq!(read.list.len(), 2);
         assert_eq!(read.list[0].text, "a");
         assert_eq!(read.list[1], Every::default());
-        assert_eq!(read.list_if_given, Some(read.list));
     }
 
     #[test]

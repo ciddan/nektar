@@ -28,6 +28,7 @@ mod memories;
 mod nodes;
 mod outcome;
 mod pictures;
+mod proposal_files;
 mod proposals;
 mod repo;
 mod searching;

@@ -124,7 +124,9 @@ A proposal is the document as it would be, whole, or changes to the one there is
 value at a path, as `$.prompting.tags` or `$.outfits[2]`, or removes it; a path one past a
 list's end adds to it. It may add, replace or remove files: from `/work/scratch`
 ([sandbox.md](sandbox.md)), from a document's files, as
-`/work/in/documents/<type>/<topic>/<file>`, or a picture in the chat by its label. It says why,
+`/work/in/documents/<type>/<topic>/<file>`, or a picture in the chat by its label. It gives
+only the files it adds, replaces or removes: a proposal without files leaves them as they are,
+and one that names a file there isn't is refused, the model told what to give. It says why,
 in a line. The model is told it is proposed, and not to say the document changed.
 
 Nothing changes until you settle it. Each proposal is a card under the reply that made it:
